@@ -10,6 +10,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from korusuke.agent.app_discovery import DEFAULT_TRUSTED_CATEGORIES
+from korusuke.agent.pc_policy import PermissionProfile
 from korusuke.hardware import PerformanceMode
 from korusuke.models import PersonalityMode
 
@@ -225,6 +227,11 @@ class AgentSettings(BaseModel):
     auto_start_local: bool = False
     approved_dirs: list[str] = Field(default_factory=list)
     projects: dict[str, str] = Field(default_factory=dict)
+    permission_profile: PermissionProfile = PermissionProfile.STANDARD
+    approved_discovered_apps: list[str] = Field(default_factory=list)
+    trusted_categories: list[str] = Field(default_factory=lambda: list(DEFAULT_TRUSTED_CATEGORIES))
+    portable_apps: dict[str, str] = Field(default_factory=dict)
+    disabled_tools: list[str] = Field(default_factory=list)
     lan_enabled: bool = False
     tls_cert_path: str = ""
     tls_key_path: str = ""

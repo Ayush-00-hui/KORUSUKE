@@ -8,10 +8,14 @@ import threading
 import time
 from pathlib import Path
 
+from korusuke.agent.app_discovery import DynamicAppCatalog
+from korusuke.agent.app_manager import DesktopAppManager
 from korusuke.agent.client import DesktopAgentClient
 from korusuke.agent.file_assistant import ScopedFileAssistant
+from korusuke.agent.pc_policy import PermissionProfile
 from korusuke.agent.schemas import AgentCommandName
 from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
+from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.ai.factory import create_provider
 from korusuke.ai.ollama_provider import RECOMMENDED_MODELS
 from korusuke.animation.engine import AnimationEngine, FaceState
@@ -171,6 +175,24 @@ class RobotController:
             default_study_minutes=cfg.productivity.default_study_minutes,
         )
 
+        configured_apps_map = {
+            k.lower(): getattr(v, "windows", []) for k, v in cfg.tasks.approved_apps.items()
+        }
+        self.app_catalog = DynamicAppCatalog(
+            configured_apps=configured_apps_map,
+            portable_apps=cfg.agent.portable_apps,
+            projects=cfg.agent.projects,
+            approved_apps=set(cfg.tasks.approved_apps.keys()) | {a.lower() for a in cfg.agent.approved_discovered_apps},
+            trusted_categories=set(cfg.agent.trusted_categories),
+        )
+        self.local_app_manager = DesktopAppManager(
+            approved_apps=cfg.tasks.approved_apps,
+            projects=cfg.agent.projects,
+            app_catalog=self.app_catalog,
+        )
+        self.local_file_assistant = ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None)
+        self.uia_controller = WindowsUIAController()
+
         self.tool_registry = ToolRegistry(
             tasks=self.tasks,
             memory=self.memory,
@@ -180,9 +202,13 @@ class RobotController:
             web_search=self.web_search,
             open_url=self.open_url,
             agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
-            local_file_assistant=ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None),
+            local_file_assistant=self.local_file_assistant,
+            local_app_manager=self.local_app_manager,
+            uia_controller=self.uia_controller,
             volume_skill=SystemVolumeSkill(),
             projects_getter=lambda: self.config_manager.config.agent.projects,
+            permission_profile=cfg.agent.permission_profile,
+            disabled_tools=set(cfg.agent.disabled_tools),
         )
 
         self.conversation = ConversationEngine(
@@ -260,6 +286,7 @@ class RobotController:
                 is_echo_guarded=lambda: self.is_echo_guarded,
                 on_transcript=self._on_continuous_transcript,
                 on_wake=self._on_continuous_wake,
+                on_bare_wake=self._on_continuous_bare_wake,
                 sample_rate=cfg.voice.stt_sample_rate,
             )
             if (cfg.voice.wake_word_enabled or cfg.voice.continuous_mode) and not cfg.voice.stt_muted:
@@ -349,6 +376,7 @@ class RobotController:
 
         pending_total = (
             len(self.tasks.list_pending_confirmations())
+            + len(self.tool_registry.list_pc_pending())
             + len(self.privacy.list_pending())
             + len(self.comms.confirmations.list_pending())
         )
@@ -406,6 +434,25 @@ class RobotController:
     def _on_continuous_wake(self) -> None:
         self.emotion.wake()
         self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=4.0)
+
+    def _on_continuous_bare_wake(self) -> None:
+        self.emotion.wake()
+        self.emotion.set_emotion(Emotion.LISTENING, duration_seconds=8.0)
+        self._result_queue.put(
+            TurnResult(
+                user_text="[wake]",
+                reply="Yes, I'm listening.",
+                emotion=Emotion.LISTENING,
+                provider="wake",
+                route="wake_ready",
+            )
+        )
+        if (
+            self.speech_output.is_available()
+            and not self.speech_output.is_muted
+            and not self._shutdown_event.is_set()
+        ):
+            self.speech_output.speak("Yes?")
 
     def _on_continuous_transcript(self, text: str) -> None:
         if text.strip():
@@ -472,6 +519,7 @@ class RobotController:
                 is_echo_guarded=lambda: self.is_echo_guarded,
                 on_transcript=self._on_continuous_transcript,
                 on_wake=self._on_continuous_wake,
+                on_bare_wake=self._on_continuous_bare_wake,
                 sample_rate=self.config_manager.config.voice.stt_sample_rate,
             )
             if was_running or self.config_manager.config.voice.wake_word_enabled or self.config_manager.config.voice.continuous_mode:
@@ -647,6 +695,8 @@ class RobotController:
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
         self.emotion.wake()
         self.voice_fsm.on_start_listening()
+        if self._voice_listener is not None:
+            self._voice_listener.pause_for_ptt(timeout=0.5)
         self.voice_input.start()
         return "Listening... press F10 again (or /mic ptt) to stop."
 
@@ -683,6 +733,9 @@ class RobotController:
                     error=str(exc),
                 )
             )
+        finally:
+            if self._voice_listener is not None:
+                self._voice_listener.resume_from_ptt()
 
     def set_expression(self, emotion: Emotion | str, manual: bool = True) -> Emotion:
         emo = self.emotion.set_emotion(emotion, manual=manual)
@@ -940,25 +993,37 @@ class RobotController:
             res = self.tasks.execute(TaskCommand(name=TaskName.DELETE_REMINDER, args={"id": arg}, source="user"))
             return _reply(res.message, Emotion.IDLE if res.ok else Emotion.THINKING)
 
+        if cmd == "/pc":
+            return _reply(self._handle_pc_command(arg))
+
         if cmd == "/confirm":
             if not arg:
                 return _reply("Usage: /confirm <id>", Emotion.THINKING)
+            pc_res = self.tool_registry.confirm_pc_action(arg)
+            if pc_res is not None:
+                return _reply(pc_res.message, Emotion.HAPPY if pc_res.ok else Emotion.CONCERNED)
             res = self.tasks.confirm_action(arg)
             return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
 
         if cmd == "/cancel":
             if not arg:
                 return _reply("Usage: /cancel <id>", Emotion.THINKING)
+            pc_res = self.tool_registry.cancel_pc_action(arg)
+            if pc_res is not None:
+                return _reply(pc_res.message, Emotion.IDLE)
             res = self.tasks.cancel_action(arg)
             return _reply(res.message, Emotion.IDLE)
 
         if cmd == "/pending":
             actions = self.tasks.list_pending_confirmations()
+            pc_actions = self.tool_registry.list_pc_pending()
             consents = self.privacy.list_pending()
             comms = self.comms.confirmations.list_pending()
             lines = []
             for a in actions:
                 lines.append(f"[Action {a.id}] {a.summary} (/confirm {a.id} | /cancel {a.id})")
+            for p in pc_actions:
+                lines.append(f"[PC {p.id}] {p.summary} (/confirm {p.id} | /cancel {p.id})")
             for c in consents:
                 lines.append(f"[Memory {c.id}] save '{c.key}' (/consent {c.id} | /deny {c.id})")
             for m in comms:
@@ -1337,6 +1402,79 @@ class RobotController:
             return self.productivity.study_timer.stop()
         return False, "Usage: /study [status | start <min> [label] | pause | resume | stop]"
 
+    def set_permission_profile(self, profile: PermissionProfile | str, persist: bool = True) -> str:
+        prof = profile if isinstance(profile, PermissionProfile) else PermissionProfile(profile.strip().lower())
+        self.tool_registry.permission_profile = prof
+        self.config_manager.config.agent.permission_profile = prof
+        if persist:
+            self.config_manager.save()
+        return f"PC permission profile set to {prof.value.upper()}."
+
+    def _handle_pc_command(self, arg: str) -> str:
+        tokens = arg.split(maxsplit=1) if arg else ["status"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "status":
+            apps = self.app_catalog.list_apps()
+            approved = [a for a in apps if self.app_catalog.is_approved(a)]
+            return (
+                f"PC Access Profile: {self.tool_registry.permission_profile.value.upper()} | "
+                f"Discovered apps: {len(apps)} ({len(approved)} approved) | "
+                f"Disabled tools: {len(self.tool_registry.disabled_tools)} | "
+                f"Pending confirmations: {len(self.tool_registry.list_pc_pending())}"
+            )
+        if sub == "profile" and rest:
+            try:
+                return self.set_permission_profile(rest, persist=True)
+            except ValueError:
+                return "Usage: /pc profile <basic|standard|advanced>"
+        if sub == "apps":
+            res = self.tool_registry.execute_tool_call(
+                __import__("korusuke.models", fromlist=["ToolCallProposal"]).ToolCallProposal(
+                    tool="list_discovered_apps", args={"query": rest}
+                ),
+                source="user",
+            )
+            return res.message
+        if sub == "approve" and rest:
+            aid = rest.strip().lower()
+            self.app_catalog.approve_app(aid)
+            lst = self.config_manager.config.agent.approved_discovered_apps
+            if aid not in lst:
+                lst.append(aid)
+                self.config_manager.save()
+            return f"Approved application '{aid}' (persisted)."
+        if sub == "revoke" and rest:
+            aid = rest.strip().lower()
+            self.app_catalog.revoke_app(aid)
+            lst = self.config_manager.config.agent.approved_discovered_apps
+            if aid in lst:
+                lst.remove(aid)
+                self.config_manager.save()
+            return f"Revoked individual approval for '{aid}'."
+        if sub == "toggle" and rest:
+            tname = rest.strip().lower()
+            if tname in self.tool_registry.disabled_tools:
+                self.tool_registry.disabled_tools.discard(tname)
+                if tname in self.config_manager.config.agent.disabled_tools:
+                    self.config_manager.config.agent.disabled_tools.remove(tname)
+                self.config_manager.save()
+                return f"Enabled tool '{tname}'."
+            self.tool_registry.disabled_tools.add(tname)
+            if tname not in self.config_manager.config.agent.disabled_tools:
+                self.config_manager.config.agent.disabled_tools.append(tname)
+            self.config_manager.save()
+            return f"Disabled tool '{tname}'."
+        if sub == "windows":
+            wins = self.local_app_manager.list_all_active_windows()
+            return "Active windows:\n" + "\n".join(f"  - {w.title} ({w.process_name})" for w in wins[:18])
+        if sub == "history":
+            rows = self.memory.list_action_audit(limit=12)
+            if not rows:
+                return "No execution history yet."
+            return "Execution history:\n" + "\n".join(f"  #{r['id']} {r['action']} -> {r['status']}: {r['details'][:60]}" for r in rows)
+        return "Usage: /pc [status | profile <basic|standard|advanced> | apps [q] | approve <id> | revoke <id> | toggle <tool> | windows | history]"
+
     def _handle_agent_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["status"]
         sub = tokens[0].lower()
@@ -1423,9 +1561,15 @@ class RobotController:
         val = tokens[1].strip() if len(tokens) > 1 else ""
         vs = self.config_manager.config.voice
         if sub == "status":
+            listener_info = ""
+            if self._voice_listener is not None:
+                listener_info = (
+                    f" | listener={'running' if self._voice_listener.is_running else 'stopped'}"
+                    f" ({self._voice_listener.last_wake_state})"
+                )
             return (
                 f"Wake phrase='{self.wake_detector.wake_phrase}' | sensitivity={self.wake_detector.sensitivity:.2f} | "
-                f"enabled={vs.wake_word_enabled} | {self.wake_backend.status_message()}"
+                f"enabled={vs.wake_word_enabled}{listener_info} | {self.wake_backend.status_message()}"
             )
         if sub == "on":
             vs.wake_word_enabled = True
@@ -1435,14 +1579,17 @@ class RobotController:
             )
             self.config_manager.save()
             if self._voice_listener is not None:
+                self._voice_listener.set_wake_backend(self.wake_backend)
                 self._voice_listener.start()
             return f"Wake word enabled (persisted). {self.wake_backend.status_message()}"
         if sub == "off":
             vs.wake_word_enabled = False
             self.wake_backend = NullWakeWordBackend()
             self.config_manager.save()
-            if self._voice_listener is not None and not vs.continuous_mode:
-                self._voice_listener.stop()
+            if self._voice_listener is not None:
+                self._voice_listener.set_wake_backend(self.wake_backend)
+                if not vs.continuous_mode:
+                    self._voice_listener.stop()
             return "Wake word disabled (persisted). Push-to-talk (F10) remains active."
         if sub == "phrase" and val:
             vs.wake_phrase = val.lower()
@@ -1533,6 +1680,9 @@ class RobotController:
             if ok:
                 self.config_manager.config.voice.stt_device_index = idx
                 self.config_manager.save()
+                if self._voice_listener is not None and self._voice_listener.is_running:
+                    self._voice_listener.stop()
+                    self._voice_listener.start()
             return f"Selected microphone #{idx}." if ok else f"Microphone #{idx} not found."
         if sub == "ptt":
             return self.toggle_ptt()

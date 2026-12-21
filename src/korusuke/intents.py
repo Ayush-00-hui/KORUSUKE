@@ -95,8 +95,23 @@ _PROJECT_HI_RE = re.compile(r"\b([a-zA-Z0-9_-]+)\s+project\s+(?:kholo|khol do)\b
 _FIND_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:find|search|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?$", re.IGNORECASE)
 _FIND_HI_RE = re.compile(r"\b(.+?)\s+(?:dhundo|search karo|khojo)\b", re.IGNORECASE)
 
-_OPEN_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch)\s*([a-zA-Z0-9_.-]*)\s*$", re.IGNORECASE)
-_OPEN_HI_RE = re.compile(r"^\s*([a-zA-Z0-9_.-]*)\s+(?:kholo|khol do|chalao)\s*$", re.IGNORECASE)
+_OPEN_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch)\s*([a-zA-Z0-9_. -]*)\s*$", re.IGNORECASE)
+_OPEN_HI_RE = re.compile(r"^\s*([a-zA-Z0-9_. -]*)\s+(?:kholo|khol do|chalao)\s*$", re.IGNORECASE)
+_MINIMIZE_RE = re.compile(r"^\s*(?:please\s+)?minimize\s+(.+?)\s*$", re.IGNORECASE)
+_MAXIMIZE_RE = re.compile(r"^\s*(?:please\s+)?maximize\s+(.+?)\s*$", re.IGNORECASE)
+_CLOSE_WIN_RE = re.compile(r"^\s*(?:please\s+)?close\s+(.+?)\s*$", re.IGNORECASE)
+_TILE_WIN_RE = re.compile(
+    r"\b(?:tile\s+(.+?)\s+(?:and|&)\s+(.+?)(?:\s+side\s+by\s+side)?|(?:arrange|snap|put)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+side\s+by\s+side)\s*$",
+    re.IGNORECASE,
+)
+_RECENT_DOCS_RE = re.compile(r"\b(?:open|show|list)\s+(?:my\s+)?recent\s+(?:documents?|files?)\b", re.IGNORECASE)
+_BRIGHTNESS_RE = re.compile(r"\b(?:set\s+)?(?:screen\s+|display\s+)?brightness\s*(?:to\s*)?(\d{1,3})?\s*%?\b", re.IGNORECASE)
+_BRIGHTNESS_STEP_RE = re.compile(r"\b(?:brightness\s+(up|down)|(?:increase|raise|lower|decrease)\s+(?:screen\s+)?brightness)\b", re.IGNORECASE)
+_WIFI_STATUS_RE = re.compile(r"\b(?:wifi|wi-fi)\s+(?:status|info|connection)\b", re.IGNORECASE)
+_SETTINGS_OPEN_RE = re.compile(r"\bopen\s+(wifi|wi-fi|bluetooth|display|sound|battery)\s+settings\b", re.IGNORECASE)
+_POWER_RE = re.compile(r"^\s*(?:please\s+)?(lock(?:\s+my)?\s+(?:pc|screen|laptop)|sleep(?:\s+my)?\s+(?:pc|laptop)|restart(?:\s+my)?\s+(?:pc|laptop)|shutdown(?:\s+my)?\s+(?:pc|laptop))\s*$", re.IGNORECASE)
+_YOUTUBE_RE = re.compile(r"^\s*(?:please\s+)?open\s+youtube(?:\s+(?:and\s+search(?:\s+for)?|for)\s+(.+))?\s*$", re.IGNORECASE)
+_GOOGLE_SEARCH_RE = re.compile(r"\b(?:search\s+google\s+(?:for\s+)?|open\s+google\s+and\s+search\s+(?:for\s+)?)(.+)", re.IGNORECASE)
 _DELETE_AMBIG_RE = re.compile(r"^\s*(?:delete|remove|hatao)\s*(?:reminder)?\s*$", re.IGNORECASE)
 _MODE_RE = re.compile(r"\b(?:be|switch to|set personality(?: to)?)\s+(friendly|funny|serious|sarcastic)\b", re.IGNORECASE)
 _MUTE_SYS_RE = re.compile(r"\b(mute volume|volume mute|mute audio|mute pc|awaaz band karo|unmute volume|volume unmute|unmute pc)\b", re.IGNORECASE)
@@ -269,8 +284,8 @@ class OfflineIntentEngine:
                 reply=f"Switching to {mode} mode.",
             )
 
-        # 4. Running apps & window switching (Desktop Agent)
-        if _RUNNING_APPS_RE.search(cleaned):
+        # 4. Running apps & window switching (Desktop Agent — avoid swallowing compound multi-step prompts)
+        if _RUNNING_APPS_RE.search(cleaned) and (" and " not in low and " aur " not in low):
             return IntentMatch(
                 intent="list_running_apps",
                 workflow_steps=[
@@ -346,10 +361,13 @@ class OfflineIntentEngine:
                 confidence=conf_base,
             )
 
-        # 8. System monitoring (read-only)
-        if _PC_STATUS_RE.search(cleaned):
+        # 8. System monitoring (read-only — avoid swallowing multi-domain compound commands)
+        _has_other_domain = any(
+            kw in low for kw in ("window", "timer", "music", "open ", "launch ", "recent", "email", "whatsapp", "create ")
+        )
+        if _PC_STATUS_RE.search(cleaned) and not (_has_other_domain and (" and " in low or "," in low or " aur " in low)):
             metric = "all"
-            if "battery" in low:
+            if "battery" in low and "storage" not in low and "disk" not in low:
                 metric = "battery"
             elif "ram" in low and "pc" not in low and "laptop" not in low and "system" not in low:
                 metric = "ram"
@@ -459,7 +477,54 @@ class OfflineIntentEngine:
                 ],
             )
 
-        # 11. Open app (English & Hinglish) + ambiguity handling
+        # 10.5 Windows System Controls, Window Management, Recent Docs, Browser
+        m_tile = _TILE_WIN_RE.search(cleaned)
+        if m_tile:
+            left_app = (m_tile.group(1) or m_tile.group(3) or "").strip()
+            right_app = (m_tile.group(2) or m_tile.group(4) or "").strip()
+            return IntentMatch(
+                intent="pc_tool",
+                action_data={"tool": "window_control", "action": "tile", "left": left_app, "right": right_app},
+            )
+        m_min = _MINIMIZE_RE.match(cleaned)
+        if m_min:
+            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "minimize", "app": m_min.group(1).strip()})
+        m_max = _MAXIMIZE_RE.match(cleaned)
+        if m_max:
+            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "maximize", "app": m_max.group(1).strip()})
+        m_close = _CLOSE_WIN_RE.match(cleaned)
+        if m_close:
+            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "close", "app": m_close.group(1).strip()})
+        if _RECENT_DOCS_RE.search(cleaned):
+            return IntentMatch(intent="pc_tool", action_data={"tool": "recent_documents"})
+        m_set = _SETTINGS_OPEN_RE.search(cleaned)
+        if m_set:
+            pg = "wifi" if "wi" in m_set.group(1).lower() else m_set.group(1).lower()
+            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "settings", "page": pg})
+        if _WIFI_STATUS_RE.search(cleaned):
+            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "wifi_status"})
+        m_bst = _BRIGHTNESS_STEP_RE.search(cleaned)
+        if m_bst:
+            act = "brightness_up" if ("up" in low or "increase" in low or "raise" in low) else "brightness_down"
+            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": act})
+        m_br = _BRIGHTNESS_RE.search(cleaned)
+        if m_br and "brightness" in low:
+            if m_br.group(1):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_set", "percent": m_br.group(1)})
+            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_get"})
+        m_pow = _POWER_RE.match(cleaned)
+        if m_pow:
+            pword = m_pow.group(1).lower()
+            pact = "lock" if "lock" in pword else ("sleep" if "sleep" in pword else ("restart" if "restart" in pword else "shutdown"))
+            return IntentMatch(intent="pc_tool", action_data={"tool": "power_control", "action": pact})
+        m_yt = _YOUTUBE_RE.match(cleaned)
+        if m_yt:
+            return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "youtube", "query": (m_yt.group(1) or "").strip()})
+        m_gs = _GOOGLE_SEARCH_RE.search(cleaned)
+        if m_gs:
+            return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "search", "query": m_gs.group(1).strip(" .!?")})
+
+        # 11. Open app (English & Hinglish) + dynamic app discovery routing
         m_open = _OPEN_EN_RE.match(cleaned) or _OPEN_HI_RE.match(cleaned)
         if m_open:
             app_name = m_open.group(1).strip().lower()
@@ -468,16 +533,21 @@ class OfflineIntentEngine:
                 return IntentMatch(
                     intent="open_clarify",
                     clarification=True,
-                    reply=f"Which app should I open? Approved apps: {allowed}.",
+                    reply=f"Which app should I open? Approved apps: {allowed} (or any discovered Windows app).",
                 )
             if app_name == "music":
                 return IntentMatch(
                     intent="music_play",
                     commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "play"}, source="user")],
                 )
+            if app_name in self._approved_apps:
+                return IntentMatch(
+                    intent="open_app",
+                    commands=[TaskCommand(name=TaskName.OPEN_APP, args={"app": app_name}, source="user")],
+                )
             return IntentMatch(
-                intent="open_app",
-                commands=[TaskCommand(name=TaskName.OPEN_APP, args={"app": app_name}, source="user")],
+                intent="pc_tool",
+                action_data={"tool": "open_discovered_app", "app": app_name},
             )
 
         return None

@@ -1,20 +1,27 @@
-"""Structured, policy-gated ToolRegistry for deterministic intents and LLM tool calls."""
+"""Structured, policy-gated ToolRegistry for Phase 2.0 + Phase 2.1 Windows Computer Control."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import threading
+import time
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from korusuke.agent.app_manager import DesktopAppManager
 from korusuke.agent.file_assistant import ScopedFileAssistant
+from korusuke.agent.pc_policy import PermissionProfile, is_tool_permitted
 from korusuke.agent.schemas import AgentCommandName
+from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.comms.engine import CommunicationEngine
 from korusuke.memory import MemoryManager
-from korusuke.models import Emotion, PermissionLevel, TaskCommand, TaskName, TaskResult, ToolCallProposal
+from korusuke.models import PermissionLevel, TaskCommand, TaskName, TaskResult, ToolCallProposal
 from korusuke.privacy import PrivacyGuard
 from korusuke.productivity import ProductivityEngine
-from korusuke.reminders import parse_reminder_schedule
 from korusuke.security import PROHIBITED_COMMAND_NAMES
+from korusuke.skills.system_controls import WindowsSystemControls
 from korusuke.skills.volume import SystemVolumeSkill
 from korusuke.skills.web_search import OpenUrlSkill, WebSearchSkill
 from korusuke.tasks import TaskExecutionEngine
@@ -30,10 +37,20 @@ class ToolSpec:
     permission: PermissionLevel
 
 
-class ToolRegistry:
-    """Validates and executes all structured tool calls through PermissionPolicy and PrivacyGuard."""
+@dataclass
+class PendingPCToolConfirmation:
+    id: str
+    tool: str
+    args: dict[str, Any]
+    summary: str
+    created_at: float = field(default_factory=time.monotonic)
+    expires_at: float = field(default_factory=lambda: time.monotonic() + 180.0)
 
-    MAX_MULTI_STEP = 4
+
+class ToolRegistry:
+    """Validates and executes all structured tool calls through PermissionProfile, PermissionPolicy, and PrivacyGuard."""
+
+    MAX_MULTI_STEP = 5
 
     def __init__(
         self,
@@ -46,8 +63,12 @@ class ToolRegistry:
         open_url: OpenUrlSkill,
         agent_executor: Callable[[AgentCommandName, dict[str, Any], str], Any] | None = None,
         local_file_assistant: ScopedFileAssistant | None = None,
+        local_app_manager: DesktopAppManager | None = None,
+        uia_controller: WindowsUIAController | None = None,
         volume_skill: SystemVolumeSkill | None = None,
         projects_getter: Callable[[], dict[str, str]] | None = None,
+        permission_profile: PermissionProfile = PermissionProfile.STANDARD,
+        disabled_tools: set[str] | None = None,
     ) -> None:
         self.tasks = tasks
         self.memory = memory
@@ -58,8 +79,14 @@ class ToolRegistry:
         self.open_url = open_url
         self._agent_exec = agent_executor
         self._local_files = local_file_assistant or ScopedFileAssistant()
+        self._local_apps = local_app_manager or DesktopAppManager()
+        self._uia = uia_controller or WindowsUIAController()
         self._volume = volume_skill or SystemVolumeSkill()
         self._projects_getter = projects_getter or (lambda: {})
+        self.permission_profile = permission_profile
+        self.disabled_tools: set[str] = {t.lower() for t in (disabled_tools or set())}
+        self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
+        self._lock = threading.RLock()
 
     def list_specs(self) -> list[ToolSpec]:
         apps = ", ".join(self.tasks.approved_app_names) or "none"
@@ -68,10 +95,19 @@ class ToolRegistry:
             ToolSpec("system_status", "Read CPU, RAM, GPU, battery, storage stats", '{"metric":"all|cpu|ram|gpu|disk|battery"}', PermissionLevel.READ_ONLY),
             ToolSpec("web_search", "Search live web for current info", '{"query":"...","max_results":5}', PermissionLevel.READ_ONLY),
             ToolSpec("open_url", "Open public http/https URL in browser", '{"url":"https://..."}', PermissionLevel.LOW_RISK),
-            ToolSpec("open_app", f"Open approved app ({apps})", '{"app":"calculator|notepad|explorer"}', PermissionLevel.LOW_RISK),
+            ToolSpec("browser_action", "Open browser, search Google, or open YouTube", '{"action":"search|youtube|open_site","query":"..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("open_app", f"Open configured app ({apps})", '{"app":"calculator|notepad|explorer"}', PermissionLevel.LOW_RISK),
+            ToolSpec("open_discovered_app", "Open any discovered approved Windows/Store app", '{"app":"discord|chrome|steam|whatsapp|..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("list_discovered_apps", "Search installed Windows applications", '{"query":"..."}', PermissionLevel.READ_ONLY),
+            ToolSpec("window_control", "Manage windows (list/focus/minimize/maximize/tile/close)", '{"action":"list|focus|minimize|maximize|tile|close","app":"...","left":"...","right":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("open_project", "Open configured/remembered project in VS Code or Explorer", '{"project":"indra","vscode":true}', PermissionLevel.LOW_RISK),
             ToolSpec("find_files", "Search approved folders for files", '{"query":"DBMS notes","limit":8}', PermissionLevel.READ_ONLY),
+            ToolSpec("recent_documents", "List recent files inside approved directories", '{"limit":10}', PermissionLevel.READ_ONLY),
+            ToolSpec("file_manage", "Create doc/folder, copy, move, rename, or recycle file", '{"action":"create_document|create_folder|copy|move|rename|delete","path":"...","src":"...","dst":"...","new_name":"...","content":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("system_volume", "Control system volume", '{"action":"mute|up|down|set","percent":50}', PermissionLevel.LOW_RISK),
+            ToolSpec("system_control", "Brightness, media keys, Wi-Fi status, Windows settings", '{"action":"brightness_get|brightness_set|brightness_up|brightness_down|media_play_pause|media_next|media_prev|wifi_status|settings","percent":70,"page":"wifi|bluetooth|display|sound"}', PermissionLevel.LOW_RISK),
+            ToolSpec("power_control", "Lock screen or request confirmation for sleep/restart/shutdown", '{"action":"lock|sleep|restart|shutdown"}', PermissionLevel.CONFIRMATION_REQUIRED),
+            ToolSpec("uia_action", "Windows UI Automation (ADVANCED): inspect, click, type, menu, scroll", '{"action":"inspect|click|type|menu|scroll","window":"...","element":"...","text":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("music_control", "Control local music playback", '{"action":"play|pause|resume|next|prev|stop|volume|list","volume":70}', PermissionLevel.LOW_RISK),
             ToolSpec("add_reminder", "Save reminder with optional schedule", '{"text":"...","due_at":"optional"}', PermissionLevel.LOW_RISK),
             ToolSpec("list_reminders", "List active reminders", "{}", PermissionLevel.READ_ONLY),
@@ -88,9 +124,47 @@ class ToolRegistry:
         ]
 
     def describe_for_prompt(self) -> str:
-        return "\n".join(f"- {s.name} {s.args_schema}: {s.description}" for s in self.list_specs())
+        lines = []
+        for s in self.list_specs():
+            ok, _ = is_tool_permitted(s.name, self.permission_profile, self.disabled_tools)
+            if ok:
+                lines.append(f"- {s.name} {s.args_schema}: {s.description}")
+        return "\n".join(lines)
 
-    def execute_tool_call(self, call: ToolCallProposal, source: str = "ai") -> TaskResult:
+    def _enqueue_pc_confirmation(self, tool: str, args: dict[str, Any], summary: str) -> PendingPCToolConfirmation:
+        with self._lock:
+            now = time.monotonic()
+            for k in [k for k, v in self._pc_pending.items() if v.expires_at <= now]:
+                del self._pc_pending[k]
+            cid = uuid.uuid4().hex[:6]
+            entry = PendingPCToolConfirmation(id=cid, tool=tool, args=dict(args), summary=summary, created_at=now, expires_at=now + 180.0)
+            self._pc_pending[cid] = entry
+            return entry
+
+    def list_pc_pending(self) -> list[PendingPCToolConfirmation]:
+        with self._lock:
+            now = time.monotonic()
+            for k in [k for k, v in self._pc_pending.items() if v.expires_at <= now]:
+                del self._pc_pending[k]
+            return list(self._pc_pending.values())
+
+    def confirm_pc_action(self, cid: str) -> TaskResult | None:
+        with self._lock:
+            item = self._pc_pending.pop(cid.strip().lower(), None)
+        if item is None:
+            return None
+        args = dict(item.args)
+        args["confirmed"] = True
+        return self.execute_tool_call(ToolCallProposal(tool=item.tool, args=args), source="user", _user_confirmed=True)
+
+    def cancel_pc_action(self, cid: str) -> TaskResult | None:
+        with self._lock:
+            item = self._pc_pending.pop(cid.strip().lower(), None)
+        if item is None:
+            return None
+        return TaskResult(ok=True, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
+
+    def execute_tool_call(self, call: ToolCallProposal, source: str = "ai", _user_confirmed: bool = False) -> TaskResult:
         tool = (call.tool or "").strip().lower()
         args = dict(call.args or {})
         if not tool or tool in PROHIBITED_COMMAND_NAMES:
@@ -104,54 +178,76 @@ class ToolRegistry:
             self.memory.log_action(tool or "unknown", source, "rejected", res.message)
             return res
 
-        # Route directly through existing TaskExecutionEngine for TaskName tools.
+        # Enforce PermissionProfile (BASIC / STANDARD / ADVANCED) and per-tool switches.
+        ok_prof, prof_reason = is_tool_permitted(tool, self.permission_profile, self.disabled_tools)
+        if not ok_prof:
+            res = TaskResult(ok=False, task=tool, status="rejected", permission=PermissionLevel.PROHIBITED, message=prof_reason)
+            self.memory.log_action(tool, source, "rejected", prof_reason)
+            return res
+
+        # Never trust AI-injected confirmation flags.
+        user_confirmed = bool(_user_confirmed) and source != "ai"
+
         task_name_map = {t.value: t for t in TaskName}
         if tool in task_name_map:
             if tool == "web_search":
                 res = self._exec_web_search(args)
             elif tool == "open_url":
                 res = self._exec_open_url(args)
+            elif tool == "open_app":
+                app_q = str(args.get("app", "")).strip()
+                if app_q.lower() in {a.lower() for a in self.tasks.approved_app_names}:
+                    res = self.tasks.execute(TaskCommand(name=TaskName.OPEN_APP, args=args, source=source), user_confirmed=False)
+                else:
+                    res = self._exec_open_discovered_app({"app": app_q}, source)
             else:
                 res = self.tasks.execute(
                     TaskCommand(name=task_name_map[tool], args=args, source=source),  # type: ignore[arg-type]
-                    user_confirmed=False,
+                    user_confirmed=user_confirmed,
                 )
             self.memory.log_action(tool, source, res.status, res.message)
             return res
 
-        handler_map: dict[str, Callable[[dict[str, Any], str], TaskResult]] = {
-            "open_project": self._exec_open_project,
-            "open_vscode": self._exec_open_project,
-            "find_files": self._exec_find_files,
-            "system_volume": self._exec_system_volume,
-            "todo_add": self._exec_todo_add,
-            "todo_list": self._exec_todo_list,
-            "todo_complete": self._exec_todo_complete,
-            "add_note": self._exec_add_note,
-            "list_notes": self._exec_list_notes,
-            "daily_agenda": self._exec_daily_agenda,
-            "daily_briefing": self._exec_daily_briefing,
-            "study_timer": self._exec_study_timer,
-            "compose_email": self._exec_compose_email,
-            "compose_whatsapp": self._exec_compose_whatsapp,
-            "save_memory": self._exec_save_memory,
-            "recall_memory": self._exec_recall_memory,
-            "forget_memory": self._exec_forget_memory,
+        handler_map: dict[str, Callable[[dict[str, Any], str, bool], TaskResult]] = {
+            "open_discovered_app": lambda a, s, c: self._exec_open_discovered_app(a, s),
+            "list_discovered_apps": lambda a, s, c: self._exec_list_discovered_apps(a),
+            "window_control": self._exec_window_control,
+            "open_project": lambda a, s, c: self._exec_open_project(a, s),
+            "open_vscode": lambda a, s, c: self._exec_open_project({**a, "vscode": True}, s),
+            "find_files": lambda a, s, c: self._exec_find_files(a, s),
+            "recent_documents": lambda a, s, c: self._exec_recent_documents(a, s),
+            "file_manage": self._exec_file_manage,
+            "system_volume": lambda a, s, c: self._exec_system_volume(a, s),
+            "system_control": self._exec_system_control,
+            "power_control": self._exec_power_control,
+            "uia_action": lambda a, s, c: self._exec_uia_action(a, s),
+            "uia_inspect": lambda a, s, c: self._exec_uia_action({**a, "action": "inspect"}, s),
+            "uia_click": lambda a, s, c: self._exec_uia_action({**a, "action": "click"}, s),
+            "uia_type": lambda a, s, c: self._exec_uia_action({**a, "action": "type"}, s),
+            "uia_scroll": lambda a, s, c: self._exec_uia_action({**a, "action": "scroll"}, s),
+            "browser_action": lambda a, s, c: self._exec_browser_action(a),
+            "todo_add": lambda a, s, c: self._exec_todo_add(a, s),
+            "todo_list": lambda a, s, c: self._exec_todo_list(a, s),
+            "todo_complete": lambda a, s, c: self._exec_todo_complete(a, s),
+            "add_note": lambda a, s, c: self._exec_add_note(a, s),
+            "list_notes": lambda a, s, c: self._exec_list_notes(a, s),
+            "daily_agenda": lambda a, s, c: self._exec_daily_agenda(a, s),
+            "daily_briefing": lambda a, s, c: self._exec_daily_briefing(a, s),
+            "study_timer": lambda a, s, c: self._exec_study_timer(a, s),
+            "compose_email": lambda a, s, c: self._exec_compose_email(a, s),
+            "compose_whatsapp": lambda a, s, c: self._exec_compose_whatsapp(a, s),
+            "save_memory": lambda a, s, c: self._exec_save_memory(a, s),
+            "recall_memory": lambda a, s, c: self._exec_recall_memory(a, s),
+            "forget_memory": lambda a, s, c: self._exec_forget_memory(a, s),
         }
         handler = handler_map.get(tool)
         if handler is None:
-            res = TaskResult(
-                ok=False,
-                task=tool,
-                status="rejected",
-                permission=PermissionLevel.PROHIBITED,
-                message=f"Tool '{tool}' is not on the allowlist.",
-            )
+            res = TaskResult(ok=False, task=tool, status="rejected", permission=PermissionLevel.PROHIBITED, message=f"Tool '{tool}' is not allowlisted.")
             self.memory.log_action(tool, source, "rejected", res.message)
             return res
 
         try:
-            res = handler(args, source)
+            res = handler(args, source, user_confirmed)
         except Exception as exc:
             logger.exception("Tool '%s' failed", tool)
             res = TaskResult(ok=False, task=tool, status="failed", message=f"Tool '{tool}' failed: {exc}")
@@ -170,6 +266,206 @@ class ToolRegistry:
             return TaskResult(ok=False, task="open_url", status="rejected", permission=PermissionLevel.LOW_RISK, message=str(clean_or_err))
         return self.open_url.execute(clean_or_err)  # type: ignore[arg-type]
 
+    def _exec_browser_action(self, args: dict[str, Any]) -> TaskResult:
+        act = str(args.get("action") or "search").strip().lower()
+        query = str(args.get("query") or "").strip()
+        url = str(args.get("url") or "").strip()
+        if act == "youtube":
+            target = (
+                f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+                if query
+                else "https://www.youtube.com"
+            )
+            return self._exec_open_url({"url": target})
+        if act == "search":
+            if not query:
+                return self._exec_open_url({"url": "https://www.google.com"})
+            return self._exec_open_url({"url": f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"})
+        if act == "open_site" and url:
+            if not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            return self._exec_open_url({"url": url})
+        return self._exec_open_url({"url": "https://www.google.com"})
+
+    def _exec_open_discovered_app(self, args: dict[str, Any], source: str) -> TaskResult:
+        app = str(args.get("app") or "").strip()
+        if not app:
+            return TaskResult(ok=False, task="open_discovered_app", status="rejected", message="Application name is required.")
+        if self._agent_exec is not None:
+            resp = self._agent_exec(AgentCommandName.LAUNCH_APP, {"app": app}, source)
+            if resp.ok or resp.error != "AGENT_OFFLINE":
+                return TaskResult(ok=resp.ok, task="open_discovered_app", status="executed" if resp.ok else "failed", message=resp.message, data=resp.data)
+        ok, msg = self._local_apps.launch_app(app)
+        return TaskResult(ok=ok, task="open_discovered_app", status="executed" if ok else "failed", message=msg)
+
+    def _exec_list_discovered_apps(self, args: dict[str, Any]) -> TaskResult:
+        q = str(args.get("query") or "").strip()
+        cat = args.get("category")
+        if q:
+            matches = self._local_apps.catalog.search(q, limit=10)
+            if not matches:
+                return TaskResult(ok=True, task="list_discovered_apps", permission=PermissionLevel.READ_ONLY, message=f"No installed apps matched '{q}'.")
+            lines = [f"Discovered apps matching '{q}':"] + [
+                f"  - {m.app.name} [{m.app.category.value}, {'approved' if self._local_apps.catalog.is_approved(m.app) else 'unapproved'}]"
+                for m in matches
+            ]
+            return TaskResult(ok=True, task="list_discovered_apps", permission=PermissionLevel.READ_ONLY, message="\n".join(lines))
+        apps = self._local_apps.catalog.list_apps(category=str(cat) if cat else None)
+        lines = [f"Discovered {len(apps)} installed apps (showing up to 25):"] + [
+            f"  - {a.name} [{a.category.value}] ({a.app_id})" for a in apps[:25]
+        ]
+        return TaskResult(ok=True, task="list_discovered_apps", permission=PermissionLevel.READ_ONLY, message="\n".join(lines))
+
+    def _exec_window_control(self, args: dict[str, Any], source: str, user_confirmed: bool) -> TaskResult:
+        action = str(args.get("action") or "list").strip().lower()
+        app = str(args.get("app") or "").strip()
+        if action == "list":
+            wins = self._local_apps.list_all_active_windows()
+            if not wins:
+                return TaskResult(ok=True, task="window_control", permission=PermissionLevel.READ_ONLY, message="No active windows found.")
+            lines = ["Active windows:"] + [f"  - {w.title} ({w.process_name})" for w in wins[:18]]
+            return TaskResult(ok=True, task="window_control", permission=PermissionLevel.READ_ONLY, message="\n".join(lines))
+        if action == "focus":
+            ok, msg = self._local_apps.switch_window(app)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+        if action == "minimize":
+            ok, msg = self._local_apps.minimize_window(app)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+        if action == "maximize":
+            ok, msg = self._local_apps.maximize_window(app)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+        if action == "tile":
+            left = str(args.get("left") or app).strip()
+            right = str(args.get("right") or "").strip()
+            ok, msg = self._local_apps.tile_side_by_side(left, right)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+        if action == "close":
+            ok, msg, needs_conf = self._local_apps.close_window(app, confirmed=user_confirmed)
+            if needs_conf:
+                pending = self._enqueue_pc_confirmation("window_control", {"action": "close", "app": app}, f"close window '{app}'")
+                return TaskResult(
+                    ok=False,
+                    task="window_control",
+                    status="pending_confirmation",
+                    permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                    confirmation_id=pending.id,
+                    message=f"{msg} Run '/confirm {pending.id}' to close or '/cancel {pending.id}' to keep open.",
+                )
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+        return TaskResult(ok=False, task="window_control", status="rejected", message=f"Unknown window_control action '{action}'.")
+
+    def _exec_recent_documents(self, args: dict[str, Any], source: str) -> TaskResult:
+        limit = max(1, min(20, int(args.get("limit", 10))))
+        docs = self._local_files.recent_documents(limit=limit)
+        if not docs:
+            return TaskResult(ok=True, task="recent_documents", permission=PermissionLevel.READ_ONLY, message="No recent documents found inside approved folders.")
+        lines = [f"Recent documents ({len(docs)}):"] + [f"  - {d['name']} ({d['folder']})" for d in docs]
+        return TaskResult(ok=True, task="recent_documents", permission=PermissionLevel.READ_ONLY, message="\n".join(lines), data={"files": docs})
+
+    def _exec_file_manage(self, args: dict[str, Any], source: str, user_confirmed: bool) -> TaskResult:
+        action = str(args.get("action") or "").strip().lower()
+        if action == "create_folder":
+            ok, msg = self._local_files.create_folder(str(args.get("path") or ""))
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        if action == "create_document":
+            path = str(args.get("path") or "").strip()
+            content = str(args.get("content") or "")
+            ok, msg, needs_c = self._local_files.create_document(path, content=content, confirmed_overwrite=user_confirmed)
+            if needs_c:
+                p = self._enqueue_pc_confirmation("file_manage", args, f"overwrite document '{path}'")
+                return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        if action == "copy":
+            src, dst = str(args.get("src") or ""), str(args.get("dst") or "")
+            ok, msg, needs_c = self._local_files.copy_file(src, dst, confirmed_overwrite=user_confirmed)
+            if needs_c:
+                p = self._enqueue_pc_confirmation("file_manage", args, f"copy & overwrite '{dst}'")
+                return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        if action == "move":
+            src, dst = str(args.get("src") or ""), str(args.get("dst") or "")
+            ok, msg, needs_c = self._local_files.move_file(src, dst, confirmed_overwrite=user_confirmed)
+            if needs_c:
+                p = self._enqueue_pc_confirmation("file_manage", args, f"move & overwrite '{dst}'")
+                return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        if action == "rename":
+            src, new_name = str(args.get("src") or ""), str(args.get("new_name") or "")
+            ok, msg, needs_c = self._local_files.rename_file(src, new_name, confirmed_overwrite=user_confirmed)
+            if needs_c:
+                p = self._enqueue_pc_confirmation("file_manage", args, f"rename '{src}' -> '{new_name}'")
+                return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        if action == "delete":
+            path = str(args.get("path") or "").strip()
+            ok, msg, needs_c = self._local_files.delete_to_recycle_bin(path, confirmed=user_confirmed)
+            if needs_c:
+                p = self._enqueue_pc_confirmation("file_manage", args, f"move '{path}' to Recycle Bin")
+                return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
+            return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
+        return TaskResult(ok=False, task="file_manage", status="rejected", message=f"Unknown file_manage action '{action}'.")
+
+    def _exec_system_control(self, args: dict[str, Any], source: str, user_confirmed: bool) -> TaskResult:
+        act = str(args.get("action") or "").strip().lower()
+        if act == "brightness_get":
+            ok, _, msg = WindowsSystemControls.get_brightness()
+            return TaskResult(ok=ok, task="system_control", permission=PermissionLevel.READ_ONLY, message=msg)
+        if act == "brightness_set":
+            ok, msg = WindowsSystemControls.set_brightness(int(args.get("percent", 70)))
+            return TaskResult(ok=ok, task="system_control", status="executed" if ok else "failed", message=msg)
+        if act == "brightness_up":
+            ok, msg = WindowsSystemControls.adjust_brightness(int(args.get("delta", 15)))
+            return TaskResult(ok=ok, task="system_control", status="executed" if ok else "failed", message=msg)
+        if act == "brightness_down":
+            ok, msg = WindowsSystemControls.adjust_brightness(-abs(int(args.get("delta", 15))))
+            return TaskResult(ok=ok, task="system_control", status="executed" if ok else "failed", message=msg)
+        if act.startswith("media_"):
+            ok, msg = WindowsSystemControls.media_control(act.replace("media_", "", 1))
+            return TaskResult(ok=ok, task="system_control", status="executed" if ok else "failed", message=msg)
+        if act == "wifi_status":
+            ok, msg = WindowsSystemControls.wifi_status()
+            return TaskResult(ok=ok, task="system_control", permission=PermissionLevel.READ_ONLY, message=msg)
+        if act == "settings":
+            ok, msg = WindowsSystemControls.open_windows_settings(str(args.get("page") or "wifi"))
+            return TaskResult(ok=ok, task="system_control", status="executed" if ok else "failed", message=msg)
+        return TaskResult(ok=False, task="system_control", status="rejected", message=f"Unknown system_control action '{act}'.")
+
+    def _exec_power_control(self, args: dict[str, Any], source: str, user_confirmed: bool) -> TaskResult:
+        act = str(args.get("action") or "").strip().lower()
+        ok, msg, needs_c = WindowsSystemControls.power_action(act, confirmed=user_confirmed)
+        if needs_c:
+            p = self._enqueue_pc_confirmation("power_control", {"action": act}, f"PC power '{act}'")
+            return TaskResult(
+                ok=False,
+                task="power_control",
+                status="pending_confirmation",
+                permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                confirmation_id=p.id,
+                message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.",
+            )
+        return TaskResult(ok=ok, task="power_control", status="executed" if ok else "failed", message=msg)
+
+    def _exec_uia_action(self, args: dict[str, Any], source: str) -> TaskResult:
+        action = str(args.get("action") or "inspect").strip().lower()
+        wq = str(args.get("window") or "").strip()
+        if action == "inspect":
+            ok, msg, els = self._uia.inspect_window(wq, max_elements=int(args.get("limit", 28)))
+            return TaskResult(ok=ok, task="uia_action", permission=PermissionLevel.READ_ONLY, status="executed" if ok else "failed", message=msg, data={"elements": els})
+        if action == "click":
+            ok, msg = self._uia.click_element(wq, str(args.get("element") or ""), args.get("control_type"))
+            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
+        if action == "type":
+            ok, msg = self._uia.type_text(wq, str(args.get("element") or ""), str(args.get("text") or ""))
+            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
+        if action == "menu":
+            path = args.get("path") or []
+            ok, msg = self._uia.navigate_menu(wq, [str(x) for x in path])
+            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
+        if action == "scroll":
+            ok, msg = self._uia.scroll(wq, str(args.get("direction") or "down"), int(args.get("amount", 3)))
+            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
+        return TaskResult(ok=False, task="uia_action", status="rejected", message=f"Unknown uia_action '{action}'.")
+
     def _exec_open_project(self, args: dict[str, Any], source: str) -> TaskResult:
         proj = str(args.get("project") or args.get("name") or "").strip().lower()
         if not proj or proj in {"main", "my main project", "main project"}:
@@ -178,19 +474,13 @@ class ToolRegistry:
                 proj = str(main["name"]).lower()
         if not proj:
             known = sorted(set(self._projects_getter().keys()) | {p["name"] for p in self.memory.list_projects()})
-            return TaskResult(
-                ok=False,
-                task="open_project",
-                status="failed",
-                message=f"No project specified or main project configured. Known projects: {', '.join(known) or 'none'}.",
-            )
+            return TaskResult(ok=False, task="open_project", status="failed", message=f"No project specified or main project configured. Known projects: {', '.join(known) or 'none'}.")
         use_vscode = bool(args.get("vscode", True))
         if self._agent_exec is not None:
             cmd = AgentCommandName.OPEN_VSCODE if use_vscode else AgentCommandName.OPEN_PROJECT
             resp = self._agent_exec(cmd, {"project": proj}, source)
             if resp.ok:
                 return TaskResult(ok=True, task="open_project", message=resp.message, data=resp.data)
-            # Fall back cleanly if Desktop Agent offline or project only exists in SQLite memory.
             if resp.error != "AGENT_OFFLINE":
                 return TaskResult(ok=False, task="open_project", status="failed", message=resp.message)
 
@@ -199,14 +489,7 @@ class ToolRegistry:
             if p.get("path"):
                 projects_map.setdefault(p["name"].lower(), p["path"])
         if proj not in projects_map:
-            return TaskResult(
-                ok=False,
-                task="open_project",
-                status="failed",
-                message=f"Project '{proj}' has no configured folder path. Configure it in config/settings.yaml under agent.projects.",
-            )
-        from korusuke.agent.app_manager import DesktopAppManager
-
+            return TaskResult(ok=False, task="open_project", status="failed", message=f"Project '{proj}' has no configured folder path.")
         mgr = DesktopAppManager(projects=projects_map)
         ok, msg = mgr.open_vscode(proj) if use_vscode else mgr.open_project(proj)
         return TaskResult(ok=ok, task="open_project", status="executed" if ok else "failed", message=msg)
@@ -216,37 +499,14 @@ class ToolRegistry:
         ext = args.get("extension")
         limit = max(1, min(15, int(args.get("limit", 8))))
         if self._agent_exec is not None:
-            resp = self._agent_exec(
-                AgentCommandName.FIND_FILES,
-                {"query": query, "extension": ext, "limit": limit},
-                source,
-            )
+            resp = self._agent_exec(AgentCommandName.FIND_FILES, {"query": query, "extension": ext, "limit": limit}, source)
             if resp.ok or resp.error != "AGENT_OFFLINE":
-                return TaskResult(
-                    ok=resp.ok,
-                    task="find_files",
-                    status="executed" if resp.ok else "failed",
-                    permission=PermissionLevel.READ_ONLY,
-                    message=resp.message,
-                    data=resp.data,
-                )
+                return TaskResult(ok=resp.ok, task="find_files", status="executed" if resp.ok else "failed", permission=PermissionLevel.READ_ONLY, message=resp.message, data=resp.data)
         matches = self._local_files.find_files(query=query, extension=str(ext) if ext else None, limit=limit)
         if not matches:
-            return TaskResult(
-                ok=True,
-                task="find_files",
-                permission=PermissionLevel.READ_ONLY,
-                message=f"No matching files found for '{query}' in approved directories.",
-                data={"files": []},
-            )
+            return TaskResult(ok=True, task="find_files", permission=PermissionLevel.READ_ONLY, message=f"No matching files found for '{query}' in approved directories.", data={"files": []})
         lines = [f"Found {len(matches)} file(s):"] + [f"  - {m['name']} ({m['folder']})" for m in matches]
-        return TaskResult(
-            ok=True,
-            task="find_files",
-            permission=PermissionLevel.READ_ONLY,
-            message="\n".join(lines),
-            data={"files": matches},
-        )
+        return TaskResult(ok=True, task="find_files", permission=PermissionLevel.READ_ONLY, message="\n".join(lines), data={"files": matches})
 
     def _exec_system_volume(self, args: dict[str, Any], source: str) -> TaskResult:
         ok, val = self._volume.validate_args(args)
@@ -287,12 +547,7 @@ class ToolRegistry:
         notes = self.productivity.list_notes(str(args.get("query") or ""))
         if not notes:
             return TaskResult(ok=True, task="list_notes", permission=PermissionLevel.READ_ONLY, message="No matching notes found.")
-        return TaskResult(
-            ok=True,
-            task="list_notes",
-            permission=PermissionLevel.READ_ONLY,
-            message="\n".join(f"#{n.id} {n.title}: {n.content[:80]}" for n in notes[:10]),
-        )
+        return TaskResult(ok=True, task="list_notes", permission=PermissionLevel.READ_ONLY, message="\n".join(f"#{n.id} {n.title}: {n.content[:80]}" for n in notes[:10]))
 
     def _exec_daily_agenda(self, args: dict[str, Any], source: str) -> TaskResult:
         return TaskResult(ok=True, task="daily_agenda", permission=PermissionLevel.READ_ONLY, message=self.productivity.daily_agenda())
@@ -344,13 +599,7 @@ class ToolRegistry:
         needs_consent, reason = self.privacy.requires_consent(key, safe_val)
         if needs_consent:
             pending = self.privacy.queue_consent(key, safe_val, reason)
-            return TaskResult(
-                ok=False,
-                task="save_memory",
-                status="pending_confirmation",
-                confirmation_id=pending.id,
-                message=f"Consent required [{pending.id}] before saving sensitive memory '{pending.key}'. Use '/consent {pending.id}' or '/deny {pending.id}'.",
-            )
+            return TaskResult(ok=False, task="save_memory", status="pending_confirmation", confirmation_id=pending.id, message=f"Consent required [{pending.id}] before saving sensitive memory '{pending.key}'. Use '/consent {pending.id}' or '/deny {pending.id}'.")
         if key.lower() in {"main_project", "main project"}:
             projects_map = {k.lower(): v for k, v in self._projects_getter().items()}
             self.memory.save_project(safe_val, path=projects_map.get(safe_val.lower(), ""), is_main=True)

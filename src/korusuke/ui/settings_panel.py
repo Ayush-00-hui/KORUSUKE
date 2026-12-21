@@ -8,6 +8,7 @@ from typing import Callable
 
 import pygame
 
+from korusuke.agent.pc_policy import PermissionProfile
 from korusuke.config import ThemeSettings
 from korusuke.hardware import PerformanceMode, detect_hardware
 from korusuke.ui.renderer import hex_to_rgb
@@ -16,11 +17,13 @@ from korusuke.voice.tts import create_tts_backend
 
 
 class AudioSettingsPanel:
-    """Minimal tabbed Settings & Diagnostics panel (AI & System | Voice & Mic | Memory & Privacy)."""
+    """Minimal tabbed Settings & Diagnostics panel (AI & System | Voice & Mic | Memory & Privacy | PC Access)."""
 
-    TABS = ("AI & SYSTEM", "VOICE & MIC", "MEMORY & PRIVACY")
+    TABS = ("AI & SYSTEM", "VOICE & MIC", "MEMORY & PRIVACY", "PC ACCESS")
     PROVIDERS = ("ollama", "mock", "llamacpp", "remote", "dgx_spark", "cloud")
     PERF_MODES = (PerformanceMode.ECO, PerformanceMode.BALANCED, PerformanceMode.PERFORMANCE)
+    PC_PROFILES = (PermissionProfile.BASIC, PermissionProfile.STANDARD, PermissionProfile.ADVANCED)
+    TOGGLEABLE_TOOLS = ("uia_action", "file_manage", "window_control", "browser_action", "system_control", "power_control", "open_discovered_app")
     TTS_ENGINES = ("auto", "kokoro", "piper", "windows_onecore", "windows_sapi", "null")
     STT_ENGINES = ("auto", "faster_whisper", "windows_speech", "null")
 
@@ -47,6 +50,8 @@ class AudioSettingsPanel:
         self._hw_cache_at = 0.0
         self._cached_models: list[str] = []
         self._models_fetched_at = 0.0
+        self._pc_tool_idx = 0
+        self._pc_app_idx = 0
 
     def toggle(self) -> None:
         self.visible = not self.visible
@@ -95,7 +100,7 @@ class AudioSettingsPanel:
         tab_y = panel.top + 44
         tab_x = panel.left + 18
         for idx, label in enumerate(self.TABS):
-            tw = 152 if idx == 2 else 132
+            tw = 148 if idx == 2 else (112 if idx == 3 else 124)
             self._draw_btn(
                 surface,
                 pygame.Rect(tab_x, tab_y, tw, 26),
@@ -110,8 +115,10 @@ class AudioSettingsPanel:
             self._draw_ai_system_tab(surface, panel, content_top)
         elif self._active_tab == 1:
             self._draw_voice_mic_tab(surface, panel, content_top)
-        else:
+        elif self._active_tab == 2:
             self._draw_memory_privacy_tab(surface, panel, content_top)
+        else:
+            self._draw_pc_access_tab(surface, panel, content_top)
 
         status = self.font_small.render(self._status_msg[:88], True, self.cyan)
         surface.blit(status, (panel.left + 18, panel.bottom - 24))
@@ -310,6 +317,82 @@ class AudioSettingsPanel:
         y += row_h + 10
 
         self._draw_btn(surface, pygame.Rect(lx, y, 160, 28), "CLEAR CHAT HISTORY", self._clear_chat)
+
+    def _draw_pc_access_tab(self, surface: pygame.Surface, panel: pygame.Rect, y: int) -> None:
+        lx = panel.left + 20
+        vx = panel.left + 195
+        rx = panel.right - 20
+        row_h = 33
+        ctrl = self.controller
+        prof = ctrl.tool_registry.permission_profile
+        apps = ctrl.app_catalog.list_apps()
+        approved_apps = [a for a in apps if ctrl.app_catalog.is_approved(a)]
+        dirs = ctrl.local_file_assistant.approved_roots
+        pending_cnt = len(ctrl.tool_registry.list_pc_pending()) + len(ctrl.tasks.list_pending_confirmations())
+        audit_cnt = len(ctrl.memory.list_action_audit(limit=50))
+
+        self._draw_row_label(surface, lx, y, "Permission Profile", prof.value.upper(), vx)
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "CYCLE", self._cycle_pc_profile)
+        y += row_h
+
+        self._draw_row_label(surface, lx, y, "Discovered Apps", f"{len(apps)} total ({len(approved_apps)} approved)", vx)
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "RESCAN", self._rescan_apps)
+        y += row_h
+
+        cur_app = apps[self._pc_app_idx % len(apps)] if apps else None
+        app_lbl = f"{cur_app.name[:22]} ({'OK' if ctrl.app_catalog.is_approved(cur_app) else 'LOCK'})" if cur_app else "None"
+        self._draw_row_label(surface, lx, y, "App Approval", app_lbl, vx)
+        self._draw_btn(surface, pygame.Rect(rx - 160, y, 76, 24), "NEXT", lambda: self._step_pc_app(len(apps)))
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "TOGGLE", lambda: self._toggle_pc_app(cur_app))
+        y += row_h
+
+        dir_str = ", ".join(d.name for d in dirs[:3]) + (f" (+{len(dirs)-3})" if len(dirs) > 3 else "")
+        self._draw_row_label(surface, lx, y, "Allowed Dirs", dir_str or "None", vx)
+        y += row_h
+
+        tname = self.TOGGLEABLE_TOOLS[self._pc_tool_idx % len(self.TOGGLEABLE_TOOLS)]
+        t_on = tname not in ctrl.tool_registry.disabled_tools
+        self._draw_row_label(surface, lx, y, "Tool Switch", f"{tname} [{'ON' if t_on else 'OFF'}]", vx)
+        self._draw_btn(surface, pygame.Rect(rx - 160, y, 76, 24), "NEXT", self._step_pc_tool)
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "TOGGLE", lambda: self._toggle_pc_tool(tname))
+        y += row_h
+
+        self._draw_row_label(surface, lx, y, "Confirm / Audit", f"{pending_cnt} pending | {audit_cnt} history", vx)
+        y += row_h + 10
+
+        self._draw_btn(surface, pygame.Rect(lx, y, 160, 28), "EMERGENCY STOP", self._estop)
+
+    def _cycle_pc_profile(self) -> None:
+        cur = self.controller.tool_registry.permission_profile
+        try:
+            pos = self.PC_PROFILES.index(cur)
+        except ValueError:
+            pos = 1
+        nxt = self.PC_PROFILES[(pos + 1) % len(self.PC_PROFILES)]
+        self._status_msg = self.controller.set_permission_profile(nxt, persist=True)
+
+    def _rescan_apps(self) -> None:
+        apps = self.controller.app_catalog.list_apps(refresh=True)
+        self._status_msg = f"Rescanned Windows applications: {len(apps)} found."
+
+    def _step_pc_app(self, total: int) -> None:
+        if total > 0:
+            self._pc_app_idx = (self._pc_app_idx + 1) % total
+
+    def _toggle_pc_app(self, app) -> None:
+        if app is None:
+            return
+        if self.controller.app_catalog.is_approved(app):
+            msg = self.controller.handle_input_sync(f"/pc revoke {app.app_id}").reply
+        else:
+            msg = self.controller.handle_input_sync(f"/pc approve {app.app_id}").reply
+        self._status_msg = msg[:84]
+
+    def _step_pc_tool(self) -> None:
+        self._pc_tool_idx = (self._pc_tool_idx + 1) % len(self.TOGGLEABLE_TOOLS)
+
+    def _toggle_pc_tool(self, tname: str) -> None:
+        self._status_msg = self.controller.handle_input_sync(f"/pc toggle {tname}").reply[:84]
 
     def _draw_row_label(self, surface: pygame.Surface, lx: int, y: int, label: str, val: str, vx: int) -> None:
         surface.blit(self.font.render(label, True, self.text_muted), (lx, y + 4))

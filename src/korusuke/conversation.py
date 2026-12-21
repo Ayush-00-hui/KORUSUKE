@@ -333,10 +333,20 @@ class ConversationEngine:
                 TaskName.LIST_REMINDERS.value,
                 TaskName.OPEN_APP.value,
                 "find_files",
+                "recent_documents",
                 "open_project",
+                "open_discovered_app",
+                "list_discovered_apps",
+                "window_control",
+                "file_manage",
+                "system_control",
+                "power_control",
+                "uia_action",
+                "browser_action",
                 "todo_list",
                 "daily_agenda",
                 "system_status",
+                "study_timer",
             } or not res.ok:
                 if res.message and res.message not in final_reply:
                     final_reply = f"{final_reply}\n{res.message}"

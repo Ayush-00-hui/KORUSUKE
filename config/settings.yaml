@@ -148,7 +148,7 @@ voice:
   vad_sensitivity: 0.6
   echo_guard_seconds: 0.55
   half_duplex_echo_guard: true
-  wake_word_enabled: false
+  wake_word_enabled: true
   wake_phrase: "hey korusuke"
   wake_sensitivity: 0.65
   wake_cooldown_seconds: 2.5

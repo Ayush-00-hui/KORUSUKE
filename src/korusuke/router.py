@@ -181,6 +181,22 @@ class HybridIntelligenceRouter:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
                 return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CONFUSED, provider="intent", route="clarification")
 
+            if intent.intent == "pc_tool":
+                tool_name = intent.action_data.get("tool", "")
+                tool_args = {k: v for k, v in intent.action_data.items() if k != "tool"}
+                res = self.tools.execute_tool_call(ToolCallProposal(tool=tool_name, args=tool_args), source="user")
+                emo = Emotion.TASK_COMPLETE if res.ok else (Emotion.CONCERNED if res.confirmation_id else Emotion.CONFUSED)
+                self.emotion.set_emotion(emo, duration_seconds=10.0)
+                return TurnResult(
+                    user_text=cleaned,
+                    reply=res.message,
+                    emotion=emo,
+                    task_results=[res],
+                    provider="pc_tool",
+                    route="deterministic",
+                    pending_confirmations=[res.confirmation_id] if res.confirmation_id else [],
+                )
+
             if intent.intent in {
                 "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
                 "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
