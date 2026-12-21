@@ -24,11 +24,14 @@ _SAFE_DUE_MAX = 64
 DEFAULT_POLICY_MAP: dict[TaskName, PermissionLevel] = {
     TaskName.GET_DATETIME: PermissionLevel.READ_ONLY,
     TaskName.LIST_REMINDERS: PermissionLevel.READ_ONLY,
+    TaskName.SYSTEM_STATUS: PermissionLevel.READ_ONLY,
     TaskName.SET_EXPRESSION: PermissionLevel.LOW_RISK,
     TaskName.SET_PERSONALITY: PermissionLevel.LOW_RISK,
     TaskName.ADD_REMINDER: PermissionLevel.LOW_RISK,
     TaskName.COMPLETE_REMINDER: PermissionLevel.LOW_RISK,
+    TaskName.CANCEL_REMINDER: PermissionLevel.LOW_RISK,
     TaskName.OPEN_APP: PermissionLevel.LOW_RISK,
+    TaskName.MUSIC_CONTROL: PermissionLevel.LOW_RISK,
     # Destructive / state-wiping actions strictly require explicit user confirmation.
     TaskName.DELETE_REMINDER: PermissionLevel.CONFIRMATION_REQUIRED,
     TaskName.RESET_MEMORY: PermissionLevel.CONFIRMATION_REQUIRED,
@@ -184,7 +187,10 @@ class PermissionPolicy:
                 clean_due = due_at.strip()[:_SAFE_DUE_MAX] or None
             return True, {"text": text, "due_at": clean_due}
 
-        if name in {TaskName.COMPLETE_REMINDER, TaskName.DELETE_REMINDER}:
+        if name in {TaskName.SYSTEM_STATUS, TaskName.MUSIC_CONTROL}:
+            return True, dict(args)
+
+        if name in {TaskName.COMPLETE_REMINDER, TaskName.CANCEL_REMINDER, TaskName.DELETE_REMINDER}:
             raw_id = args.get("id")
             if isinstance(raw_id, bool):
                 return False, "Valid numeric reminder ID required."

@@ -1,0 +1,303 @@
+"""Read-only, on-demand system monitoring skill (Windows + Linux/Raspberry Pi portable)."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+from korusuke.models import PermissionLevel, TaskName, TaskResult
+from korusuke.skills.base import Skill, SkillSpec
+
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
+
+
+def _read_ram() -> dict[str, Any]:
+    if sys.platform.startswith("win"):
+        try:
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(stat)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_gb = stat.ullTotalPhys / (1024**3)
+                free_gb = stat.ullAvailPhys / (1024**3)
+                used_gb = total_gb - free_gb
+                return {
+                    "percent": int(stat.dwMemoryLoad),
+                    "used_gb": round(used_gb, 2),
+                    "total_gb": round(total_gb, 2),
+                    "free_gb": round(free_gb, 2),
+                }
+        except Exception:
+            pass
+    elif os.path.isfile("/proc/meminfo"):
+        try:
+            vals: dict[str, int] = {}
+            with open("/proc/meminfo", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split(":")
+                    if len(parts) == 2:
+                        vals[parts[0].strip()] = int(parts[1].strip().split()[0])
+            total_kb = vals.get("MemTotal", 0)
+            avail_kb = vals.get("MemAvailable", vals.get("MemFree", 0))
+            if total_kb > 0:
+                used_kb = total_kb - avail_kb
+                return {
+                    "percent": int(round(used_kb * 100.0 / total_kb)),
+                    "used_gb": round(used_kb / (1024**2), 2),
+                    "total_gb": round(total_kb / (1024**2), 2),
+                    "free_gb": round(avail_kb / (1024**2), 2),
+                }
+        except Exception:
+            pass
+    return {"status": "unavailable"}
+
+
+def _read_cpu_percent(sample_seconds: float = 0.08) -> float | str:
+    if sys.platform.startswith("win"):
+        try:
+            class _FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
+
+            def _ft_to_int(ft: _FILETIME) -> int:
+                return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+            idle1, kern1, user1 = _FILETIME(), _FILETIME(), _FILETIME()
+            idle2, kern2, user2 = _FILETIME(), _FILETIME(), _FILETIME()
+            k32 = ctypes.windll.kernel32
+            if not k32.GetSystemTimes(ctypes.byref(idle1), ctypes.byref(kern1), ctypes.byref(user1)):
+                return "unavailable"
+            time.sleep(sample_seconds)
+            if not k32.GetSystemTimes(ctypes.byref(idle2), ctypes.byref(kern2), ctypes.byref(user2)):
+                return "unavailable"
+            idle_d = _ft_to_int(idle2) - _ft_to_int(idle1)
+            total_d = (_ft_to_int(kern2) - _ft_to_int(kern1)) + (_ft_to_int(user2) - _ft_to_int(user1))
+            if total_d <= 0:
+                return 0.0
+            return round(max(0.0, min(100.0, (1.0 - idle_d / total_d) * 100.0)), 1)
+        except Exception:
+            return "unavailable"
+    elif os.path.isfile("/proc/stat"):
+        try:
+            def _read() -> tuple[int, int]:
+                with open("/proc/stat", encoding="utf-8") as fh:
+                    vals = [int(x) for x in fh.readline().split()[1:]]
+                idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+                return idle, sum(vals)
+
+            i1, t1 = _read()
+            time.sleep(sample_seconds)
+            i2, t2 = _read()
+            td = t2 - t1
+            if td <= 0:
+                return 0.0
+            return round(max(0.0, min(100.0, (1.0 - (i2 - i1) / td) * 100.0)), 1)
+        except Exception:
+            return "unavailable"
+    return "unavailable"
+
+
+def _read_battery() -> dict[str, Any]:
+    if sys.platform.startswith("win"):
+        try:
+            class _SYSTEM_POWER_STATUS(ctypes.Structure):
+                _fields_ = [
+                    ("ACLineStatus", ctypes.c_ubyte),
+                    ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte),
+                    ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_ulong),
+                    ("BatteryFullLifeTime", ctypes.c_ulong),
+                ]
+
+            ps = _SYSTEM_POWER_STATUS()
+            if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(ps)):
+                if ps.BatteryLifePercent <= 100:
+                    return {
+                        "percent": int(ps.BatteryLifePercent),
+                        "plugged_in": ps.ACLineStatus == 1,
+                    }
+        except Exception:
+            pass
+    else:
+        base = "/sys/class/power_supply"
+        if os.path.isdir(base):
+            for entry in sorted(os.listdir(base)):
+                if entry.startswith("BAT"):
+                    cap_path = os.path.join(base, entry, "capacity")
+                    stat_path = os.path.join(base, entry, "status")
+                    try:
+                        pct = int(open(cap_path, encoding="utf-8").read().strip())
+                        st = open(stat_path, encoding="utf-8").read().strip().lower() if os.path.isfile(stat_path) else ""
+                        return {"percent": pct, "plugged_in": st in {"charging", "full"}}
+                    except Exception:
+                        pass
+    return {"status": "unavailable"}
+
+
+def _read_gpu() -> dict[str, Any]:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return {"status": "unavailable"}
+    try:
+        proc = subprocess.run(
+            [
+                smi,
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        line = (proc.stdout or "").strip().splitlines()
+        if proc.returncode == 0 and line:
+            parts = [p.strip() for p in line[0].split(",")]
+            if len(parts) == 4:
+                return {
+                    "name": parts[0],
+                    "percent": int(parts[1]),
+                    "vram_used_mb": int(parts[2]),
+                    "vram_total_mb": int(parts[3]),
+                }
+    except Exception:
+        pass
+    return {"status": "unavailable"}
+
+
+def _read_disk() -> dict[str, Any]:
+    try:
+        target = os.path.abspath(os.sep)
+        usage = shutil.disk_usage(target)
+        return {
+            "path": target,
+            "free_gb": round(usage.free / (1024**3), 2),
+            "total_gb": round(usage.total / (1024**3), 2),
+            "used_percent": int(round(usage.used * 100.0 / max(1, usage.total))),
+        }
+    except Exception:
+        return {"status": "unavailable"}
+
+
+def _read_uptime() -> str:
+    seconds: float | None = None
+    if sys.platform.startswith("win"):
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetTickCount64.restype = ctypes.c_ulonglong
+            seconds = k32.GetTickCount64() / 1000.0
+        except Exception:
+            seconds = None
+    elif os.path.isfile("/proc/uptime"):
+        try:
+            with open("/proc/uptime", encoding="utf-8") as fh:
+                seconds = float(fh.readline().split()[0])
+        except Exception:
+            seconds = None
+    if seconds is None:
+        return "unavailable"
+    total_s = int(seconds)
+    days, rem = divmod(total_s, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, _ = divmod(rem, 60)
+    return f"{days}d {hours}h {mins}m" if days > 0 else f"{hours}h {mins}m"
+
+
+class SystemMonitorSkill(Skill):
+    """On-demand read-only system statistics skill (zero background polling)."""
+
+    _SPEC = SkillSpec(
+        name="system_status",
+        task_name=TaskName.SYSTEM_STATUS,
+        description="Report read-only CPU, RAM, GPU, battery, storage, and uptime stats.",
+        arguments={"metric": "optional: all | cpu | ram | gpu | battery | disk | uptime"},
+        permission=PermissionLevel.READ_ONLY,
+    )
+
+    @property
+    def spec(self) -> SkillSpec:
+        return self._SPEC
+
+    def validate_args(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
+        metric = str(args.get("metric", "all")).strip().lower()
+        if metric not in {"all", "cpu", "ram", "gpu", "battery", "disk", "uptime"}:
+            return False, f"Unknown metric '{metric}'. Allowed: all, cpu, ram, gpu, battery, disk, uptime."
+        return True, {"metric": metric}
+
+    def collect(self, metric: str = "all") -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if metric in {"all", "cpu"}:
+            data["cpu_percent"] = _read_cpu_percent()
+        if metric in {"all", "ram"}:
+            data["ram"] = _read_ram()
+        if metric in {"all", "gpu"}:
+            data["gpu"] = _read_gpu()
+        if metric in {"all", "battery"}:
+            data["battery"] = _read_battery()
+        if metric in {"all", "disk"}:
+            data["disk"] = _read_disk()
+        if metric in {"all", "uptime"}:
+            data["uptime"] = _read_uptime()
+        return data
+
+    def execute(self, args: dict[str, Any]) -> TaskResult:
+        metric = args.get("metric", "all")
+        data = self.collect(metric)
+        lines = ["PC Status:"]
+        if "cpu_percent" in data:
+            val = data["cpu_percent"]
+            lines.append(f"  CPU     : {val}%" if isinstance(val, (int, float)) else f"  CPU     : {val}")
+        if "ram" in data:
+            r = data["ram"]
+            if "percent" in r:
+                lines.append(f"  RAM     : {r['used_gb']}/{r['total_gb']} GB ({r['percent']}%, {r['free_gb']} GB free)")
+            else:
+                lines.append("  RAM     : unavailable")
+        if "gpu" in data:
+            g = data["gpu"]
+            if "percent" in g:
+                lines.append(
+                    f"  GPU     : {g['name']} — {g['percent']}% ({g['vram_used_mb']}/{g['vram_total_mb']} MiB VRAM)"
+                )
+            else:
+                lines.append("  GPU     : unavailable")
+        if "battery" in data:
+            b = data["battery"]
+            if "percent" in b:
+                plug = "charging/AC" if b["plugged_in"] else "on battery"
+                lines.append(f"  Battery : {b['percent']}% ({plug})")
+            else:
+                lines.append("  Battery : unavailable")
+        if "disk" in data:
+            d = data["disk"]
+            if "free_gb" in d:
+                lines.append(f"  Storage : {d['free_gb']} GB free / {d['total_gb']} GB ({d['used_percent']}% used)")
+            else:
+                lines.append("  Storage : unavailable")
+        if "uptime" in data:
+            lines.append(f"  Uptime  : {data['uptime']}")
+
+        return TaskResult(
+            ok=True,
+            task=self._SPEC.task_name.value,
+            message="\n".join(lines),
+            data=data,
+        )

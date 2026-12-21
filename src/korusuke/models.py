@@ -38,11 +38,14 @@ class TaskName(str, Enum):
     ADD_REMINDER = "add_reminder"
     LIST_REMINDERS = "list_reminders"
     COMPLETE_REMINDER = "complete_reminder"
+    CANCEL_REMINDER = "cancel_reminder"
     DELETE_REMINDER = "delete_reminder"
     OPEN_APP = "open_app"
     SET_EXPRESSION = "set_expression"
     SET_PERSONALITY = "set_personality"
     RESET_MEMORY = "reset_memory"
+    SYSTEM_STATUS = "system_status"
+    MUSIC_CONTROL = "music_control"
 
 
 class PermissionLevel(str, Enum):
@@ -105,12 +108,14 @@ class ChatMessage(BaseModel):
 
 
 class ReminderRecord(BaseModel):
-    """Persistent reminder entry."""
+    """Persistent reminder entry with scheduling & dedup notification state."""
 
     id: int
     text: str
     due_at: str | None = None
     done: bool = False
+    cancelled: bool = False
+    notified: bool = False
     created_at: str
 
 

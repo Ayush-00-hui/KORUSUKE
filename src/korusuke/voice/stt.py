@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import array
 import ctypes
+import json
 import logging
 import math
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import wave
 from abc import ABC, abstractmethod
 
 from korusuke.config import VoiceSettings
@@ -16,6 +22,8 @@ from korusuke.voice.base import AudioDeviceInfo, VoiceInputInterface, VoiceTrans
 from korusuke.voice.null_voice import NullVoiceInput
 
 logger = logging.getLogger(__name__)
+
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 
 class RecognitionBackend(ABC):
@@ -37,7 +45,7 @@ class RecognitionBackend(ABC):
 
 
 class NullRecognitionBackend(RecognitionBackend):
-    """Honest fallback when no local STT model (vosk/faster-whisper) is installed."""
+    """Honest fallback when no local STT model (vosk/faster-whisper/Windows SAPI) is available."""
 
     name = "none"
 
@@ -46,7 +54,7 @@ class NullRecognitionBackend(RecognitionBackend):
 
     def status_message(self) -> str:
         return (
-            "No offline STT model installed (vosk / faster-whisper not found). "
+            "No offline STT backend available (Windows Speech / vosk / faster-whisper not found). "
             "No model was downloaded; text mode remains active."
         )
 
@@ -57,10 +65,223 @@ class NullRecognitionBackend(RecognitionBackend):
             duration_seconds=duration,
             confidence=0.0,
             error=(
-                f"Captured {duration:.1f}s of audio, but no offline speech recognition model "
-                "is installed yet. Use text input, or approve installing vosk/faster-whisper in Phase 2."
+                f"Captured {duration:.1f}s of audio, but no offline speech recognition backend "
+                "is available. Use text input, or enable a recognizer in config."
             ),
         )
+
+
+def write_pcm16_wav(path: str, pcm16_bytes: bytes, sample_rate: int = 16000) -> None:
+    """Write mono 16-bit PCM samples to a standard WAV file."""
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16_bytes)
+
+
+class WindowsSpeechRecognitionBackend(RecognitionBackend):
+    """Zero-download offline STT using built-in Windows System.Speech.Recognition.
+
+    Runs lazily per utterance via a short-lived PowerShell process (shell=False, stdin-piped path),
+    so idle RAM overhead is 0 MB and no speech models need to be downloaded.
+    """
+
+    name = "windows_speech"
+
+    def __init__(
+        self,
+        language: str = "en-US",
+        silence_rms: float = 0.012,
+        min_confidence: float = 0.25,
+        timeout_seconds: float = 12.0,
+        powershell_path: str | None = None,
+    ) -> None:
+        self._ps_path = powershell_path or shutil.which("powershell")
+        self._language = language or "en-US"
+        self._silence_rms = max(0.0, silence_rms)
+        self._min_confidence = max(0.0, min(1.0, min_confidence))
+        self._timeout_seconds = max(3.0, timeout_seconds)
+        self._available_cache: bool | None = None
+        self._installed_cultures: list[str] = []
+        self._lock = threading.RLock()
+
+    def _probe_recognizers(self) -> bool:
+        if not sys.platform.startswith("win") or not self._ps_path:
+            return False
+        script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$r = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers(); "
+            "$r | ForEach-Object { $_.Culture.Name }"
+        )
+        try:
+            proc = subprocess.run(
+                [self._ps_path, "-NoProfile", "-NonInteractive", "-Command", script],
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=6.0,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            cultures = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+            with self._lock:
+                self._installed_cultures = cultures
+                self._available_cache = len(cultures) > 0
+            return len(cultures) > 0
+        except Exception as exc:
+            logger.warning("Windows speech recognizer probe failed: %s", exc)
+            with self._lock:
+                self._available_cache = False
+            return False
+
+    def is_available(self) -> bool:
+        with self._lock:
+            if self._available_cache is not None:
+                return self._available_cache
+        return self._probe_recognizers()
+
+    def status_message(self) -> str:
+        if not self.is_available():
+            return "Windows offline speech recognizer unavailable."
+        cultures = ", ".join(self._installed_cultures) or self._language
+        return f"Windows Speech offline ready (cultures: {cultures}; active: {self._language})."
+
+    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
+        duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
+        if not pcm16_bytes or duration < 0.15:
+            return VoiceTranscript(
+                text="",
+                language=self._language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Recording too short — please hold/record a little longer.",
+            )
+
+        rms = _compute_pcm16_rms(pcm16_bytes)
+        if rms < self._silence_rms:
+            return VoiceTranscript(
+                text="",
+                language=self._language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Only silence detected — speak closer to the mic or check mic mute.",
+            )
+
+        if not self.is_available() or not self._ps_path:
+            return VoiceTranscript(
+                text="",
+                language=self._language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Windows offline speech recognizer is unavailable.",
+            )
+
+        # Pick requested culture if installed, else first installed offline culture.
+        chosen_culture = self._language
+        if self._installed_cultures and chosen_culture not in self._installed_cultures:
+            chosen_culture = self._installed_cultures[0]
+
+        tmp_path = ""
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix="korusuke_stt_", suffix=".wav")
+            os.close(fd)
+            write_pcm16_wav(tmp_path, pcm16_bytes, sample_rate=sample_rate)
+
+            script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$wavPath = [Console]::In.ReadLine(); "
+                "$culture = [Console]::In.ReadLine(); "
+                "$out = @{ text = ''; confidence = 0.0; error = '' }; "
+                "try { "
+                "  $ci = New-Object System.Globalization.CultureInfo($culture); "
+                "  $eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine($ci); "
+                "  $eng.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+                "  $eng.SetInputToWaveFile($wavPath); "
+                "  $res = $eng.Recognize([TimeSpan]::FromSeconds(10)); "
+                "  if ($null -ne $res) { "
+                "    $out.text = [string]$res.Text; "
+                "    $out.confidence = [double]$res.Confidence; "
+                "  } "
+                "  $eng.Dispose(); "
+                "} catch { $out.error = [string]$_.Exception.Message } "
+                "$out | ConvertTo-Json -Compress"
+            )
+            payload = f"{tmp_path}\n{chosen_culture}\n"
+            proc = subprocess.run(
+                [self._ps_path, "-NoProfile", "-NonInteractive", "-Command", script],
+                input=payload,
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=self._timeout_seconds,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            raw_json = (proc.stdout or "").strip().splitlines()
+            if not raw_json:
+                return VoiceTranscript(
+                    text="",
+                    language=chosen_culture,
+                    confidence=0.0,
+                    duration_seconds=duration,
+                    error="Speech recognizer returned no output.",
+                )
+            parsed = json.loads(raw_json[-1])
+            err = str(parsed.get("error") or "").strip()
+            if err:
+                return VoiceTranscript(
+                    text="",
+                    language=chosen_culture,
+                    confidence=0.0,
+                    duration_seconds=duration,
+                    error=f"Speech recognition error: {err}",
+                )
+            text = str(parsed.get("text") or "").strip()
+            conf = float(parsed.get("confidence") or 0.0)
+            if not text:
+                return VoiceTranscript(
+                    text="",
+                    language=chosen_culture,
+                    confidence=conf,
+                    duration_seconds=duration,
+                    error="Could not understand speech — please try again or type your message.",
+                )
+            if conf < self._min_confidence:
+                return VoiceTranscript(
+                    text="",
+                    language=chosen_culture,
+                    confidence=conf,
+                    duration_seconds=duration,
+                    error=f"Low speech confidence ({conf:.2f}) for '{text}'. Please repeat clearly.",
+                )
+            return VoiceTranscript(
+                text=text,
+                language=chosen_culture,
+                confidence=conf,
+                duration_seconds=duration,
+            )
+        except subprocess.TimeoutExpired:
+            return VoiceTranscript(
+                text="",
+                language=chosen_culture,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Speech recognition timed out.",
+            )
+        except Exception as exc:
+            logger.warning("WindowsSpeechRecognitionBackend failed: %s", exc)
+            return VoiceTranscript(
+                text="",
+                language=chosen_culture,
+                confidence=0.0,
+                duration_seconds=duration,
+                error=f"Speech recognition failed: {exc}",
+            )
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
 
 class AudioCaptureBackend(ABC):
@@ -433,7 +654,18 @@ def create_stt_backend(settings: VoiceSettings) -> VoiceInputInterface:
     if not settings.enabled or settings.stt_backend.lower() == "null":
         return NullVoiceInput(muted=settings.stt_muted)
     if settings.stt_backend.lower() == "winmm_ptt" and sys.platform.startswith("win"):
+        rec_choice = settings.stt_recognizer.lower()
+        recognizer: RecognitionBackend
+        if rec_choice in {"auto", "windows_speech"}:
+            recognizer = WindowsSpeechRecognitionBackend(
+                language=settings.stt_language,
+                silence_rms=settings.stt_silence_rms,
+                min_confidence=settings.stt_min_confidence,
+            )
+        else:
+            recognizer = NullRecognitionBackend()
         return PushToTalkVoiceInput(
+            recognizer=recognizer,
             device_index=settings.stt_device_index,
             sample_rate=settings.stt_sample_rate,
             max_seconds=settings.stt_max_seconds,

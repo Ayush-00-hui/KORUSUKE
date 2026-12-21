@@ -20,7 +20,9 @@ from korusuke.models import (
     TaskResult,
 )
 from korusuke.personality import PersonalityEngine
+from korusuke.reminders import parse_reminder_schedule
 from korusuke.security import PendingAction, PermissionPolicy
+from korusuke.skills.base import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ class TaskExecutionEngine:
         approved_apps: dict[str, AppLaunchSpec] | None = None,
         launcher: LauncherFunc | None = None,
         policy: PermissionPolicy | None = None,
+        skill_registry: SkillRegistry | None = None,
     ) -> None:
         self._memory = memory
         self._emotion = emotion_engine
@@ -69,6 +72,7 @@ class TaskExecutionEngine:
         self.policy: PermissionPolicy = policy or PermissionPolicy(
             approved_apps=set(self._approved_apps.keys())
         )
+        self.skill_registry: SkillRegistry = skill_registry or SkillRegistry(self.policy)
 
     @property
     def approved_app_names(self) -> list[str]:
@@ -109,6 +113,10 @@ class TaskExecutionEngine:
 
     def execute(self, command: TaskCommand, user_confirmed: bool = False) -> TaskResult:
         """Evaluate command against centralized PermissionPolicy before dispatching."""
+        # Delegate modular registered skills directly through SkillRegistry (still policy-gated).
+        if isinstance(command.name, TaskName) and self.skill_registry.get(command.name) is not None:
+            return self.skill_registry.execute(command, user_confirmed=user_confirmed)
+
         decision = self.policy.evaluate(command, user_confirmed=user_confirmed)
         task_str = command.name.value if isinstance(command.name, TaskName) else str(command.name)
 
@@ -141,6 +149,7 @@ class TaskExecutionEngine:
             TaskName.ADD_REMINDER: self._add_reminder,
             TaskName.LIST_REMINDERS: self._list_reminders,
             TaskName.COMPLETE_REMINDER: self._complete_reminder,
+            TaskName.CANCEL_REMINDER: self._cancel_reminder,
             TaskName.DELETE_REMINDER: self._delete_reminder,
             TaskName.OPEN_APP: self._open_app,
             TaskName.SET_EXPRESSION: self._set_expression,
@@ -190,7 +199,13 @@ class TaskExecutionEngine:
         )
 
     def _add_reminder(self, args: dict) -> TaskResult:
-        record = self._memory.add_reminder(text=args["text"], due_at=args.get("due_at"))
+        raw_text = args["text"]
+        due_at = args.get("due_at")
+        if due_at is None:
+            clean_text, parsed_due = parse_reminder_schedule(raw_text)
+        else:
+            clean_text, parsed_due = raw_text, due_at
+        record = self._memory.add_reminder(text=clean_text, due_at=parsed_due)
         suffix = f" (due: {record.due_at})" if record.due_at else ""
         return TaskResult(
             ok=True,
@@ -228,6 +243,18 @@ class TaskExecutionEngine:
             ok=True,
             task=TaskName.COMPLETE_REMINDER.value,
             message=f"Reminder #{rid} marked as done.",
+            data={"id": rid},
+        )
+
+    def _cancel_reminder(self, args: dict) -> TaskResult:
+        rid = int(args["id"])
+        cancelled = self._memory.cancel_reminder(rid)
+        if not cancelled:
+            return TaskResult(ok=False, task=TaskName.CANCEL_REMINDER.value, message=f"Reminder #{rid} not found.")
+        return TaskResult(
+            ok=True,
+            task=TaskName.CANCEL_REMINDER.value,
+            message=f"Reminder #{rid} cancelled.",
             data={"id": rid},
         )
 

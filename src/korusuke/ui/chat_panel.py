@@ -166,15 +166,22 @@ class ChatPanel:
             f"AI: {status.get('provider', 'mock').upper()}",
             f"TTS: {status.get('tts', 'off').upper()}",
             f"MIC: {status.get('mic', 'off').upper()}",
-            f"{int(fps)} FPS",
         ]
+        music_st = status.get("music", "off")
+        if music_st in {"play", "pause"}:
+            pills.append(f"MUSIC: {music_st.upper()}")
+        pending_cnt = int(status.get("pending", "0") or 0)
+        if pending_cnt > 0:
+            pills.append(f"PENDING: {pending_cnt}")
+        pills.append(f"{int(fps)} FPS")
+
         x = rect.right - 14
         for text in reversed(pills):
-            color = self.cyan if ("LIVE" in text or "SPEAK" in text) else self.text_muted
+            color = self.cyan if any(tag in text for tag in ("LIVE", "SPEAK", "PENDING:", "MUSIC: PLAY")) else self.text_muted
             rendered = self.font_small.render(text, True, color)
             x -= rendered.get_width()
             surface.blit(rendered, (x, rect.centery - rendered.get_height() // 2))
-            x -= 16
+            x -= 14
 
     def draw(
         self,
