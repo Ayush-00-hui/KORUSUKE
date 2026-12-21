@@ -8,6 +8,9 @@ import threading
 import time
 from pathlib import Path
 
+from korusuke.agent.client import DesktopAgentClient
+from korusuke.agent.schemas import AgentCommandName
+from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
 from korusuke.ai.factory import create_provider
 from korusuke.ai.ollama_provider import RECOMMENDED_MODELS
 from korusuke.animation.engine import AnimationEngine, FaceState
@@ -34,6 +37,7 @@ from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
 from korusuke.voice.null_voice import detect_optional_voice_backends
 from korusuke.voice.stt import create_stt_backend
 from korusuke.voice.tts import create_tts_backend
+from korusuke.workflows import WorkflowRunner
 
 logger = logging.getLogger(__name__)
 
@@ -81,11 +85,31 @@ class RobotController:
         if cfg.music.enabled:
             self.tasks.skill_registry.register(self.music_skill)
 
-        self.intents = OfflineIntentEngine(approved_apps=self.tasks.approved_app_names)
+        self.intents = OfflineIntentEngine(
+            approved_apps=self.tasks.approved_app_names,
+            projects=list(cfg.agent.projects.keys()),
+        )
         self.reminder_scheduler = ReminderScheduler(self.memory)
         self._last_reminder_check = 0.0
         self._echo_guard_seconds = cfg.voice.echo_guard_seconds
         self._echo_guard_until = 0.0
+
+        # Desktop Agent client (localhost only; server starts only when explicitly requested).
+        token_path = Path(cfg.agent.token_file).expanduser() if cfg.agent.token_file else None
+        self._local_agent_server: DesktopAgentServer | None = None
+        self.agent_client = DesktopAgentClient(
+            base_url=f"http://{cfg.agent.host}:{cfg.agent.port}",
+            token_path=token_path,
+            timeout_seconds=cfg.agent.timeout_seconds,
+        )
+        if cfg.agent.enabled and cfg.agent.auto_start_local:
+            self.start_local_agent()
+
+        self.workflows = WorkflowRunner(
+            policy=self.tasks.policy,
+            local_executor=lambda cmd: self.tasks.execute(cmd, user_confirmed=False),
+            agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
+        )
         provider = create_provider(cfg.ai)
         self.conversation = ConversationEngine(
             provider=provider,
@@ -170,10 +194,32 @@ class RobotController:
             "provider": self.conversation.provider_name,
             "tts": tts_label,
             "mic": mic_label,
+            "agent": self.agent_client.status_label(),
             "music": self.music_player.status_label(),
             "pending": str(pending_total),
             "busy": "yes" if self.is_busy else "no",
         }
+
+    def start_local_agent(self) -> tuple[bool, str]:
+        if self._local_agent_server is not None:
+            return True, f"Desktop Agent already running at {self._local_agent_server.base_url}."
+        try:
+            self._local_agent_server = build_agent_from_config(self.config_manager)
+            self._local_agent_server.start(background=True)
+            self.agent_client.health(force=True)
+            return True, f"Desktop Agent started on {self._local_agent_server.base_url} (localhost only)."
+        except Exception as exc:
+            self._local_agent_server = None
+            return False, f"Failed starting Desktop Agent: {exc}"
+
+    def stop_local_agent(self) -> tuple[bool, str]:
+        srv = self._local_agent_server
+        self._local_agent_server = None
+        if srv is not None:
+            srv.stop()
+            self.agent_client.health(force=True)
+            return True, "Local Desktop Agent stopped."
+        return False, "No embedded Desktop Agent is running."
 
     @property
     def is_echo_guarded(self) -> bool:
@@ -236,6 +282,18 @@ class RobotController:
                     reply=intent.reply,
                     emotion=Emotion.THINKING,
                     provider="intent",
+                )
+            if intent.workflow_steps:
+                wf = self.workflows.run(intent.intent, intent.workflow_steps)
+                emo = Emotion.HAPPY if wf.all_ok else Emotion.THINKING
+                self.emotion.set_emotion(emo, duration_seconds=10.0)
+                msg = wf.format_summary() if len(wf.steps) > 1 else wf.steps[0].message
+                return TurnResult(
+                    user_text=cleaned,
+                    reply=msg,
+                    emotion=emo,
+                    provider="workflow" if len(wf.steps) > 1 else "agent",
+                    pending_confirmations=wf.pending_confirmations,
                 )
             results = [self.tasks.execute(cmd, user_confirmed=False) for cmd in intent.commands]
             parts = [intent.reply] if intent.reply else []
@@ -430,7 +488,7 @@ class RobotController:
                 "  /mode <friendly|funny|serious|sarcastic>\n"
                 "  /face <idle|happy|sad|angry|thinking|listening|speaking|sleeping>\n"
                 "  /time  |  /remind <text>  |  /reminders  |  /done <id>  |  /cancelremind <id>  |  /delremind <id>\n"
-                "  /status  — PC CPU/RAM/GPU/battery/disk/uptime  |  /skills  — list registered skills\n"
+                "  /status  |  /skills  |  /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|vol <up|down|mute>]\n"
                 "  /music [play|pause|resume|next|prev|stop|vol <0..100>|list|status]\n"
                 "  /confirm <id>  |  /cancel <id>  |  /pending\n"
                 "  /open <app>  — approved: " + ", ".join(self.tasks.approved_app_names) + "\n"
@@ -503,6 +561,9 @@ class RobotController:
                 m_args["volume"] = rest
             res = self.tasks.execute(TaskCommand(name=TaskName.MUSIC_CONTROL, args=m_args, source="user"))
             return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
+
+        if cmd == "/agent":
+            return _reply(self._handle_agent_command(arg))
 
         if cmd == "/delremind":
             res = self.tasks.execute(TaskCommand(name=TaskName.DELETE_REMINDER, args={"id": arg}, source="user"))
@@ -648,6 +709,47 @@ class RobotController:
 
         return _reply(f"Unknown command '{cmd}'. Type /help to see available commands.", Emotion.THINKING)
 
+    def _handle_agent_command(self, arg: str) -> str:
+        tokens = arg.split(maxsplit=1) if arg else ["status"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+
+        if sub == "status":
+            health = self.agent_client.health(force=True)
+            if health is None:
+                return f"Desktop Agent offline ({self.agent_client.base_url}). Start with 'python run_agent.py' or '/agent start'."
+            return (
+                f"Desktop Agent: {health.status} | host={health.bind_host} | "
+                f"uptime={health.uptime_seconds}s | lan_enabled={health.lan_enabled}"
+            )
+        if sub == "start":
+            _, msg = self.start_local_agent()
+            return msg
+        if sub == "stop":
+            _, msg = self.stop_local_agent()
+            return msg
+        if sub in {"emergency-stop", "estop"}:
+            resp = self.agent_client.emergency_stop()
+            self.music_player.stop()
+            return resp.message
+        if sub == "apps":
+            return self.agent_client.execute(AgentCommandName.LIST_RUNNING_APPS).message
+        if sub == "find":
+            if not rest:
+                return "Usage: /agent find <filename query>"
+            return self.agent_client.execute(AgentCommandName.FIND_FILES, {"query": rest, "limit": 10}).message
+        if sub == "project":
+            if not rest:
+                return "Usage: /agent project <project_name>"
+            return self.agent_client.execute(AgentCommandName.OPEN_VSCODE, {"project": rest}).message
+        if sub == "openfile":
+            if not rest:
+                return "Usage: /agent openfile <path>"
+            return self.agent_client.execute(AgentCommandName.OPEN_FILE, {"path": rest}).message
+        if sub == "vol":
+            return self.agent_client.execute(AgentCommandName.SYSTEM_VOLUME, {"action": rest or "mute"}).message
+        return "Usage: /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|openfile <path>|vol <up|down|mute>]"
+
     def _handle_privacy_command(self, arg: str) -> str:
         ps = self.privacy.settings
         if not arg or arg == "status":
@@ -780,6 +882,14 @@ class RobotController:
         if self._ptt_thread is not None and self._ptt_thread.is_alive():
             self._ptt_thread.join(timeout=1.5)
 
+        try:
+            self.stop_local_agent()
+        except Exception:
+            logger.exception("Error stopping local desktop agent")
+        try:
+            self.agent_client.close()
+        except Exception:
+            logger.exception("Error closing agent client")
         try:
             self.conversation.provider.close()
         except Exception:
