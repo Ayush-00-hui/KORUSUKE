@@ -61,10 +61,18 @@ class MemoryManager:
                     text TEXT NOT NULL,
                     due_at TEXT,
                     done INTEGER NOT NULL DEFAULT 0,
+                    cancelled INTEGER NOT NULL DEFAULT 0,
+                    notified INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 """
             )
+            # Safe idempotent schema migration for existing Phase 1 / 1.1 databases.
+            cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reminders)").fetchall()}
+            if "cancelled" not in cols:
+                self._conn.execute("ALTER TABLE reminders ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
+            if "notified" not in cols:
+                self._conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     def close(self) -> None:
@@ -190,17 +198,30 @@ class MemoryManager:
         ts = _now_iso()
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO reminders (text, due_at, done, created_at) VALUES (?, ?, 0, ?)",
+                "INSERT INTO reminders (text, due_at, done, cancelled, notified, created_at) VALUES (?, ?, 0, 0, 0, ?)",
                 (text.strip(), due_at, ts),
             )
             self._conn.commit()
             rid = int(cur.lastrowid)
-        return ReminderRecord(id=rid, text=text.strip(), due_at=due_at, done=False, created_at=ts)
+        return ReminderRecord(
+            id=rid,
+            text=text.strip(),
+            due_at=due_at,
+            done=False,
+            cancelled=False,
+            notified=False,
+            created_at=ts,
+        )
 
-    def list_reminders(self, include_done: bool = False) -> list[ReminderRecord]:
-        sql = "SELECT id, text, due_at, done, created_at FROM reminders"
+    def list_reminders(self, include_done: bool = False, include_cancelled: bool = False) -> list[ReminderRecord]:
+        clauses: list[str] = []
         if not include_done:
-            sql += " WHERE done = 0"
+            clauses.append("done = 0")
+        if not include_cancelled:
+            clauses.append("cancelled = 0")
+        sql = "SELECT id, text, due_at, done, cancelled, notified, created_at FROM reminders"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY id ASC"
         with self._lock:
             rows = self._conn.execute(sql).fetchall()
@@ -210,6 +231,8 @@ class MemoryManager:
                 text=row["text"],
                 due_at=row["due_at"],
                 done=bool(row["done"]),
+                cancelled=bool(row["cancelled"]),
+                notified=bool(row["notified"]),
                 created_at=row["created_at"],
             )
             for row in rows
@@ -217,9 +240,53 @@ class MemoryManager:
 
     def complete_reminder(self, reminder_id: int) -> bool:
         with self._lock:
-            cur = self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
+            cur = self._conn.execute(
+                "UPDATE reminders SET done = 1, notified = 1 WHERE id = ? AND cancelled = 0",
+                (reminder_id,),
+            )
             self._conn.commit()
             return cur.rowcount > 0
+
+    def cancel_reminder(self, reminder_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE reminders SET cancelled = 1, notified = 1 WHERE id = ? AND done = 0",
+                (reminder_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def claim_due_reminders(self, now_iso: str) -> list[ReminderRecord]:
+        """Atomically return and mark due un-notified reminders so duplicates never fire."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, text, due_at, done, cancelled, notified, created_at
+                FROM reminders
+                WHERE done = 0 AND cancelled = 0 AND notified = 0
+                  AND due_at IS NOT NULL AND due_at <= ?
+                ORDER BY due_at ASC, id ASC
+                """,
+                (now_iso,),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [int(r["id"]) for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            self._conn.execute(f"UPDATE reminders SET notified = 1 WHERE id IN ({placeholders})", ids)
+            self._conn.commit()
+        return [
+            ReminderRecord(
+                id=row["id"],
+                text=row["text"],
+                due_at=row["due_at"],
+                done=bool(row["done"]),
+                cancelled=bool(row["cancelled"]),
+                notified=True,
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
     def delete_reminder(self, reminder_id: int) -> bool:
         with self._lock:
@@ -234,7 +301,7 @@ class MemoryManager:
             convs = self._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
             prefs = self._conn.execute("SELECT COUNT(*) FROM preferences").fetchone()[0]
             info = self._conn.execute("SELECT COUNT(*) FROM saved_info").fetchone()[0]
-            rems = self._conn.execute("SELECT COUNT(*) FROM reminders WHERE done = 0").fetchone()[0]
+            rems = self._conn.execute("SELECT COUNT(*) FROM reminders WHERE done = 0 AND cancelled = 0").fetchone()[0]
         return {
             "conversations": int(convs),
             "preferences": int(prefs),

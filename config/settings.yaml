@@ -78,13 +78,23 @@ ui:
     user_bubble: "#0D242C"
     robot_bubble: "#08141A"
 
+music:
+  enabled: true
+  directory: ""
+  volume: 70
+
 voice:
   enabled: true
   stt_backend: "winmm_ptt"
+  stt_recognizer: "auto"
+  stt_language: "en-US"
   stt_device_index: null
   stt_muted: false
   stt_sample_rate: 16000
   stt_max_seconds: 12.0
+  stt_silence_rms: 0.012
+  stt_min_confidence: 0.25
+  echo_guard_seconds: 0.35
   tts_backend: "auto"
   tts_voice: null
   tts_rate: 0

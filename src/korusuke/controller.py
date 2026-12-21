@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from pathlib import Path
 
 from korusuke.ai.factory import create_provider
@@ -13,6 +14,7 @@ from korusuke.animation.engine import AnimationEngine, FaceState
 from korusuke.config import ConfigManager
 from korusuke.conversation import ConversationEngine
 from korusuke.emotion import EmotionEngine
+from korusuke.intents import OfflineIntentEngine
 from korusuke.memory import MemoryManager
 from korusuke.models import (
     ChatMessage,
@@ -24,6 +26,9 @@ from korusuke.models import (
 )
 from korusuke.personality import PersonalityEngine
 from korusuke.privacy import PrivacyGuard
+from korusuke.reminders import ReminderScheduler
+from korusuke.skills.music_player import LocalMusicPlayer, MusicSkill
+from korusuke.skills.system_monitor import SystemMonitorSkill
 from korusuke.tasks import TaskExecutionEngine
 from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
 from korusuke.voice.null_voice import detect_optional_voice_backends
@@ -65,6 +70,22 @@ class RobotController:
             personality_engine=self.personality,
             approved_apps=cfg.tasks.approved_apps,
         )
+        # Register modular offline skills under the centralized PermissionPolicy.
+        self.system_monitor = SystemMonitorSkill()
+        self.music_player = LocalMusicPlayer(
+            music_dir=cfg.music.directory or None,
+            volume=cfg.music.volume,
+        )
+        self.music_skill = MusicSkill(self.music_player)
+        self.tasks.skill_registry.register(self.system_monitor)
+        if cfg.music.enabled:
+            self.tasks.skill_registry.register(self.music_skill)
+
+        self.intents = OfflineIntentEngine(approved_apps=self.tasks.approved_app_names)
+        self.reminder_scheduler = ReminderScheduler(self.memory)
+        self._last_reminder_check = 0.0
+        self._echo_guard_seconds = cfg.voice.echo_guard_seconds
+        self._echo_guard_until = 0.0
         provider = create_provider(cfg.ai)
         self.conversation = ConversationEngine(
             provider=provider,
@@ -134,10 +155,14 @@ class RobotController:
             mic_label = "live"
         elif self.voice_input.is_processing:
             mic_label = "proc"
+        elif self.is_echo_guarded:
+            mic_label = "guard"
         elif self.voice_input.capture_available():
             mic_label = "ready"
         else:
             mic_label = "off"
+
+        pending_total = len(self.tasks.list_pending_confirmations()) + len(self.privacy.list_pending())
 
         return {
             "emotion": self.resolve_display_emotion().value,
@@ -145,14 +170,25 @@ class RobotController:
             "provider": self.conversation.provider_name,
             "tts": tts_label,
             "mic": mic_label,
+            "music": self.music_player.status_label(),
+            "pending": str(pending_total),
             "busy": "yes" if self.is_busy else "no",
         }
 
+    @property
+    def is_echo_guarded(self) -> bool:
+        """True while speaker is playing or inside brief post-TTS echo cooldown."""
+        return self.speech_output.is_speaking or (time.monotonic() < self._echo_guard_until)
+
     def _on_speech_start(self) -> None:
         self.emotion.touch()
+        # Prevent self-hearing: cancel any active mic capture immediately when robot speaks.
+        if self.voice_input.is_listening:
+            self.voice_input.stop()
 
     def _on_speech_end(self) -> None:
         self.emotion.touch()
+        self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
 
     def get_initial_history(self) -> list[ChatMessage]:
         limit = self.config_manager.config.memory.max_history_loaded
@@ -185,10 +221,42 @@ class RobotController:
                 return False
 
     def handle_input_sync(self, text: str) -> TurnResult:
-        """Process a slash command or chat turn synchronously (used by worker, CLI & tests)."""
+        """Process slash command, offline deterministic intent, or AI conversation turn."""
         cleaned = text.strip()
         if cleaned.startswith("/"):
             return self._handle_slash_command(cleaned)
+
+        # Deterministic offline intent layer runs before invoking any LLM.
+        intent = self.intents.match(cleaned)
+        if intent is not None:
+            if intent.clarification:
+                self.emotion.set_emotion(Emotion.THINKING, duration_seconds=8.0)
+                return TurnResult(
+                    user_text=cleaned,
+                    reply=intent.reply,
+                    emotion=Emotion.THINKING,
+                    provider="intent",
+                )
+            results = [self.tasks.execute(cmd, user_confirmed=False) for cmd in intent.commands]
+            parts = [intent.reply] if intent.reply else []
+            for r in results:
+                if r.message and r.message not in parts:
+                    parts.append(r.message)
+            pending_ids = [r.confirmation_id for r in results if r.confirmation_id]
+            emo = self.emotion.current if any(c.name == TaskName.SET_EXPRESSION for c in intent.commands) else (
+                Emotion.HAPPY if all(r.ok for r in results) else Emotion.THINKING
+            )
+            if not any(c.name == TaskName.SET_EXPRESSION for c in intent.commands):
+                self.emotion.set_emotion(emo, duration_seconds=10.0)
+            return TurnResult(
+                user_text=cleaned,
+                reply="\n".join(parts).strip() or "Done.",
+                emotion=emo,
+                task_results=results,
+                provider="intent",
+                pending_confirmations=pending_ids,
+            )
+
         return self.conversation.process_turn(cleaned)
 
     def poll_results(self) -> list[TurnResult]:
@@ -202,12 +270,39 @@ class RobotController:
         return results
 
     def step_frame(self, dt: float) -> FaceState:
-        """Advance emotion timers and sync animation to real lifecycle state."""
+        """Advance emotion timers, gently check due reminders (every 2s), and sync animation."""
+        now = time.monotonic()
+        if (now - self._last_reminder_check) >= 2.0:
+            self._last_reminder_check = now
+            self.check_due_reminders()
         if not self.is_busy and not self.voice_input.is_listening and not self.speech_output.is_speaking:
             self.emotion.update()
         target_emotion = self.resolve_display_emotion()
         self.animation.set_emotion(target_emotion)
         return self.animation.step(dt)
+
+    def check_due_reminders(self) -> list[str]:
+        """Claim and emit any due or missed persistent reminders once (no duplicates)."""
+        alerts = self.reminder_scheduler.check_due()
+        messages: list[str] = []
+        for alert in alerts:
+            messages.append(alert.message)
+            self.emotion.wake()
+            self._result_queue.put(
+                TurnResult(
+                    user_text="[reminder]",
+                    reply=alert.message,
+                    emotion=Emotion.HAPPY,
+                    provider="reminder",
+                )
+            )
+            if (
+                self.speech_output.is_available()
+                and not self.speech_output.is_muted
+                and not self._shutdown_event.is_set()
+            ):
+                self.speech_output.speak(alert.message)
+        return messages
 
     # --- Push-to-talk & audio controls ---
 
@@ -224,8 +319,10 @@ class RobotController:
             return "Processing captured audio..."
         if not self.voice_input.capture_available():
             return self.voice_input.status_message()
-        # Cancel speech playback when user starts talking.
-        self.speech_output.stop()
+        # Cancel speech playback when user intentionally presses push-to-talk, then wait out brief guard.
+        if self.speech_output.is_speaking:
+            self.speech_output.stop()
+            self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
         self.emotion.wake()
         self.voice_input.start()
         return "Listening... press F10 again (or /mic ptt) to stop."
@@ -332,7 +429,9 @@ class RobotController:
                 "Commands:\n"
                 "  /mode <friendly|funny|serious|sarcastic>\n"
                 "  /face <idle|happy|sad|angry|thinking|listening|speaking|sleeping>\n"
-                "  /time  |  /remind <text>  |  /reminders  |  /done <id>  |  /delremind <id>\n"
+                "  /time  |  /remind <text>  |  /reminders  |  /done <id>  |  /cancelremind <id>  |  /delremind <id>\n"
+                "  /status  — PC CPU/RAM/GPU/battery/disk/uptime  |  /skills  — list registered skills\n"
+                "  /music [play|pause|resume|next|prev|stop|vol <0..100>|list|status]\n"
                 "  /confirm <id>  |  /cancel <id>  |  /pending\n"
                 "  /open <app>  — approved: " + ", ".join(self.tasks.approved_app_names) + "\n"
                 "  /remember <key>=<value>  |  /recall  |  /forget <key>\n"
@@ -372,6 +471,37 @@ class RobotController:
 
         if cmd == "/done":
             res = self.tasks.execute(TaskCommand(name=TaskName.COMPLETE_REMINDER, args={"id": arg}, source="user"))
+            return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
+
+        if cmd == "/cancelremind":
+            res = self.tasks.execute(TaskCommand(name=TaskName.CANCEL_REMINDER, args={"id": arg}, source="user"))
+            return _reply(res.message, Emotion.IDLE if res.ok else Emotion.THINKING)
+
+        if cmd == "/status":
+            res = self.tasks.execute(
+                TaskCommand(name=TaskName.SYSTEM_STATUS, args={"metric": arg or "all"}, source="user")
+            )
+            return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
+
+        if cmd == "/skills":
+            specs = self.tasks.skill_registry.list_specs()
+            if not specs:
+                return _reply("No modular skills registered.")
+            lines = ["Registered skills:"]
+            for s in specs:
+                lines.append(f"  - {s.name} [{s.permission.value}]: {s.description}")
+            return _reply("\n".join(lines))
+
+        if cmd == "/music":
+            tokens = arg.split(maxsplit=1) if arg else ["status"]
+            action = tokens[0].lower()
+            rest = tokens[1].strip() if len(tokens) > 1 else ""
+            m_args: dict = {"action": "volume" if action == "vol" else action}
+            if action == "play" and rest:
+                m_args["track"] = rest
+            elif action in {"vol", "volume"}:
+                m_args["volume"] = rest
+            res = self.tasks.execute(TaskCommand(name=TaskName.MUSIC_CONTROL, args=m_args, source="user"))
             return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
 
         if cmd == "/delremind":
@@ -620,7 +750,7 @@ class RobotController:
             self._closed = True
             self._shutdown_event.set()
 
-        # Cancel active audio immediately so nothing lingers after window close.
+        # Cancel active audio & music immediately so nothing lingers after window close.
         try:
             self.voice_input.stop()
         except Exception:
@@ -629,6 +759,10 @@ class RobotController:
             self.speech_output.stop()
         except Exception:
             logger.exception("Error stopping speech output")
+        try:
+            self.music_player.stop()
+        except Exception:
+            logger.exception("Error stopping music player")
 
         # Drain queued requests and send sentinel to wake worker immediately.
         while True:

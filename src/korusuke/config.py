@@ -134,13 +134,24 @@ class PrivacySettings(BaseModel):
     )
 
 
+class MusicSettings(BaseModel):
+    enabled: bool = True
+    directory: str = ""  # empty = user's ~/Music folder
+    volume: int = Field(default=70, ge=0, le=100)
+
+
 class VoiceSettings(BaseModel):
     enabled: bool = True
     stt_backend: str = "winmm_ptt"  # null | winmm_ptt | future: vosk | faster-whisper
+    stt_recognizer: str = "auto"  # auto | windows_speech | null
+    stt_language: str = "en-US"
     stt_device_index: int | None = None
     stt_muted: bool = False
     stt_sample_rate: int = Field(default=16000, ge=8000, le=48000)
     stt_max_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
+    stt_silence_rms: float = Field(default=0.012, ge=0.0, le=0.5)
+    stt_min_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    echo_guard_seconds: float = Field(default=0.35, ge=0.0, le=3.0)
     tts_backend: str = "auto"  # auto | windows_sapi | null
     tts_voice: str | None = None
     tts_rate: int = Field(default=0, ge=-10, le=10)
@@ -165,6 +176,7 @@ class AppConfig(BaseModel):
     memory: MemorySettings = Field(default_factory=MemorySettings)
     privacy: PrivacySettings = Field(default_factory=PrivacySettings)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
+    music: MusicSettings = Field(default_factory=MusicSettings)
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

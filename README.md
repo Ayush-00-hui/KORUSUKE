@@ -1,110 +1,67 @@
-# KORUSUKE — Personal AI Companion Robot (Phase 1.1)
+# KORUSUKE — Personal AI Companion Robot (Phase 1.2)
 
-A lightweight, modular Python virtual prototype of **Korusuke** built for constrained laptop hardware (ASUS TUF F15 / GTX 1650 / ~5.89 GB usable RAM) and designed to migrate cleanly to **Raspberry Pi OS** in later phases.
+A lightweight, modular Python virtual prototype of **Korusuke** built for constrained laptop hardware (ASUS TUF F15 / GTX 1650 / ~5.89 GB usable RAM) and designed for clean migration to **Raspberry Pi OS**.
 
 ---
 
 ## Features
 
-### Phase 1 Foundation
-- **Minimal Black & Cyan Virtual Robot Face (Pygame-CE)**: pure 2D primitives, silky outer cyan glow, transparent eyelid cutouts, natural/double blinking, gaze drift, breathing sway, thinking dots, listening pulse rings, speaking equalizer bar, and sleeping `Z`s.
-- **English + Hinglish Text Conversation**: docked chat panel + headless `--cli` mode with background worker thread so the UI stays smooth at 30 FPS.
-- **Interchangeable AI Backends**: `mock` (default, zero downloads), `ollama`, `remote`, `dgx_spark`, `cloud`, with strict Pydantic response validation.
-- **Configurable Personalities**: `friendly`, `funny`, `serious`, `sarcastic` (persisted in `config/settings.yaml`).
-- **SQLite Persistent Memory**: WAL mode storing conversations, preferences, facts, and reminders.
+### Phase 1.2 — Offline Voice Assistant & Skill System
+- **Built-in Offline Windows Speech Recognition** (`WindowsSpeechRecognitionBackend` in `src/korusuke/voice/stt.py`):
+  - Uses pre-installed `Microsoft Speech Recognizer 8.0 (en-US)` (`System.Speech.Recognition`) — **zero downloads, zero extra pip packages, zero idle RAM**.
+  - Silence RMS gating, short-clip rejection, confidence threshold, timeout & error recovery, temp WAV cleanup.
+  - Pluggable `RecognitionBackend` ABC ready for future `vosk` / Raspberry Pi backends.
+- **Complete Voice Conversation Loop**:
+  `Microphone → Speech Recognition → Offline Intent Engine (or AI Provider) → Policy-Gated Skill/Task → Emotion Selection → TTS → Animated Face`
+- **Echo / Self-Hearing Prevention**: active mic capture is cancelled immediately when TTS begins speaking, followed by a brief configurable cooldown (`voice.echo_guard_seconds`).
+- **Offline Deterministic Intent Engine** (`src/korusuke/intents.py`): zero-LLM English & Hinglish command matching (`Open calculator`, `Notepad kholo`, `Time kya hua hai?`, `Play music`, `Music band karo`, `agla gaana`, `Show my PC status`, `battery kitni hai`, `Remind me in 5 minutes to ...`, `Go to sleep`, `Wake up`) plus ambiguity clarification prompts.
+- **Modular Skill Registry** (`src/korusuke/skills/base.py`): every skill declares name, description, argument validation, and `PermissionLevel`, strictly enforced by `PermissionPolicy`.
+- **Read-Only System Monitor Skill** (`src/korusuke/skills/system_monitor.py`): on-demand CPU, RAM, GPU (`nvidia-smi` when available), battery, storage, and uptime (Windows + Linux/Raspberry Pi portable, zero background polling).
+- **Local Music Player Skill** (`src/korusuke/skills/music_player.py`): lazy `pygame.mixer.music` playback restricted to an approved directory (`~/Music` by default) — `play`, `pause`, `resume`, `next`, `prev`, `stop`, `volume`, `list`, `status`.
+- **Smart Persistent Reminders** (`src/korusuke/reminders.py`): relative English/Hinglish (`in 5 minutes`, `10 min baad`) and absolute times (`at 14:30`, `at 9 am`), atomic dedup notification via TTS + chat, missed-reminder handling after restart, completion & cancellation.
 
-### Phase 1.1 Additions (Reliability, Security, Privacy & Voice)
-- **Hardened Controller Reliability**: lock-protected state, bounded request queue, safe concurrent AI provider switching (ref-counted deferred close so in-flight calls never crash or block the UI), graceful idempotent shutdown canceling active worker + audio threads.
-- **Centralized Tool Security Policy** (`src/korusuke/security.py`):
-  - Permission tiers: `READ_ONLY`, `LOW_RISK`, `CONFIRMATION_REQUIRED`, `PROHIBITED`.
-  - AI-generated commands are always treated as untrusted proposals (`source="ai"`); self-approval flags are stripped.
-  - Strict argument validation (type/length bounds, shell metacharacter rejection, allowlisted apps only).
-  - Destructive actions (`delete_reminder`, `reset_memory`) require explicit user `/confirm <id>` or `/cancel <id>`.
-- **Memory Privacy & Consent Controls** (`src/korusuke/privacy.py`):
-  - Automatic secret/token/password redaction before logging or sending to AI backends.
-  - Explicit user consent (`/consent <id>` / `/deny <id>`) before persisting sensitive memories (email, phone, address, credentials, health, etc.).
-  - Per-provider memory sharing policy (default: `mock=on`, `ollama=on`, `remote=off`, `dgx_spark=off`, `cloud=off`).
-  - Optional disabling of conversation logging (`/privacy log off`).
-- **Lightweight Offline Windows TTS** (`src/korusuke/voice/tts.py`):
-  - Built-in Windows `System.Speech.Synthesis` (SAPI5) backend — **zero extra pip packages or downloads**, zero idle RAM (lazy short-lived subprocess via stdin piping, `shell=False`, `CREATE_NO_WINDOW`).
-  - Voice selection, speed (`-10..10`), volume (`0..100`), mute/unmute, instant stop/cancel, non-blocking playback, graceful fallback to `NullSpeechOutput`.
-- **Push-to-Talk STT Interface** (`src/korusuke/voice/stt.py`):
-  - Pure-stdlib Windows `winmm.dll` (`ctypes`) microphone enumeration, selection, PCM 16 kHz mono capture, live RMS level, and mute control.
-  - Pluggable `RecognitionBackend` interface with honest `NullRecognitionBackend` fallback (no speech models downloaded without approval; text mode remains active).
-- **Real Lifecycle Expression Synchronization**:
-  - `LISTENING` → microphone actively capturing
-  - `THINKING` → worker processing a turn or STT transcribing
-  - `SPEAKING` → TTS audio actively playing
-  - `SLEEPING` → idle timeout or manual `/sleep` / `F8`
-  - `IDLE` / active emotion → waiting for input
+### Phase 1 & 1.1 Core
+- Minimal black & cyan Pygame robot face with silky neon glow, transparent eyelids, natural blinking, and real lifecycle expression sync (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`, `SLEEPING`, plus `HAPPY`, `SAD`, `ANGRY`).
+- Centralized `PermissionPolicy` (`READ_ONLY`, `LOW_RISK`, `CONFIRMATION_REQUIRED`, `PROHIBITED`) with explicit user `/confirm <id>` / `/cancel <id>`.
+- `PrivacyGuard` with secret redaction, sensitive-memory consent (`/consent <id>` / `/deny <id>`), per-provider memory sharing policy, and optional no-log mode.
+- Non-blocking offline Windows SAPI5 TTS (`Microsoft David Desktop`, `Microsoft Zira Desktop`) with voice/rate/volume/mute/stop controls.
+- Thread-safe `RobotController` with bounded queue, safe concurrent AI provider swaps, and idempotent shutdown.
 
 ---
 
-## Architecture
+## Launch Command
 
-```
-KORUSUKE/
-├── run.py                         # Zero-install single-command launcher
-├── pyproject.toml                 # Package & pytest config
-├── requirements.txt               # Core lightweight dependencies
-├── requirements-voice.txt         # Optional future STT/TTS packages
-├── config/
-│   ├── settings.example.yaml      # Template config (incl. privacy + voice)
-│   └── settings.yaml              # Active local config
-├── scripts/
-│   └── benchmark.py               # Latency, heap, RSS, CPU benchmark
-├── src/korusuke/
-│   ├── app.py                     # Pygame GUI & headless CLI runner
-│   ├── config.py                  # ConfigManager (YAML + Pydantic + .env)
-│   ├── models.py                  # Shared enums & schemas
-│   ├── security.py                # Centralized PermissionPolicy & confirmation queue
-│   ├── privacy.py                 # PrivacyGuard, secret redaction & consent queue
-│   ├── controller.py              # Thread-safe RobotController + real voice sync
-│   ├── conversation.py            # Privacy-aware ConversationEngine
-│   ├── personality.py             # PersonalityEngine
-│   ├── emotion.py                 # EmotionEngine
-│   ├── memory.py                  # SQLite MemoryManager
-│   ├── tasks.py                   # Policy-gated TaskExecutionEngine
-│   ├── ai/                        # base, mock, ollama, remote, dgx_spark, cloud, factory
-│   ├── voice/                     # base, null_voice, tts (Windows SAPI), stt (winmm PTT)
-│   ├── animation/                 # Pure-logic AnimationEngine
-│   └── ui/                        # renderer.py, chat_panel.py
-└── tests/                         # Unit & integration tests
-```
-
----
-
-## Windows Setup & Launch
-
-Requirements: Python **3.11+** (tested on **Python 3.14.6**, 64-bit). All Phase 1.1 dependencies are already satisfied with zero additional downloads (`pygame-ce`, `pydantic`, `PyYAML`, `httpx`, `pytest`).
-
-### Launch Commands
 ```powershell
-python run.py                  # GUI (minimal black/cyan face + chat + offline SAPI TTS)
-python run.py --cli            # Headless terminal chat (SSH / Raspberry Pi friendly)
-python run.py --provider ollama
-python run.py --smoke-test
+python run.py
 ```
 
-### Keyboard Shortcuts
+Other modes:
+```powershell
+python run.py --cli              # Headless terminal mode (SSH / Raspberry Pi)
+python run.py --provider ollama  # Override AI provider for session
+python run.py --smoke-test       # Quick init check
+```
+
+### Shortcuts
 | Key | Action |
 |---|---|
-| `F1`–`F8` | Preview expressions (`idle`, `happy`, `sad`, `angry`, `thinking`, `listening`, `speaking`, `sleeping`) |
-| `F9` | Toggle chat drawer (full-screen face mode) |
-| `F10` | Push-to-talk start / stop microphone capture |
+| `F1`–`F8` | Preview expressions |
+| `F9` | Toggle chat drawer |
+| `F10` | Push-to-talk start / stop |
 | `F11` | Toggle microphone mute |
-| `F12` | Stop active speech / toggle TTS mute |
+| `F12` | Stop speech / toggle TTS mute |
 | `Up` / `Down` | Input history |
 | `Mouse Wheel` / `PgUp` / `PgDn` | Scroll chat |
 | `Ctrl+L` | Clear chat view |
-| `Esc` | Quit cleanly (stops worker & cancels audio) |
+| `Esc` | Quit cleanly |
 
-### Key Slash Commands
-- Security: `/confirm <id>`, `/cancel <id>`, `/pending`, `/delremind <id>`, `/reset`
-- Privacy: `/privacy [status | log on|off | consent on|off | redact on|off | share <provider> on|off]`, `/consent <id>`, `/deny <id>`
-- TTS: `/tts [status | mute | unmute | stop | voices | voice <name> | rate <-10..10> | vol <0..100>]`
-- Mic / STT: `/mic [status | mute | unmute | list | select <idx> | ptt]`, `/voice`
-- Core: `/mode`, `/face`, `/time`, `/remind`, `/reminders`, `/done`, `/open`, `/remember`, `/recall`, `/forget`, `/memory`, `/clear`, `/provider`, `/models`, `/sleep`, `/wake`, `/help`
+### Slash Commands
+- Skills & monitoring: `/status [cpu|ram|gpu|battery|disk|uptime]`, `/skills`
+- Music: `/music [play [track] | pause | resume | next | prev | stop | vol <0..100> | list | status]`
+- Reminders: `/remind <text>`, `/reminders`, `/done <id>`, `/cancelremind <id>`, `/delremind <id>`
+- Security & privacy: `/confirm <id>`, `/cancel <id>`, `/pending`, `/consent <id>`, `/deny <id>`, `/privacy [...]`
+- Voice: `/tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]`, `/mic [status|mute|unmute|list|select <idx>|ptt]`, `/voice`
+- Core: `/mode`, `/face`, `/time`, `/open`, `/remember`, `/recall`, `/forget`, `/memory`, `/clear`, `/reset`, `/provider`, `/models`, `/sleep`, `/wake`, `/help`
 
 ---
 
@@ -117,14 +74,6 @@ python scripts/benchmark.py
 
 ---
 
-## Optional Future Speech Recognition Models (Not Downloaded)
+## Raspberry Pi OS Portability Notes
 
-No STT model is downloaded automatically because free RAM (~0.76 GB during audit) is tight. When ready to approve local transcription in a later phase:
-- `vosk` (~40–50 MB English/Indian English model) — lowest RAM option
-- `faster-whisper` (`tiny`/`base`, ~75–150 MB) — higher accuracy for English/Hinglish
-
----
-
-## Raspberry Pi OS Migration Notes
-
-All core modules (`controller`, `conversation`, `security`, `privacy`, `memory`, `personality`, `emotion`, `tasks`, `animation`, `ai`) are platform-agnostic. On Linux / Raspberry Pi OS, `WindowsSapiTTS` and `WinmmAudioCapture` gracefully fall back to `NullSpeechOutput` / `NullVoiceInput` until Linux backends (`espeak-ng`/`piper`, `sounddevice`/`arecord`, `vosk`) are plugged into the same `SpeechOutputInterface` / `VoiceInputInterface` contracts.
+`SystemMonitorSkill` supports Linux `/proc` & `/sys/class/power_supply` natively, `LocalMusicPlayer` uses cross-platform `pygame.mixer.music`, and all core logic (`controller`, `intents`, `skills`, `reminders`, `security`, `privacy`, `memory`, `ai`, `animation`) is platform-agnostic. Windows-specific audio modules (`WindowsSapiTTS`, `WinmmAudioCapture`, `WindowsSpeechRecognitionBackend`) are cleanly isolated under `src/korusuke/voice/` and fall back gracefully on non-Windows systems.
