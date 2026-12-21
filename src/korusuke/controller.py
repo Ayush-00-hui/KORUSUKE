@@ -501,7 +501,7 @@ class RobotController:
             self.emotion.update()
         target_emotion = self.resolve_display_emotion()
         self.animation.set_emotion(target_emotion)
-        return self.animation.step(dt)
+        return self.animation.step(dt, mic_level=self.voice_input.audio_level)
 
     def check_due_reminders(self) -> list[str]:
         """Claim and emit any due or missed persistent reminders once (no duplicates)."""
@@ -1312,7 +1312,12 @@ class RobotController:
             return f"Selected microphone #{idx}." if ok else f"Microphone #{idx} not found."
         if sub == "ptt":
             return self.toggle_ptt()
-        return "Usage: /mic [status|mute|unmute|list|select <idx>|ptt]"
+        if sub == "diag":
+            from korusuke.voice.diagnostics import run_mic_diagnostic
+
+            dev = self.config_manager.config.voice.stt_device_index
+            return run_mic_diagnostic(device_index=dev, duration_seconds=2.0, run_stt=True).format_text()
+        return "Usage: /mic [status|mute|unmute|list|select <idx>|ptt|diag]"
 
     # --- Graceful idempotent shutdown ---
 

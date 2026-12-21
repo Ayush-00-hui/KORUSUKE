@@ -118,7 +118,7 @@ voice:
   stt_muted: false
   stt_sample_rate: 16000
   stt_max_seconds: 12.0
-  stt_silence_rms: 0.012
+  stt_silence_rms: 0.008
   stt_min_confidence: 0.25
   stt_end_silence_seconds: 1.1
   vad_sensitivity: 0.6
@@ -132,6 +132,7 @@ voice:
   store_raw_audio: false
   cloud_audio_upload: false
   tts_backend: "auto"
+  piper_model_path: ""
   tts_voice: null
   tts_rate: 0
   tts_volume: 85

@@ -6,7 +6,10 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from korusuke.memory import MemoryManager
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from korusuke.memory import MemoryManager
 from korusuke.models import ReminderRecord
 
 _RELATIVE_EN_RE = re.compile(

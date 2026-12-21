@@ -119,7 +119,7 @@ voice:
   stt_muted: false
   stt_sample_rate: 16000
   stt_max_seconds: 12.0
-  stt_silence_rms: 0.012
+  stt_silence_rms: 0.008
   stt_min_confidence: 0.25
   stt_end_silence_seconds: 1.1
   vad_sensitivity: 0.6
@@ -132,7 +132,8 @@ voice:
   conversation_timeout_seconds: 20.0
   store_raw_audio: false # privacy default: never store raw audio on disk
   cloud_audio_upload: false # privacy default: never stream audio to cloud
-  tts_backend: "auto" # auto | windows_sapi | null
+  tts_backend: "auto" # auto | piper | windows_onecore | windows_sapi | null
+  piper_model_path: "" # optional local .onnx voice model (never auto-downloaded)
   tts_voice: null # e.g. "Microsoft David Desktop" or "Microsoft Zira Desktop"
   tts_rate: 0 # -10 (slow) to 10 (fast)
   tts_volume: 85 # 0 to 100

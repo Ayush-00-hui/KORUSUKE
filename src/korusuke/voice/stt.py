@@ -20,10 +20,98 @@ from abc import ABC, abstractmethod
 from korusuke.config import VoiceSettings
 from korusuke.voice.base import AudioDeviceInfo, VoiceInputInterface, VoiceTranscript
 from korusuke.voice.null_voice import NullVoiceInput
+from korusuke.voice.vad import pcm16_rms, remove_dc_and_normalize_pcm16
 
 logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
+
+# Lightweight command phrases loaded alongside DictationGrammar for much higher accuracy.
+_COMMAND_GRAMMAR_PHRASES = (
+    "hey korusuke",
+    "korusuke",
+    "open calculator",
+    "open notepad",
+    "open explorer",
+    "what is the time",
+    "what time is it",
+    "play music",
+    "pause music",
+    "resume music",
+    "stop music",
+    "next song",
+    "previous song",
+    "show my pc status",
+    "show my laptop status",
+    "show my pending tasks",
+    "what do i have to do today",
+    "daily briefing",
+    "go to sleep",
+    "wake up",
+    "emergency stop",
+    "start a 45 minute study session",
+    "stop my study session",
+    "read my email draft",
+    "cancel this message",
+    "make this email more professional",
+    "compose an email to my professor",
+    "list reminders",
+    "running apps",
+)
+
+
+def check_windows_mic_permission() -> str:
+    """Inspect Windows microphone consent store without modifying any setting."""
+    if not sys.platform.startswith("win"):
+        return "not_windows"
+    try:
+        import winreg
+
+        for root, path in (
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"),
+        ):
+            try:
+                with winreg.OpenKey(root, path) as key:
+                    val, _ = winreg.QueryValueEx(key, "Value")
+                    return str(val)
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _configure_winmm_signatures(winmm) -> None:
+    """Explicit 64-bit ctypes argtypes/restype preventing handle truncation on Python 3.14 x64."""
+    import ctypes.wintypes as wt
+
+    winmm.waveInGetNumDevs.restype = wt.UINT
+    winmm.waveInGetDevCapsW.argtypes = [ctypes.c_size_t, ctypes.c_void_p, wt.UINT]
+    winmm.waveInGetDevCapsW.restype = wt.UINT
+    winmm.waveInOpen.argtypes = [
+        ctypes.POINTER(ctypes.c_void_p),
+        wt.UINT,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        wt.DWORD,
+    ]
+    winmm.waveInOpen.restype = wt.UINT
+    winmm.waveInPrepareHeader.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    winmm.waveInPrepareHeader.restype = wt.UINT
+    winmm.waveInUnprepareHeader.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    winmm.waveInUnprepareHeader.restype = wt.UINT
+    winmm.waveInAddBuffer.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    winmm.waveInAddBuffer.restype = wt.UINT
+    winmm.waveInStart.argtypes = [ctypes.c_void_p]
+    winmm.waveInStart.restype = wt.UINT
+    winmm.waveInStop.argtypes = [ctypes.c_void_p]
+    winmm.waveInStop.restype = wt.UINT
+    winmm.waveInReset.argtypes = [ctypes.c_void_p]
+    winmm.waveInReset.restype = wt.UINT
+    winmm.waveInClose.argtypes = [ctypes.c_void_p]
+    winmm.waveInClose.restype = wt.UINT
 
 
 class RecognitionBackend(ABC):
@@ -157,7 +245,7 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
                 error="Recording too short — please hold/record a little longer.",
             )
 
-        rms = _compute_pcm16_rms(pcm16_bytes)
+        rms = pcm16_rms(pcm16_bytes)
         if rms < self._silence_rms:
             return VoiceTranscript(
                 text="",
@@ -176,6 +264,9 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
                 error="Windows offline speech recognizer is unavailable.",
             )
 
+        # Strip DC offset (Realtek mic bias) & gently normalize quiet speech before STT.
+        conditioned_pcm = remove_dc_and_normalize_pcm16(pcm16_bytes)
+
         # Pick requested culture if installed, else first installed offline culture.
         chosen_culture = self._language
         if self._installed_cultures and chosen_culture not in self._installed_cultures:
@@ -185,28 +276,37 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
         try:
             fd, tmp_path = tempfile.mkstemp(prefix="korusuke_stt_", suffix=".wav")
             os.close(fd)
-            write_pcm16_wav(tmp_path, pcm16_bytes, sample_rate=sample_rate)
+            write_pcm16_wav(tmp_path, conditioned_pcm, sample_rate=sample_rate)
 
             script = (
                 "Add-Type -AssemblyName System.Speech; "
                 "$wavPath = [Console]::In.ReadLine(); "
                 "$culture = [Console]::In.ReadLine(); "
-                "$out = @{ text = ''; confidence = 0.0; error = '' }; "
+                "$phrases = ([Console]::In.ReadLine()) -split '\\|'; "
+                "$out = @{ text = ''; confidence = 0.0; error = ''; source = '' }; "
                 "try { "
                 "  $ci = New-Object System.Globalization.CultureInfo($culture); "
                 "  $eng = New-Object System.Speech.Recognition.SpeechRecognitionEngine($ci); "
-                "  $eng.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+                "  $ch = New-Object System.Speech.Recognition.Choices; "
+                "  $phrases | ForEach-Object { if ($_) { $ch.Add($_) } }; "
+                "  $cmdGram = New-Object System.Speech.Recognition.Grammar((New-Object System.Speech.Recognition.GrammarBuilder($ch))); "
+                "  $cmdGram.Name = 'commands'; $cmdGram.Priority = 10; "
+                "  $dictGram = New-Object System.Speech.Recognition.DictationGrammar; "
+                "  $dictGram.Name = 'dictation'; $dictGram.Priority = 0; "
+                "  $eng.LoadGrammar($cmdGram); "
+                "  $eng.LoadGrammar($dictGram); "
                 "  $eng.SetInputToWaveFile($wavPath); "
                 "  $res = $eng.Recognize([TimeSpan]::FromSeconds(10)); "
                 "  if ($null -ne $res) { "
                 "    $out.text = [string]$res.Text; "
                 "    $out.confidence = [double]$res.Confidence; "
+                "    if ($res.Grammar) { $out.source = [string]$res.Grammar.Name } "
                 "  } "
                 "  $eng.Dispose(); "
                 "} catch { $out.error = [string]$_.Exception.Message } "
                 "$out | ConvertTo-Json -Compress"
             )
-            payload = f"{tmp_path}\n{chosen_culture}\n"
+            payload = f"{tmp_path}\n{chosen_culture}\n{'|'.join(_COMMAND_GRAMMAR_PHRASES)}\n"
             proc = subprocess.run(
                 [self._ps_path, "-NoProfile", "-NonInteractive", "-Command", script],
                 input=payload,
@@ -329,6 +429,34 @@ class WinmmAudioCapture(AudioCaptureBackend):
         self._level = 0.0
         self._devices_cache: list[AudioDeviceInfo] | None = None
         self._devices_cache_at: float = 0.0
+        self._winmm_ready = False
+
+    def _winmm(self):
+        winmm = ctypes.windll.winmm
+        if not self._winmm_ready:
+            _configure_winmm_signatures(winmm)
+            self._winmm_ready = True
+        return winmm
+
+    def query_sample_rate(self, device_index: int | None, sample_rate: int) -> bool:
+        if not self._supported:
+            return False
+        try:
+            class _WFX(ctypes.Structure):
+                _fields_ = [
+                    ("wFormatTag", ctypes.c_ushort), ("nChannels", ctypes.c_ushort),
+                    ("nSamplesPerSec", ctypes.c_uint), ("nAvgBytesPerSec", ctypes.c_uint),
+                    ("nBlockAlign", ctypes.c_ushort), ("wBitsPerSample", ctypes.c_ushort),
+                    ("cbSize", ctypes.c_ushort),
+                ]
+
+            winmm = self._winmm()
+            wfx = _WFX(1, 1, sample_rate, sample_rate * 2, 2, 16, 0)
+            dev_id = 0xFFFFFFFF if device_index is None else int(device_index)
+            rc = winmm.waveInOpen(None, dev_id, ctypes.byref(wfx), 0, 0, 1)  # WAVE_FORMAT_QUERY=1
+            return rc == 0
+        except Exception:
+            return False
 
     def is_available(self) -> bool:
         return self._supported and len(self.list_devices()) > 0
@@ -449,7 +577,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
                 ("reserved", ctypes.c_void_p),
             ]
 
-        winmm = ctypes.windll.winmm
+        winmm = self._winmm()
         wfx = _WAVEFORMATEX(
             wFormatTag=WAVE_FORMAT_PCM,
             nChannels=1,
@@ -469,7 +597,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
             return
 
         buf_bytes = max(3200, int(sample_rate * 2 * 0.1))  # 100 ms buffer
-        num_bufs = 3
+        num_bufs = 4
         raw_bufs = [ctypes.create_string_buffer(buf_bytes) for _ in range(num_bufs)]
         headers = [
             _WAVEHDR(lpData=ctypes.cast(b, ctypes.c_void_p), dwBufferLength=buf_bytes)
@@ -489,7 +617,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
                         recorded = int(hdr.dwBytesRecorded)
                         if recorded > 0:
                             chunk = raw.raw[:recorded]
-                            rms = _compute_pcm16_rms(chunk)
+                            rms = pcm16_rms(chunk)
                             with self._lock:
                                 self._chunks.append(chunk)
                                 self._level = rms
@@ -497,12 +625,20 @@ class WinmmAudioCapture(AudioCaptureBackend):
                         hdr.dwFlags &= ~WHDR_DONE
                         if not self._stop_event.is_set():
                             winmm.waveInAddBuffer(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
-                time.sleep(0.025)
+                time.sleep(0.02)
         except Exception as exc:
             logger.warning("Winmm capture error: %s", exc)
         finally:
             winmm.waveInStop(h_wave_in)
             winmm.waveInReset(h_wave_in)
+            # Drain final partially filled buffers so trailing words are NEVER clipped.
+            for hdr, raw in zip(headers, raw_bufs):
+                recorded = int(hdr.dwBytesRecorded)
+                if recorded > 0:
+                    chunk = raw.raw[:recorded]
+                    with self._lock:
+                        self._chunks.append(chunk)
+                    hdr.dwBytesRecorded = 0
             for hdr in headers:
                 try:
                     winmm.waveInUnprepareHeader(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
