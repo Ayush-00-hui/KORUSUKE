@@ -41,6 +41,7 @@ def test_memory_crud_and_reset(tmp_path: Path) -> None:
             "preferences": 0,
             "saved_info": 0,
             "active_reminders": 0,
+            "pending_tasks": 0,
         }
     finally:
         mem.close()

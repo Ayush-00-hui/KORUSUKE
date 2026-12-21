@@ -99,6 +99,16 @@ agent:
   tls_cert_path: ""
   tls_key_path: ""
 
+comms:
+  email_provider: "offline_draft"
+  whatsapp_provider: "click_to_chat"
+  real_email_send_enabled: false
+  gmail_token_path: ""
+  confirmation_ttl_seconds: 180.0
+
+productivity:
+  default_study_minutes: 45
+
 voice:
   enabled: true
   stt_backend: "winmm_ptt"
