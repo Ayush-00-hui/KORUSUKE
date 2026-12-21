@@ -131,7 +131,7 @@ class VoiceActivityDetector:
         end_silence_seconds: float = 1.0,
         min_speech_seconds: float = 0.18,
         max_utterance_seconds: float = 12.0,
-        base_noise_floor: float = 0.008,
+        base_noise_floor: float = 0.005,
         clock=time.monotonic,
     ) -> None:
         self._sensitivity = max(0.0, min(1.0, float(sensitivity)))
@@ -164,8 +164,9 @@ class VoiceActivityDetector:
 
     @property
     def speech_threshold(self) -> float:
-        margin = 0.006 + (1.0 - self._sensitivity) * 0.045
-        return max(0.008, self._noise_floor * (1.8 + (1.0 - self._sensitivity) * 2.2) + margin)
+        # Keep laptop far-field speech reachable (~0.015-0.022) while staying above typical 0.003-0.005 room noise.
+        margin = 0.003 + (1.0 - self._sensitivity) * 0.015
+        return max(0.008, self._noise_floor * (1.3 + (1.0 - self._sensitivity) * 1.1) + margin)
 
     def reset(self) -> None:
         now = self._clock()

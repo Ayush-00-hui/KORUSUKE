@@ -52,7 +52,18 @@ class WakeWordBackend(ABC):
 class TranscriptWakeWordDetector:
     """Deterministic wake-phrase matcher with sensitivity, false-trigger guard, and cooldown."""
 
-    DEFAULT_ALIASES = ("hey korusuke", "korusuke", "suno korusuke", "hey korosuke", "korosuke")
+    DEFAULT_ALIASES = (
+        "hey korusuke",
+        "korusuke",
+        "suno korusuke",
+        "hey korosuke",
+        "korosuke",
+        "hey karasuke",
+        "hey koruske",
+        "hey kurusuke",
+        "hey koro suke",
+        "hey corusuke",
+    )
 
     def __init__(
         self,
