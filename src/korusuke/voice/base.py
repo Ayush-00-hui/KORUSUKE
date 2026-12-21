@@ -119,6 +119,10 @@ class SpeechOutputInterface(ABC):
     def voice(self) -> str | None:
         return None
 
+    @property
+    def language(self) -> str:
+        return "auto"
+
     def set_muted(self, muted: bool) -> None:
         pass
 
@@ -131,8 +135,31 @@ class SpeechOutputInterface(ABC):
     def set_voice(self, voice_name: str | None) -> bool:
         return False
 
+    def set_language(self, language: str) -> None:
+        pass
+
     def list_voices(self) -> list[str]:
         return []
+
+    def describe_voice(self, voice_name: str | None = None) -> str:
+        return voice_name or self.voice or "Default"
+
+    def preview_voice(self, voice_name: str | None = None) -> bool:
+        if voice_name:
+            self.set_voice(voice_name)
+        return self.speak("Hello! This is a voice preview for Korusuke.", language=self.language)
+
+    def begin_stream(self, language: str = "auto") -> bool:
+        """Start incremental token-to-speech streaming when supported by the backend."""
+        return False
+
+    def push_stream_text(self, token: str) -> None:
+        """Feed streamed LLM token delta during active stream."""
+        pass
+
+    def end_stream(self) -> None:
+        """Flush remaining buffered tokens at end of LLM generation."""
+        pass
 
     def set_callbacks(
         self,

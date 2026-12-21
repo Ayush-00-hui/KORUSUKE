@@ -231,15 +231,18 @@ class AudioSettingsPanel:
         self._draw_row_label(surface, lx, y, "Last Speech", diag_str, vx)
         y += row_h
 
-        # Voice Engine & Voice
-        self._draw_row_label(surface, lx, y, "Voice Engine", self.controller.speech_output.name, vx)
-        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "CYCLE", self._cycle_engine)
+        # Voice Engine & Language preference
+        lang_pref = getattr(vs, "tts_language", "auto")
+        self._draw_row_label(surface, lx, y, "Voice Engine", f"{self.controller.speech_output.name} | lang={lang_pref}", vx)
+        self._draw_btn(surface, pygame.Rect(rx - 160, y, 76, 24), "ENGINE", self._cycle_engine)
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "LANG", self._cycle_language)
         y += row_h
 
         voices = self.controller.speech_output.list_voices()
-        cur_voice = (self.controller.speech_output.voice or "Default")[:28]
+        cur_voice = self.controller.speech_output.describe_voice()[:30]
         self._draw_row_label(surface, lx, y, "Voice", cur_voice, vx)
-        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "CYCLE", lambda: self._cycle_voice(voices))
+        self._draw_btn(surface, pygame.Rect(rx - 160, y, 76, 24), "CYCLE", lambda: self._cycle_voice(voices))
+        self._draw_btn(surface, pygame.Rect(rx - 78, y, 78, 24), "PREVIEW", self._preview_voice)
         y += row_h
 
         # Speed & Volume
@@ -531,7 +534,26 @@ class AudioSettingsPanel:
         self.controller.speech_output.set_voice(nxt)
         vs.tts_voice = nxt
         self.controller.config_manager.save()
-        self._status_msg = f"Voice -> {nxt} (saved)."
+        self._status_msg = f"Voice -> {self.controller.speech_output.describe_voice(nxt)} (saved)."
+
+    def _cycle_language(self) -> None:
+        vs = self.controller.config_manager.config.voice
+        langs = ("auto", "en", "hi", "hinglish")
+        cur = getattr(vs, "tts_language", "auto")
+        pos = langs.index(cur) if cur in langs else 0
+        nxt = langs[(pos + 1) % len(langs)]
+        vs.tts_language = nxt
+        self.controller.speech_output.set_language(nxt)
+        self.controller.config_manager.save()
+        self._status_msg = f"Voice language preference -> {nxt} (saved)."
+
+    def _preview_voice(self) -> None:
+        ok = self.controller.speech_output.preview_voice()
+        self._status_msg = (
+            f"Previewing {self.controller.speech_output.describe_voice()}..."
+            if ok
+            else "TTS muted or unavailable."
+        )
 
     def _adjust_rate(self, delta: int) -> None:
         vs = self.controller.config_manager.config.voice

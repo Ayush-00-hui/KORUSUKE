@@ -341,10 +341,10 @@ class RobotController:
     def resolve_display_emotion(self) -> Emotion:
         if self.voice_input.is_listening:
             return Emotion.LISTENING
-        if self.voice_input.is_processing or self.is_busy:
-            return Emotion.THINKING
         if self.speech_output.is_speaking:
             return Emotion.SPEAKING
+        if self.voice_input.is_processing or self.is_busy:
+            return Emotion.THINKING
         if self.voice_fsm.state == VoiceState.WAKE_DETECTED:
             return Emotion.HAPPY
         if self.voice_fsm.state == VoiceState.SLEEPING:
@@ -821,9 +821,21 @@ class RobotController:
                 self._streaming_buffer = ""
                 self._active_cancel_event.clear()
 
+            stream_tts_active = (
+                not item.startswith("/")
+                and self.speech_output.is_available()
+                and not self.speech_output.is_muted
+                and not self._shutdown_event.is_set()
+                and self.speech_output.begin_stream(language=self.config_manager.config.voice.tts_language)
+            )
+            streamed_tok_count = [0]
+
             def _on_tok(tok: str) -> None:
                 with self._state_lock:
                     self._streaming_buffer += tok
+                if stream_tts_active and tok:
+                    streamed_tok_count[0] += 1
+                    self.speech_output.push_stream_text(tok)
 
             try:
                 result = self.handle_input_sync(
@@ -833,15 +845,24 @@ class RobotController:
                 )
                 with self._state_lock:
                     self._streaming_buffer = ""
-                if (
+                if result.cancelled:
+                    self.speech_output.stop()
+                elif (
                     result.reply
-                    and not result.cancelled
                     and not item.startswith("/")
                     and self.speech_output.is_available()
                     and not self.speech_output.is_muted
                     and not self._shutdown_event.is_set()
                 ):
-                    self.speech_output.speak(result.reply)
+                    if stream_tts_active and streamed_tok_count[0] > 0:
+                        self.speech_output.end_stream()
+                    else:
+                        if stream_tts_active:
+                            self.speech_output.end_stream()
+                        self.speech_output.speak(
+                            result.reply,
+                            language=self.config_manager.config.voice.tts_language,
+                        )
                 self._result_queue.put(result)
             except Exception as exc:
                 logger.exception("Unhandled error in AI worker loop")
@@ -1702,13 +1723,42 @@ class RobotController:
             return "TTS playback stopped."
         if sub == "voices":
             voices = self.speech_output.list_voices()
-            return ("Installed voices: " + ", ".join(voices)) if voices else "No TTS voices available."
+            if not voices:
+                return "No TTS voices available."
+            lines = [f"  - {self.speech_output.describe_voice(v)}" for v in voices[:16]]
+            extra = f"\n  (+{len(voices) - 16} more)" if len(voices) > 16 else ""
+            return "Available voices:\n" + "\n".join(lines) + extra
+        if sub == "preview":
+            ok = self.speech_output.preview_voice(val or None)
+            if ok and val:
+                vs.tts_voice = val
+                self.config_manager.save()
+            return f"Previewing voice '{self.speech_output.describe_voice()}'." if ok else "TTS muted or voice unavailable."
+        if sub == "lang":
+            lang_v = (val or "auto").lower()
+            if lang_v not in {"auto", "en", "hi", "hinglish"}:
+                return "Usage: /tts lang <auto|en|hi|hinglish>"
+            vs.tts_language = lang_v
+            self.speech_output.set_language(lang_v)
+            self.config_manager.save()
+            return f"TTS language preference set to '{lang_v}' (persisted)."
+        if sub == "engine":
+            eng = val.lower()
+            if eng not in {"auto", "kokoro", "piper", "windows_onecore", "windows_sapi", "null"}:
+                return "Usage: /tts engine <auto|kokoro|piper|windows_onecore|windows_sapi|null>"
+            vs.tts_backend = eng
+            self.speech_output.stop()
+            new_tts = create_tts_backend(vs)
+            new_tts.set_callbacks(on_start=self._on_speech_start, on_end=self._on_speech_end)
+            self.speech_output = new_tts
+            self.config_manager.save()
+            return f"TTS engine switched to '{new_tts.name}' (configured: {eng}, persisted)."
         if sub == "voice":
             ok = self.speech_output.set_voice(val or None)
             if ok:
-                vs.tts_voice = val or None
+                vs.tts_voice = self.speech_output.voice
                 self.config_manager.save()
-            return f"TTS voice set to '{val or 'default'}' (persisted)." if ok else f"Voice '{val}' not found."
+            return f"TTS voice set to '{self.speech_output.describe_voice()}' (persisted)." if ok else f"Voice '{val}' not found."
         if sub == "rate":
             try:
                 self.speech_output.set_rate(int(val))
@@ -1725,7 +1775,7 @@ class RobotController:
                 return f"TTS volume set to {self.speech_output.volume} (persisted)."
             except ValueError:
                 return "Usage: /tts vol <0..100>"
-        return "Usage: /tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]"
+        return "Usage: /tts [status|mute|unmute|stop|voices|voice <name>|preview [voice]|lang <auto|en|hi|hinglish>|engine <name>|rate <-10..10>|vol <0..100>]"
 
     def _handle_mic_command(self, arg: str) -> str:
         if not arg or arg == "status":
