@@ -1,0 +1,23 @@
+# Hardware Profile: ASUS TUF F15 (GTX 1650 4 GB VRAM + tight system RAM)
+robot:
+  performance_mode: "eco"
+  hardware_profile: "asus_tuf_f15_gtx1650"
+
+ai:
+  provider: "ollama"
+  timeout_seconds: 45.0
+  max_tokens: 256
+  temperature: 0.45
+  ollama:
+    base_url: "http://127.0.0.1:11434"
+    model: "qwen2.5:3b-instruct-q4_K_M"
+    num_ctx: 2048
+    keep_alive: "3m"
+
+voice:
+  stt_recognizer: "faster_whisper"
+  stt_model_size: "tiny"
+  stt_device: "cpu"
+  stt_compute_type: "int8"
+  stt_language: "auto"
+  tts_backend: "windows_onecore"

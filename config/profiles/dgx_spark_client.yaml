@@ -1,0 +1,21 @@
+# Hardware Profile: Future DGX Spark Inference Server Client
+robot:
+  performance_mode: "performance"
+  hardware_profile: "dgx_spark_client"
+  context_window: 20
+
+ai:
+  provider: "dgx_spark"
+  timeout_seconds: 60.0
+  max_tokens: 1024
+  dgx_spark:
+    base_url: "http://dgx-spark.local:8000/v1"
+    model: "meta-llama/Llama-3.3-70B-Instruct"
+    api_key_env: "DGX_SPARK_API_KEY"
+
+voice:
+  stt_recognizer: "faster_whisper"
+  stt_model_size: "small"
+  stt_device: "cuda"
+  stt_compute_type: "float16"
+  tts_backend: "kokoro"

@@ -1,22 +1,33 @@
-# Active local configuration for Korusuke Phase 1
+# Active local configuration for Korusuke Phase 2.0
 robot:
   name: "Korusuke"
   default_language: "auto"
   idle_sleep_seconds: 120.0
-  context_window: 10
+  context_window: 12
+  performance_mode: "balanced"
+  hardware_profile: "auto"
 
 personality:
   mode: "friendly"
 
 ai:
-  provider: "mock"
+  provider: "ollama"
   fallback_to_mock: true
-  timeout_seconds: 30.0
-  max_tokens: 256
-  temperature: 0.7
+  timeout_seconds: 60.0
+  max_tokens: 512
+  temperature: 0.45
+  stream: true
+  summarize_after_messages: 16
   ollama:
     base_url: "http://127.0.0.1:11434"
-    model: "qwen2.5:1.5b-instruct-q4_K_M"
+    model: "qwen2.5:7b-instruct-q4_K_M"
+    num_ctx: 4096
+    keep_alive: "5m"
+    stream: true
+  llamacpp:
+    base_url: "http://127.0.0.1:8080/v1"
+    model: "local-model"
+    api_key_env: null
   remote:
     base_url: "http://127.0.0.1:8000/v1"
     model: "local-model"
@@ -33,6 +44,7 @@ ai:
 memory:
   db_path: "data/korusuke.db"
   max_history_loaded: 50
+  auto_summarize: true
 
 privacy:
   log_conversations: true
@@ -41,6 +53,7 @@ privacy:
   provider_memory_sharing:
     mock: true
     ollama: true
+    llamacpp: true
     remote: false
     dgx_spark: false
     cloud: false
@@ -61,12 +74,13 @@ tasks:
       darwin: ["open", "."]
 
 ui:
-  width: 900
-  height: 640
+  width: 960
+  height: 660
   target_fps: 30
   show_chat_panel: true
   show_status_bar: true
-  window_title: "KORUSUKE — Virtual Companion (Phase 1)"
+  fullscreen_face_mode: false
+  window_title: "KORUSUKE — Intelligent Companion (Phase 2.0)"
   theme:
     background: "#040608"
     panel_bg: "#0A0F14"
@@ -82,6 +96,13 @@ music:
   enabled: true
   directory: ""
   volume: 70
+
+web:
+  enabled: true
+  provider: "duckduckgo"
+  max_results: 5
+  timeout_seconds: 8.0
+  allow_open_url: true
 
 agent:
   enabled: true
@@ -111,18 +132,22 @@ productivity:
 
 voice:
   enabled: true
-  stt_backend: "winmm_ptt"
+  stt_backend: "auto"
   stt_recognizer: "auto"
-  stt_language: "en-US"
+  stt_model_size: "small"
+  stt_device: "cpu"
+  stt_compute_type: "int8"
+  stt_language: "auto"
   stt_device_index: null
   stt_muted: false
   stt_sample_rate: 16000
   stt_max_seconds: 12.0
   stt_silence_rms: 0.008
   stt_min_confidence: 0.25
-  stt_end_silence_seconds: 1.1
+  stt_end_silence_seconds: 1.0
   vad_sensitivity: 0.6
-  echo_guard_seconds: 0.35
+  echo_guard_seconds: 0.55
+  half_duplex_echo_guard: true
   wake_word_enabled: false
   wake_phrase: "hey korusuke"
   wake_sensitivity: 0.65
@@ -133,6 +158,8 @@ voice:
   cloud_audio_upload: false
   tts_backend: "auto"
   piper_model_path: ""
+  kokoro_model_path: ""
+  kokoro_voices_path: ""
   tts_voice: null
   tts_rate: 0
   tts_volume: 85

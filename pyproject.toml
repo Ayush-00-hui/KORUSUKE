@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "korusuke"
-version = "0.1.0"
-description = "Lightweight modular virtual prototype of the Korusuke personal AI companion robot (Phase 1)"
+version = "0.2.0"
+description = "KORUSUKE Phase 2.0 — Intelligent, Voice-Controlled Personal AI Companion"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -13,6 +13,8 @@ dependencies = [
     "pydantic>=2.0.0",
     "PyYAML>=6.0",
     "httpx>=0.27.0",
+    "psutil>=5.9.0",
+    "ddgs>=9.0.0",
 ]
 
 [project.optional-dependencies]
@@ -20,7 +22,12 @@ dev = [
     "pytest>=8.0",
 ]
 voice = [
-    "pyttsx3>=2.90",
+    "faster-whisper>=1.2.0",
+    "sounddevice>=0.5.0",
+    "piper-tts>=1.3.0",
+    "kokoro-onnx>=0.4.0",
+    "openwakeword>=0.6.0",
+    "pycaw>=20251023; sys_platform == 'win32'",
 ]
 
 [project.scripts]
