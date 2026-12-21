@@ -176,6 +176,18 @@ class AgentSettings(BaseModel):
     tls_key_path: str = ""
 
 
+class CommsSettings(BaseModel):
+    email_provider: Literal["offline_draft", "gmail_oauth"] = "offline_draft"
+    whatsapp_provider: Literal["click_to_chat", "official_cloud_api"] = "click_to_chat"
+    real_email_send_enabled: bool = False  # strictly disabled by default
+    gmail_token_path: str = ""  # external path outside Git
+    confirmation_ttl_seconds: float = Field(default=180.0, ge=30.0, le=900.0)
+
+
+class ProductivitySettings(BaseModel):
+    default_study_minutes: int = Field(default=45, ge=1, le=240)
+
+
 class LoggingSettings(BaseModel):
     level: str = "INFO"
     log_dir: str = "logs"
@@ -195,6 +207,8 @@ class AppConfig(BaseModel):
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     music: MusicSettings = Field(default_factory=MusicSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
+    comms: CommsSettings = Field(default_factory=CommsSettings)
+    productivity: ProductivitySettings = Field(default_factory=ProductivitySettings)
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

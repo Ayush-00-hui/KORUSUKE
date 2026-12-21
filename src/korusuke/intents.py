@@ -13,11 +13,12 @@ from korusuke.workflows import WorkflowStep
 
 @dataclass(frozen=True)
 class IntentMatch:
-    """Result from offline intent matching (single commands, agent actions, or multi-step workflows)."""
+    """Result from offline intent matching (commands, workflows, or comms/productivity actions)."""
 
     intent: str
     commands: list[TaskCommand] = field(default_factory=list)
     workflow_steps: list[WorkflowStep] = field(default_factory=list)
+    action_data: dict[str, str] = field(default_factory=dict)
     reply: str = ""
     clarification: bool = False
 
@@ -66,6 +67,33 @@ _DELETE_AMBIG_RE = re.compile(r"^\s*(?:delete|remove|hatao)\s*(?:reminder)?\s*$"
 _MODE_RE = re.compile(r"\b(?:be|switch to|set personality(?: to)?)\s+(friendly|funny|serious|sarcastic)\b", re.IGNORECASE)
 _MUTE_SYS_RE = re.compile(r"\b(mute volume|volume mute|mute audio|mute pc|awaaz band karo|unmute volume|volume unmute|unmute pc)\b", re.IGNORECASE)
 
+# Phase 1.4 Communication & Productivity patterns (English + Hinglish)
+_EMAIL_COMPOSE_RE = re.compile(
+    r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?(.+?)\s+(?:about|regarding|for)\s+(.+)",
+    re.IGNORECASE,
+)
+_EMAIL_COMPOSE_SIMPLE_RE = re.compile(r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\b", re.IGNORECASE)
+_WA_HI_RE = re.compile(
+    r"\b([a-zA-Z][a-zA-Z0-9_ -]{0,28}?)\s+ko\s+(?:whatsapp\s+)?message\s+(?:likho|bhejo|draft karo)\s+(?:ki\s+)?(.+)",
+    re.IGNORECASE,
+)
+_WA_EN_RE = re.compile(
+    r"\b(?:message|text|whatsapp)\s+(?:my\s+)?([a-zA-Z][a-zA-Z0-9_ -]{0,28}?)\s+(?:saying|that|:)\s+(.+)",
+    re.IGNORECASE,
+)
+_TONE_RE = re.compile(r"\bmake\s+(?:this|the)\s+(?:email|message|draft)\s+(?:more\s+)?(professional|formal|casual|concise|short|polite)\b", re.IGNORECASE)
+_READ_DRAFT_RE = re.compile(r"\b(?:read|show|preview)\s+(?:my\s+)?(?:email|whatsapp|message)?\s*draft\b", re.IGNORECASE)
+_CANCEL_DRAFT_RE = re.compile(r"\bcancel\s+(?:this|the|my)\s+(?:message|email|draft)\b", re.IGNORECASE)
+
+_TODO_ADD_RE = re.compile(r"\badd\s+(.+?)\s+to\s+my\s+(?:tasks?|to-?do(?:\s+list)?)\b", re.IGNORECASE)
+_TODO_LIST_RE = re.compile(r"\b(?:show|list|view)\s+(?:my\s+)?(?:pending\s+)?(?:tasks?|to-?do(?:\s+list)?)\b", re.IGNORECASE)
+_AGENDA_RE = re.compile(r"\b(what do i have to do today|today'?s agenda|my agenda|aaj kya karna hai|aaj ka plan|daily briefing|morning briefing)\b", re.IGNORECASE)
+_STUDY_START_RE = re.compile(
+    r"\bstart\s+(?:a\s+)?(\d{1,3})[\s-]*(?:min|mins|minute|minutes|m)\s+(?:study|focus)(?:\s+session)?(?:\s+(?:for|on)\s+(.+))?",
+    re.IGNORECASE,
+)
+_STUDY_STOP_RE = re.compile(r"\b(stop|end)\s+(?:my\s+)?(?:study|focus)\s+(?:session|timer)\b", re.IGNORECASE)
+
 
 class OfflineIntentEngine:
     """Deterministic zero-LLM intent parser supporting English, Hinglish, agent actions, and workflows."""
@@ -90,6 +118,56 @@ class OfflineIntentEngine:
                 ],
                 reply="Emergency stop triggered.",
             )
+
+        # 0.5 Communication intents (draft-first; NEVER sends without explicit confirmation)
+        m_em = _EMAIL_COMPOSE_RE.search(cleaned)
+        if m_em:
+            return IntentMatch(
+                intent="compose_email",
+                action_data={"recipient": m_em.group(1).strip(" ."), "topic": m_em.group(2).strip(" .")},
+            )
+        if _EMAIL_COMPOSE_SIMPLE_RE.search(cleaned) and "to " not in low:
+            return IntentMatch(
+                intent="compose_email_clarify",
+                clarification=True,
+                reply="Who should I email, and what is it about? Example: 'Compose an email to my professor about my project.'",
+            )
+        m_wa = _WA_HI_RE.search(cleaned) or _WA_EN_RE.search(cleaned)
+        if m_wa:
+            return IntentMatch(
+                intent="compose_whatsapp",
+                action_data={"recipient": m_wa.group(1).strip(" ."), "message": m_wa.group(2).strip(" .")},
+            )
+        m_tone = _TONE_RE.search(cleaned)
+        if m_tone:
+            raw_tone = m_tone.group(1).lower()
+            tone = {"formal": "professional", "short": "concise"}.get(raw_tone, raw_tone)
+            return IntentMatch(intent="rewrite_draft", action_data={"tone": tone})
+        if _READ_DRAFT_RE.search(cleaned):
+            return IntentMatch(intent="read_draft")
+        if _CANCEL_DRAFT_RE.search(cleaned):
+            return IntentMatch(intent="cancel_draft")
+
+        # 0.6 Personal productivity intents
+        m_todo = _TODO_ADD_RE.search(cleaned)
+        if m_todo:
+            return IntentMatch(intent="todo_add", action_data={"title": m_todo.group(1).strip(" .")})
+        if _TODO_LIST_RE.search(cleaned):
+            return IntentMatch(intent="todo_list")
+        if _AGENDA_RE.search(cleaned):
+            intent_name = "daily_briefing" if "briefing" in low else "daily_agenda"
+            return IntentMatch(intent=intent_name)
+        m_study = _STUDY_START_RE.search(cleaned)
+        if m_study:
+            return IntentMatch(
+                intent="study_start",
+                action_data={
+                    "minutes": m_study.group(1),
+                    "label": (m_study.group(2) or "Study session").strip(" ."),
+                },
+            )
+        if _STUDY_STOP_RE.search(cleaned):
+            return IntentMatch(intent="study_stop")
 
         # 1. Sleep / wake
         if _SLEEP_RE.search(cleaned):

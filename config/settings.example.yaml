@@ -100,6 +100,16 @@ agent:
   tls_cert_path: ""
   tls_key_path: ""
 
+comms:
+  email_provider: "offline_draft" # offline_draft | gmail_oauth
+  whatsapp_provider: "click_to_chat" # click_to_chat | official_cloud_api
+  real_email_send_enabled: false # explicit opt-in required; off by default
+  gmail_token_path: "" # external token path outside Git
+  confirmation_ttl_seconds: 180.0
+
+productivity:
+  default_study_minutes: 45
+
 voice:
   enabled: true
   stt_backend: "winmm_ptt" # null | winmm_ptt | future: vosk | faster-whisper

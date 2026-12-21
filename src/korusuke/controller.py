@@ -14,6 +14,8 @@ from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
 from korusuke.ai.factory import create_provider
 from korusuke.ai.ollama_provider import RECOMMENDED_MODELS
 from korusuke.animation.engine import AnimationEngine, FaceState
+from korusuke.comms.engine import CommunicationEngine
+from korusuke.comms.providers import ClickToChatWhatsAppProvider, GmailOAuthProviderInterface, OfflineEmailDraftProvider
 from korusuke.config import ConfigManager
 from korusuke.conversation import ConversationEngine
 from korusuke.emotion import EmotionEngine
@@ -29,6 +31,7 @@ from korusuke.models import (
 )
 from korusuke.personality import PersonalityEngine
 from korusuke.privacy import PrivacyGuard
+from korusuke.productivity import ProductivityEngine
 from korusuke.reminders import ReminderScheduler
 from korusuke.skills.music_player import LocalMusicPlayer, MusicSkill
 from korusuke.skills.system_monitor import SystemMonitorSkill
@@ -110,6 +113,27 @@ class RobotController:
             local_executor=lambda cmd: self.tasks.execute(cmd, user_confirmed=False),
             agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
         )
+
+        # Phase 1.4 Communication Engine (draft-first, explicit bound confirmation).
+        email_provider = (
+            GmailOAuthProviderInterface(
+                token_path=cfg.comms.gmail_token_path,
+                real_send_enabled=cfg.comms.real_email_send_enabled,
+            )
+            if cfg.comms.email_provider == "gmail_oauth"
+            else OfflineEmailDraftProvider(real_send_enabled=cfg.comms.real_email_send_enabled)
+        )
+        self.comms = CommunicationEngine(
+            memory=self.memory,
+            email_provider=email_provider,
+            whatsapp_provider=ClickToChatWhatsAppProvider(),
+            confirmation_ttl_seconds=cfg.comms.confirmation_ttl_seconds,
+            emergency_check=lambda: self.agent_client.status_label() == "stop",
+        )
+        self.productivity = ProductivityEngine(
+            memory=self.memory,
+            default_study_minutes=cfg.productivity.default_study_minutes,
+        )
         provider = create_provider(cfg.ai)
         self.conversation = ConversationEngine(
             provider=provider,
@@ -186,7 +210,11 @@ class RobotController:
         else:
             mic_label = "off"
 
-        pending_total = len(self.tasks.list_pending_confirmations()) + len(self.privacy.list_pending())
+        pending_total = (
+            len(self.tasks.list_pending_confirmations())
+            + len(self.privacy.list_pending())
+            + len(self.comms.confirmations.list_pending())
+        )
 
         return {
             "emotion": self.resolve_display_emotion().value,
@@ -196,6 +224,7 @@ class RobotController:
             "mic": mic_label,
             "agent": self.agent_client.status_label(),
             "music": self.music_player.status_label(),
+            "study": self.productivity.study_timer.status_pill(),
             "pending": str(pending_total),
             "busy": "yes" if self.is_busy else "no",
         }
@@ -283,6 +312,11 @@ class RobotController:
                     emotion=Emotion.THINKING,
                     provider="intent",
                 )
+            if intent.intent in {
+                "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
+                "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
+            }:
+                return self._execute_phase1_4_intent(cleaned, intent.intent, intent.action_data)
             if intent.workflow_steps:
                 wf = self.workflows.run(intent.intent, intent.workflow_steps)
                 emo = Emotion.HAPPY if wf.all_ok else Emotion.THINKING
@@ -328,11 +362,20 @@ class RobotController:
         return results
 
     def step_frame(self, dt: float) -> FaceState:
-        """Advance emotion timers, gently check due reminders (every 2s), and sync animation."""
+        """Advance emotion timers, gently check due reminders & study timer (every 2s), and sync animation."""
         now = time.monotonic()
         if (now - self._last_reminder_check) >= 2.0:
             self._last_reminder_check = now
             self.check_due_reminders()
+            done_study = self.productivity.study_timer.check_completed()
+            if done_study:
+                self.emotion.wake()
+                self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=12.0)
+                self._result_queue.put(
+                    TurnResult(user_text="[study]", reply=done_study, emotion=Emotion.HAPPY, provider="study")
+                )
+                if self.speech_output.is_available() and not self.speech_output.is_muted and not self._shutdown_event.is_set():
+                    self.speech_output.speak(done_study)
         if not self.is_busy and not self.voice_input.is_listening and not self.speech_output.is_speaking:
             self.emotion.update()
         target_emotion = self.resolve_display_emotion()
@@ -490,6 +533,9 @@ class RobotController:
                 "  /time  |  /remind <text>  |  /reminders  |  /done <id>  |  /cancelremind <id>  |  /delremind <id>\n"
                 "  /status  |  /skills  |  /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|vol <up|down|mute>]\n"
                 "  /music [play|pause|resume|next|prev|stop|vol <0..100>|list|status]\n"
+                "  /contact [add|list|del]  |  /email <to> | <topic>  |  /whatsapp <to> | <msg>\n"
+                "  /draft [show|tone <t>|open|send|cancel|history]  |  /confirmmsg <id>  |  /cancelmsg <id>\n"
+                "  /todo [add|list|done|del]  |  /note [add|list|del]  |  /agenda  |  /briefing  |  /study [start|pause|resume|stop|status]\n"
                 "  /confirm <id>  |  /cancel <id>  |  /pending\n"
                 "  /open <app>  — approved: " + ", ".join(self.tasks.approved_app_names) + "\n"
                 "  /remember <key>=<value>  |  /recall  |  /forget <key>\n"
@@ -584,12 +630,66 @@ class RobotController:
         if cmd == "/pending":
             actions = self.tasks.list_pending_confirmations()
             consents = self.privacy.list_pending()
+            comms = self.comms.confirmations.list_pending()
             lines = []
             for a in actions:
                 lines.append(f"[Action {a.id}] {a.summary} (/confirm {a.id} | /cancel {a.id})")
             for c in consents:
                 lines.append(f"[Memory {c.id}] save '{c.key}' (/consent {c.id} | /deny {c.id})")
+            for m in comms:
+                lines.append(f"[Comm {m.id}] {m.channel} {m.action} -> {m.recipient_label} (/confirmmsg {m.id} | /cancelmsg {m.id})")
             return _reply("\n".join(lines) if lines else "No pending confirmations or consent requests.")
+
+        if cmd == "/contact":
+            return _reply(self._handle_contact_command(arg))
+
+        if cmd == "/email":
+            if "|" not in arg:
+                return _reply("Usage: /email <contact or email> | <topic>", Emotion.THINKING)
+            to_q, topic = arg.split("|", 1)
+            ok, msg, _ = self.comms.compose_email_draft(to_q.strip(), topic.strip())
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
+
+        if cmd == "/whatsapp":
+            if "|" not in arg:
+                return _reply("Usage: /whatsapp <contact or phone> | <message>", Emotion.THINKING)
+            to_q, body = arg.split("|", 1)
+            ok, msg, _ = self.comms.compose_whatsapp_draft(to_q.strip(), body.strip())
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
+
+        if cmd == "/draft":
+            ok, msg = self._handle_draft_command(arg)
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
+
+        if cmd == "/confirmmsg":
+            if not arg:
+                return _reply("Usage: /confirmmsg <id>", Emotion.THINKING)
+            ok, msg = self.comms.confirm_and_execute(arg)
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.SAD)
+
+        if cmd == "/cancelmsg":
+            if not arg:
+                return _reply("Usage: /cancelmsg <id>", Emotion.THINKING)
+            ok, msg = self.comms.cancel_confirmation(arg)
+            return _reply(msg, Emotion.IDLE if ok else Emotion.THINKING)
+
+        if cmd == "/todo":
+            ok, msg = self._handle_todo_command(arg)
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
+
+        if cmd == "/note":
+            ok, msg = self._handle_note_command(arg)
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
+
+        if cmd == "/agenda":
+            return _reply(self.productivity.daily_agenda(), Emotion.IDLE)
+
+        if cmd == "/briefing":
+            return _reply(self.productivity.daily_briefing(self.config_manager.config.robot.name), Emotion.HAPPY)
+
+        if cmd == "/study":
+            ok, msg = self._handle_study_command(arg)
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.THINKING)
 
         if cmd == "/open":
             res = self.tasks.execute(TaskCommand(name=TaskName.OPEN_APP, args={"app": arg}, source="user"))
@@ -708,6 +808,185 @@ class RobotController:
             return _reply("I'm awake!", Emotion.HAPPY)
 
         return _reply(f"Unknown command '{cmd}'. Type /help to see available commands.", Emotion.THINKING)
+
+    def _execute_phase1_4_intent(self, raw: str, intent: str, data: dict[str, str]) -> TurnResult:
+        if intent == "compose_email":
+            ok, msg, _ = self.comms.compose_email_draft(data["recipient"], data["topic"])
+            emo = Emotion.HAPPY if ok else Emotion.THINKING
+        elif intent == "compose_whatsapp":
+            ok, msg, _ = self.comms.compose_whatsapp_draft(data["recipient"], data["message"])
+            emo = Emotion.HAPPY if ok else Emotion.THINKING
+        elif intent == "rewrite_draft":
+            ok, msg, _ = self.comms.rewrite_active_draft(data["tone"])
+            emo = Emotion.HAPPY if ok else Emotion.THINKING
+        elif intent == "read_draft":
+            d = self.comms.get_active_draft()
+            ok = d is not None
+            msg = d.preview_text() if d else "You don't have an active draft right now."
+            emo = Emotion.IDLE if ok else Emotion.THINKING
+        elif intent == "cancel_draft":
+            ok, msg = self.comms.cancel_active_draft()
+            emo = Emotion.IDLE if ok else Emotion.THINKING
+        elif intent == "todo_add":
+            rec = self.productivity.add_task(data["title"])
+            due = f" (due {rec.deadline[:16].replace('T', ' ')})" if rec.deadline else ""
+            msg = f"Added task #{rec.id} [{rec.priority.upper()}]: {rec.title}{due}"
+            ok, emo = True, Emotion.HAPPY
+        elif intent == "todo_list":
+            msg = self.productivity.format_tasks(include_done=False)
+            ok, emo = True, Emotion.IDLE
+        elif intent == "daily_agenda":
+            msg = self.productivity.daily_agenda()
+            ok, emo = True, Emotion.IDLE
+        elif intent == "daily_briefing":
+            msg = self.productivity.daily_briefing(self.config_manager.config.robot.name)
+            ok, emo = True, Emotion.HAPPY
+        elif intent == "study_start":
+            msg = self.productivity.study_timer.start(float(data["minutes"]), data.get("label", "Study session"))
+            ok, emo = True, Emotion.HAPPY
+        else:  # study_stop
+            ok, msg = self.productivity.study_timer.stop()
+            emo = Emotion.IDLE if ok else Emotion.THINKING
+
+        self.emotion.set_emotion(emo, duration_seconds=10.0)
+        return TurnResult(user_text=raw, reply=msg, emotion=emo, provider="intent")
+
+    def _handle_contact_command(self, arg: str) -> str:
+        tokens = arg.split(maxsplit=1) if arg else ["list"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "list":
+            contacts = self.comms.list_contacts()
+            if not contacts:
+                return "No contacts saved yet. Add one with '/contact add name=Rahul phone=9876543210'."
+            lines = ["Contacts:"]
+            for c in contacts:
+                parts = [c.name]
+                if c.role:
+                    parts.append(f"({c.role})")
+                if c.email:
+                    parts.append("email=saved")
+                if c.phone:
+                    parts.append("phone=saved")
+                lines.append(f"  #{c.id} " + " ".join(parts))
+            return "\n".join(lines)
+        if sub == "add":
+            fields: dict[str, str] = {}
+            for chunk in rest.split():
+                if "=" in chunk:
+                    k, v = chunk.split("=", 1)
+                    fields[k.strip().lower()] = v.strip()
+            _, msg, _ = self.comms.add_contact(
+                name=fields.get("name", ""),
+                role=fields.get("role"),
+                email=fields.get("email"),
+                phone=fields.get("phone"),
+            )
+            return msg
+        if sub == "del":
+            try:
+                ok = self.comms.delete_contact(int(rest))
+                return f"Deleted contact #{rest}." if ok else f"Contact #{rest} not found."
+            except ValueError:
+                return "Usage: /contact del <id>"
+        return "Usage: /contact [list | add name=... [role=...] [email=...] [phone=...] | del <id>]"
+
+    def _handle_draft_command(self, arg: str) -> tuple[bool, str]:
+        tokens = arg.split(maxsplit=1) if arg else ["show"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "show":
+            d = self.comms.get_active_draft()
+            return (True, d.preview_text()) if d else (False, "No active draft.")
+        if sub == "history":
+            drafts = self.comms.list_drafts(limit=10)
+            if not drafts:
+                return True, "No draft history yet."
+            return True, "\n".join(f"#{d.id} [{d.channel.value} | {d.status.value}] -> {d.recipient_name}: {(d.subject or d.body)[:45]}" for d in drafts)
+        if sub == "tone":
+            ok, msg, _ = self.comms.rewrite_active_draft(rest or "professional")
+            return ok, msg
+        if sub == "edit":
+            ok, msg, _ = self.comms.edit_draft(None, body=rest)
+            return ok, msg
+        if sub in {"open", "send"}:
+            ok, msg, _ = self.comms.request_confirmation(action=sub)
+            return ok, msg
+        if sub == "cancel":
+            return self.comms.cancel_active_draft()
+        return False, "Usage: /draft [show | history | tone <professional|casual|concise|polite> | edit <body> | open | send | cancel]"
+
+    def _handle_todo_command(self, arg: str) -> tuple[bool, str]:
+        tokens = arg.split(maxsplit=1) if arg else ["list"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "list":
+            return True, self.productivity.format_tasks(include_done=(rest.lower() == "all"))
+        if sub == "add":
+            if not rest:
+                return False, "Usage: /todo add <task title>"
+            rec = self.productivity.add_task(rest)
+            return True, f"Added task #{rec.id} [{rec.priority.upper()}]: {rec.title}"
+        if sub == "done":
+            try:
+                ok = self.productivity.complete_task(int(rest))
+                return (ok, f"Task #{rest} completed! Nice work." if ok else f"Task #{rest} not found.")
+            except ValueError:
+                return False, "Usage: /todo done <id>"
+        if sub == "del":
+            try:
+                ok = self.productivity.delete_task(int(rest))
+                return (ok, f"Task #{rest} deleted." if ok else f"Task #{rest} not found.")
+            except ValueError:
+                return False, "Usage: /todo del <id>"
+        return False, "Usage: /todo [list [all] | add <text> | done <id> | del <id>]"
+
+    def _handle_note_command(self, arg: str) -> tuple[bool, str]:
+        tokens = arg.split(maxsplit=1) if arg else ["list"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "list":
+            notes = self.productivity.list_notes(rest)
+            if not notes:
+                return True, "No saved notes."
+            return True, "\n".join(f"#{n.id} {n.title}: {n.content[:80]}" for n in notes[:15])
+        if sub == "add":
+            if "|" in rest:
+                t, c = rest.split("|", 1)
+            else:
+                t, c = "Note", rest
+            if not c.strip():
+                return False, "Usage: /note add <title> | <content>"
+            rec, redacted = self.productivity.add_note(t, c)
+            suffix = " (secret-like text redacted)" if redacted else ""
+            return True, f"Saved note #{rec.id}: {rec.title}{suffix}"
+        if sub == "del":
+            try:
+                ok = self.productivity.delete_note(int(rest))
+                return (ok, f"Note #{rest} deleted." if ok else f"Note #{rest} not found.")
+            except ValueError:
+                return False, "Usage: /note del <id>"
+        return False, "Usage: /note [list [query] | add <title> | <content> | del <id>]"
+
+    def _handle_study_command(self, arg: str) -> tuple[bool, str]:
+        tokens = arg.split(maxsplit=2) if arg else ["status"]
+        sub = tokens[0].lower()
+        if sub == "status":
+            return True, self.productivity.study_timer.status_text()
+        if sub == "start":
+            try:
+                mins = float(tokens[1]) if len(tokens) > 1 else float(self.productivity.default_study_minutes)
+            except ValueError:
+                return False, "Usage: /study start <minutes> [label]"
+            label = tokens[2] if len(tokens) > 2 else "Study session"
+            return True, self.productivity.study_timer.start(mins, label)
+        if sub == "pause":
+            return self.productivity.study_timer.pause()
+        if sub == "resume":
+            return self.productivity.study_timer.resume()
+        if sub == "stop":
+            return self.productivity.study_timer.stop()
+        return False, "Usage: /study [status | start <min> [label] | pause | resume | stop]"
 
     def _handle_agent_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["status"]

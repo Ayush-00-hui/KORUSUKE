@@ -27,6 +27,12 @@
 - Every command request (accepted, rejected, malformed, replayed, or failed) is logged to `logs/desktop_agent_audit.jsonl` (gitignored) with automatic secret redaction via `redact_secrets`.
 - **Emergency Stop**: `POST /v1/emergency-stop` (or `/agent emergency-stop`) immediately stops music playback and blocks all agent actions except `health` and `emergency_stop` (HTTP `423`).
 
+## Communication & Productivity Security (Phase 1.4)
+- **Explicit Content-Bound Confirmation**: Email (`mailto:`) and WhatsApp click-to-chat (`wa.me`) drafts require explicit single-use `/confirmmsg <id>` approval bound to the **SHA-256 hash** of `(channel, recipient_address, subject, body)`.
+- **Tamper & Replay Defense**: Editing a draft resets it to `draft` status, invalidating prior confirmations; duplicate delivery of the same `(draft_id, hash, action)` is blocked; confirmations expire after `comms.confirmation_ttl_seconds` (default `180s`).
+- **Safe Defaults**: Real email sending is disabled (`comms.real_email_send_enabled: false`). WhatsApp uses official click-to-chat only — no unofficial automation, session extraction, or automated clicking.
+- **Contact & Content Privacy**: Logs never print raw email addresses or phone numbers; secret-like strings are redacted via `redact_secrets`. Emergency stop blocks all communication confirmations.
+
 ## Future Raspberry Pi LAN Transport (Disabled in Phase 1.3)
 - `agent.lan_enabled` defaults to `false`.
 - Phase 1.4/2 will add mutual TLS (`tls_cert_path` / `tls_key_path`) with device pairing before permitting authenticated LAN traffic from a Raspberry Pi.
