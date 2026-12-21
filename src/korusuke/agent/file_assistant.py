@@ -120,6 +120,8 @@ class ScopedFileAssistant:
 
     def is_within_scope(self, candidate: str | Path) -> tuple[bool, Path | str]:
         """Resolve symlinks and verify candidate strictly resides inside an approved root."""
+        if not str(candidate or "").strip():
+            return False, "Path cannot be empty."
         raw = Path(candidate).expanduser()
         if ".." in raw.parts:
             return False, "Path traversal ('..') is not allowed."
@@ -332,6 +334,8 @@ class ScopedFileAssistant:
         ok_s, r_src = self.is_within_scope(src)
         if not ok_s or not isinstance(r_src, Path):
             return False, f"Source rejected: {r_src}", False
+        if r_src in self.approved_roots:
+            return False, "Cannot rename an approved root directory.", False
         if not r_src.is_file():
             return False, f"Source file not found: {r_src.name}", False
         ok_d, r_dst = self.is_within_scope(dst)
@@ -354,6 +358,8 @@ class ScopedFileAssistant:
         ok_s, r_src = self.is_within_scope(src)
         if not ok_s or not isinstance(r_src, Path):
             return False, f"Source rejected: {r_src}", False
+        if r_src in self.approved_roots:
+            return False, "Cannot rename an approved root directory.", False
         if not r_src.exists():
             return False, f"Source not found: {r_src.name}", False
         ok_d, r_dst = self.is_within_scope(dst)
@@ -377,6 +383,8 @@ class ScopedFileAssistant:
         ok_s, r_src = self.is_within_scope(src)
         if not ok_s or not isinstance(r_src, Path):
             return False, f"Source rejected: {r_src}", False
+        if r_src in self.approved_roots:
+            return False, "Cannot rename an approved root directory.", False
         if not r_src.exists():
             return False, f"Source not found: {r_src.name}", False
         target = r_src.with_name(clean_name)

@@ -451,3 +451,64 @@ def test_continuous_listener_preroll_wake_with_command_and_bare_wake() -> None:
     pcm3 = _speak_utterance()
     listener._handle_captured_utterance(pcm3)
     assert heard_commands == ["open calculator", "what time is it"]
+
+
+def test_qa_regression_volume_files_metrics_router_wakeword(tmp_path: Path) -> None:
+    from korusuke.skills.system_monitor import SystemMonitorSkill
+    from korusuke.skills.volume import SystemVolumeBackend, SystemVolumeSkill
+
+    class _MockVol(SystemVolumeBackend):
+        def __init__(self) -> None:
+            self.pct = 42
+
+        def is_available(self) -> bool:
+            return True
+
+        def mute_toggle(self) -> bool:
+            return True
+
+        def step_up(self, steps: int = 2) -> bool:
+            return True
+
+        def step_down(self, steps: int = 2) -> bool:
+            return True
+
+        def set_percent(self, percent: int) -> bool:
+            self.pct = percent
+            return True
+
+        def get_percent(self) -> int | None:
+            return self.pct
+
+    vs = SystemVolumeSkill(backend=_MockVol())
+    assert vs.execute({"action": "get"}).data["percent"] == 42
+    assert vs.execute({"action": "set", "level": 55}).data["percent"] == 55
+
+    # Empty path & root rename must fail cleanly
+    root = tmp_path / "approved"
+    root.mkdir()
+    fa = ScopedFileAssistant(approved_dirs=[root])
+    assert fa.is_within_scope("")[0] is False
+    assert fa.rename_file("", "escape.txt")[0] is False
+
+    # Comma-separated multi-metrics supported cleanly
+    ok_m, clean_m = SystemMonitorSkill().validate_args({"metric": "battery,gpu"})
+    assert ok_m is True and clean_m["metric"] == "battery,gpu"
+    mon_data = SystemMonitorSkill().collect("battery,disk")
+    assert "battery" in mon_data and "disk" in mon_data
+
+    # Intent checks for recent docs lookup, clean find query, notes, todo, and compound guard
+    ie = OfflineIntentEngine()
+    assert ie.match("Look up what my recent documents are.").action_data["tool"] == "recent_documents"
+    m_find = ie.match("Search my approved files for 'DBMS'.")
+    assert m_find is not None and m_find.workflow_steps[0].args["query"] == "DBMS"
+    assert ie.match("Show my current to-do tasks.").intent == "todo_list"
+    assert ie.match("Show my notes").intent == "note_list"
+    assert ie.match("Create a task 'Verify' and start a 15-minute study timer.") is None
+    assert ie.match("Check CPU and RAM usage").commands[0].args["metric"] == "cpu,ram"
+    assert ie.match("Give one tip on battery optimization in laptops.") is None
+
+    # Stuttered wake phrase detection ("Hey, hey, Korusuke.")
+    wd = TranscriptWakeWordDetector(wake_phrase="hey korusuke", cooldown_seconds=0.5)
+    m_stut = wd.match_text("Hey, hey, Korusuke, open chrome")
+    assert m_stut.detected is True and m_stut.remainder.lower() == "open chrome"

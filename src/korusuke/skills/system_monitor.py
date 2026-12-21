@@ -237,24 +237,32 @@ class SystemMonitorSkill(Skill):
         return self._SPEC
 
     def validate_args(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
-        metric = str(args.get("metric", "all")).strip().lower()
-        if metric not in {"all", "cpu", "ram", "gpu", "battery", "disk", "uptime"}:
-            return False, f"Unknown metric '{metric}'. Allowed: all, cpu, ram, gpu, battery, disk, uptime."
-        return True, {"metric": metric}
+        raw = str(args.get("metric", "all")).strip().lower()
+        allowed = {"all", "cpu", "ram", "gpu", "battery", "disk", "uptime"}
+        parts = [p.strip() for p in raw.replace("+", ",").replace(" ", ",").split(",") if p.strip()]
+        if not parts:
+            parts = ["all"]
+        invalid = [p for p in parts if p not in allowed]
+        if invalid:
+            return False, f"Unknown metric '{raw}'. Allowed: all, cpu, ram, gpu, battery, disk, uptime."
+        return True, {"metric": ",".join(parts)}
 
     def collect(self, metric: str = "all") -> dict[str, Any]:
+        parts = {p.strip().lower() for p in str(metric or "all").replace("+", ",").replace(" ", ",").split(",") if p.strip()}
+        if not parts:
+            parts = {"all"}
         data: dict[str, Any] = {}
-        if metric in {"all", "cpu"}:
+        if "all" in parts or "cpu" in parts:
             data["cpu_percent"] = _read_cpu_percent()
-        if metric in {"all", "ram"}:
+        if "all" in parts or "ram" in parts:
             data["ram"] = _read_ram()
-        if metric in {"all", "gpu"}:
+        if "all" in parts or "gpu" in parts:
             data["gpu"] = _read_gpu()
-        if metric in {"all", "battery"}:
+        if "all" in parts or "battery" in parts:
             data["battery"] = _read_battery()
-        if metric in {"all", "disk"}:
+        if "all" in parts or "disk" in parts:
             data["disk"] = _read_disk()
-        if metric in {"all", "uptime"}:
+        if "all" in parts or "uptime" in parts:
             data["uptime"] = _read_uptime()
         return data
 

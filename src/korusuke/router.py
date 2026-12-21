@@ -144,7 +144,8 @@ class HybridIntelligenceRouter:
             )
 
         m_rem_fact = _REMEMBER_FACT_RE.search(cleaned) or _CORRECT_FACT_RE.search(cleaned)
-        if m_rem_fact:
+        _is_mem_question = "?" in cleaned or cleaned.lower().startswith(("remember what", "remember which", "remember who", "remember how", "remember when", "remember where"))
+        if m_rem_fact and not _is_mem_question:
             key = m_rem_fact.group(1).strip().lower().replace(" ", "_")
             val = m_rem_fact.group(2).strip(" .!?")
             res = self.tools.execute_tool_call(
@@ -199,7 +200,7 @@ class HybridIntelligenceRouter:
 
             if intent.intent in {
                 "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
-                "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
+                "todo_add", "todo_list", "note_add", "note_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
             }:
                 res = self._exec_phase1_4(cleaned, intent.intent, intent.action_data)
                 res.route = "deterministic"

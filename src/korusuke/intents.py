@@ -104,7 +104,7 @@ _TILE_WIN_RE = re.compile(
     r"\b(?:tile\s+(.+?)\s+(?:and|&)\s+(.+?)(?:\s+side\s+by\s+side)?|(?:arrange|snap|put)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+side\s+by\s+side)\s*$",
     re.IGNORECASE,
 )
-_RECENT_DOCS_RE = re.compile(r"\b(?:open|show|list)\s+(?:my\s+)?recent\s+(?:documents?|files?)\b", re.IGNORECASE)
+_RECENT_DOCS_RE = re.compile(r"\b(?:open|show|list|check|look\s+up\s+(?:what\s+)?|what\s+(?:are\s+)?)(?:my\s+)?recent\s+(?:documents?|files?)\b", re.IGNORECASE)
 _BRIGHTNESS_RE = re.compile(r"\b(?:set\s+)?(?:screen\s+|display\s+)?brightness\s*(?:to\s*)?(\d{1,3})?\s*%?\b", re.IGNORECASE)
 _BRIGHTNESS_STEP_RE = re.compile(r"\b(?:brightness\s+(up|down)|(?:increase|raise|lower|decrease)\s+(?:screen\s+)?brightness)\b", re.IGNORECASE)
 _WIFI_STATUS_RE = re.compile(r"\b(?:wifi|wi-fi)\s+(?:status|info|connection)\b", re.IGNORECASE)
@@ -139,7 +139,9 @@ _READ_DRAFT_RE = re.compile(r"\b(?:read|show|preview)\s+(?:my\s+)?(?:email|whats
 _CANCEL_DRAFT_RE = re.compile(r"\bcancel\s+(?:this|the|my)\s+(?:message|email|draft)\b", re.IGNORECASE)
 
 _TODO_ADD_RE = re.compile(r"\badd\s+(.+?)\s+to\s+my\s+(?:tasks?|to-?do(?:\s+list)?)\b", re.IGNORECASE)
-_TODO_LIST_RE = re.compile(r"\b(?:show|list|view)\s+(?:my\s+)?(?:pending\s+)?(?:tasks?|to-?do(?:\s+list)?)\b", re.IGNORECASE)
+_TODO_LIST_RE = re.compile(r"\b(?:show|list|view)\s+(?:my\s+)?(?:(?:pending|current|open|active|all)\s+)?(?:tasks?|to-?do(?:\s+list)?)\b", re.IGNORECASE)
+_NOTE_ADD_RE = re.compile(r"\b(?:take|save|add|write)\s+(?:a\s+)?note(?:\s*[:\-]\s*|\s+saying\s+)(.+)", re.IGNORECASE)
+_NOTE_LIST_RE = re.compile(r"\b(?:show|list|view)\s+(?:my\s+)?(?:saved\s+)?notes\b", re.IGNORECASE)
 _AGENDA_RE = re.compile(r"\b(what do i have to do today|today'?s agenda|my agenda|aaj kya karna hai|aaj ka plan|daily briefing|morning briefing)\b", re.IGNORECASE)
 _STUDY_START_RE = re.compile(
     r"\bstart\s+(?:a\s+)?(\d{1,3})[\s-]*(?:min|mins|minute|minutes|m)\s+(?:study|focus)(?:\s+session)?(?:\s+(?:for|on)\s+(.+))?",
@@ -214,27 +216,36 @@ class OfflineIntentEngine:
         if _CANCEL_DRAFT_RE.search(cleaned):
             return IntentMatch(intent="cancel_draft")
 
-        # 0.6 Personal productivity intents
-        m_todo = _TODO_ADD_RE.search(cleaned)
-        if m_todo:
-            return IntentMatch(intent="todo_add", action_data={"title": m_todo.group(1).strip(" .")})
-        if _TODO_LIST_RE.search(cleaned):
-            return IntentMatch(intent="todo_list")
-        if _AGENDA_RE.search(cleaned):
-            intent_name = "daily_briefing" if "briefing" in low else "daily_agenda"
-            return IntentMatch(intent=intent_name)
-        m_study = _STUDY_START_RE.search(cleaned)
-        if m_study:
-            return IntentMatch(
-                intent="study_start",
-                action_data={
-                    "minutes": m_study.group(1),
-                    "label": (m_study.group(2) or "Study session").strip(" ."),
-                },
-                confidence=conf_base,
-            )
-        if _STUDY_STOP_RE.search(cleaned):
-            return IntentMatch(intent="study_stop")
+        # 0.6 Personal productivity intents (skip swallowing multi-domain compound prompts)
+        _is_compound = (" and " in low or " aur " in low) and sum(
+            1 for kw in ("timer", "study", "todo", "to-do", "task", "note", "window", "battery", "cpu", "gpu", "recent", "search", "find ") if kw in low
+        ) >= 2
+        if not _is_compound:
+            m_todo = _TODO_ADD_RE.search(cleaned)
+            if m_todo:
+                return IntentMatch(intent="todo_add", action_data={"title": m_todo.group(1).strip(" .")})
+            if _TODO_LIST_RE.search(cleaned):
+                return IntentMatch(intent="todo_list")
+            m_note_add = _NOTE_ADD_RE.search(cleaned)
+            if m_note_add:
+                return IntentMatch(intent="note_add", action_data={"content": m_note_add.group(1).strip(" .")})
+            if _NOTE_LIST_RE.search(cleaned):
+                return IntentMatch(intent="note_list")
+            if _AGENDA_RE.search(cleaned):
+                intent_name = "daily_briefing" if "briefing" in low else "daily_agenda"
+                return IntentMatch(intent=intent_name)
+            m_study = _STUDY_START_RE.search(cleaned)
+            if m_study:
+                return IntentMatch(
+                    intent="study_start",
+                    action_data={
+                        "minutes": m_study.group(1),
+                        "label": (m_study.group(2) or "Study session").strip(" ."),
+                    },
+                    confidence=conf_base,
+                )
+            if _STUDY_STOP_RE.search(cleaned):
+                return IntentMatch(intent="study_stop")
 
         # 1. Sleep / wake
         if _SLEEP_RE.search(cleaned):
@@ -331,9 +342,9 @@ class OfflineIntentEngine:
 
         # 6. Local file search ("Find my DBMS notes", "DBMS notes dhundo")
         m_find = _FIND_EN_RE.search(cleaned) or _FIND_HI_RE.search(cleaned)
-        if m_find and not low.startswith("what"):
-            query = m_find.group(1).strip(" ?.!")
-            query = re.sub(r"^(?:my|mera|meri|mere|the)\s+", "", query, flags=re.IGNORECASE).strip()
+        if m_find and not low.startswith("what") and not _is_compound:
+            query = m_find.group(1).strip(" ?.!\"'")
+            query = re.sub(r"^(?:my|mera|meri|mere|the|approved\s+(?:files|folders|directories)\s+for)\s+", "", query, flags=re.IGNORECASE).strip(" ?.!\"'")
             if not query:
                 return IntentMatch(
                     intent="find_clarify",
@@ -361,24 +372,20 @@ class OfflineIntentEngine:
                 confidence=conf_base,
             )
 
-        # 8. System monitoring (read-only — avoid swallowing multi-domain compound commands)
+        # 8. System monitoring (read-only — avoid swallowing general knowledge or compound multi-domain commands)
         _has_other_domain = any(
             kw in low for kw in ("window", "timer", "music", "open ", "launch ", "recent", "email", "whatsapp", "create ")
         )
-        if _PC_STATUS_RE.search(cleaned) and not (_has_other_domain and (" and " in low or "," in low or " aur " in low)):
-            metric = "all"
-            if "battery" in low and "storage" not in low and "disk" not in low:
-                metric = "battery"
-            elif "ram" in low and "pc" not in low and "laptop" not in low and "system" not in low:
-                metric = "ram"
-            elif "cpu" in low and "pc" not in low and "laptop" not in low and "system" not in low:
-                metric = "cpu"
-            elif "gpu" in low and "pc" not in low and "laptop" not in low and "system" not in low:
-                metric = "gpu"
-            elif ("storage" in low or "disk" in low) and "pc" not in low and "laptop" not in low and "system" not in low:
-                metric = "disk"
-            elif "uptime" in low:
-                metric = "uptime"
+        _is_general_q = bool(re.search(r"\b(tip|tips|why|how|explain|what is|define)\b", low))
+        if _PC_STATUS_RE.search(cleaned) and not _is_general_q and not (_has_other_domain and (" and " in low or "," in low or " aur " in low)):
+            if any(w in low for w in ("pc", "laptop", "system")):
+                metric = "all"
+            else:
+                metrics = []
+                for kw, m in (("cpu", "cpu"), ("ram", "ram"), ("gpu", "gpu"), ("battery", "battery"), ("storage", "disk"), ("disk", "disk"), ("uptime", "uptime")):
+                    if kw in low and m not in metrics:
+                        metrics.append(m)
+                metric = ",".join(metrics) if metrics else "all"
             return IntentMatch(
                 intent="system_status",
                 commands=[TaskCommand(name=TaskName.SYSTEM_STATUS, args={"metric": metric}, source="user")],

@@ -127,9 +127,25 @@ class WindowsUser32Backend(WindowControlBackend):
             return False
         try:
             user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
             if user32.IsIconic(hwnd):
                 user32.ShowWindow(hwnd, self.SW_RESTORE)
-            return bool(user32.SetForegroundWindow(hwnd))
+            fg = user32.GetForegroundWindow()
+            cur_tid = kernel32.GetCurrentThreadId()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            attached = False
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            try:
+                user32.BringWindowToTop(hwnd)
+                ok = bool(user32.SetForegroundWindow(hwnd))
+                if not ok:
+                    user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                    ok = bool(user32.SetForegroundWindow(hwnd)) or bool(user32.IsWindow(hwnd))
+                return ok
+            finally:
+                if attached:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
         except Exception as exc:
             logger.warning("Failed activating window %s: %s", hwnd, exc)
             return False
@@ -202,9 +218,13 @@ def _platform_key() -> str:
 
 
 def _default_launcher(argv: list[str]) -> None:
+    env = os.environ.copy()
+    env.pop("ELECTRON_RUN_AS_NODE", None)
+    env.pop("VSCODE_IPC_HOOK", None)
     subprocess.Popen(
         argv,
         shell=False,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

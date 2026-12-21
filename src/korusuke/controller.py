@@ -7,13 +7,14 @@ import queue
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from korusuke.agent.app_discovery import DynamicAppCatalog
 from korusuke.agent.app_manager import DesktopAppManager
 from korusuke.agent.client import DesktopAgentClient
 from korusuke.agent.file_assistant import ScopedFileAssistant
 from korusuke.agent.pc_policy import PermissionProfile
-from korusuke.agent.schemas import AgentCommandName
+from korusuke.agent.schemas import AgentCommandName, AgentResponse
 from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
 from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.ai.factory import create_provider
@@ -39,6 +40,7 @@ from korusuke.models import (
     PersonalityMode,
     TaskCommand,
     TaskName,
+    TaskResult,
     TurnResult,
 )
 from korusuke.personality import PersonalityEngine
@@ -147,10 +149,11 @@ class RobotController:
         if cfg.agent.enabled and cfg.agent.auto_start_local:
             self.start_local_agent()
 
+        self._local_emergency_stopped = False
         self.workflows = WorkflowRunner(
             policy=self.tasks.policy,
             local_executor=lambda cmd: self.tasks.execute(cmd, user_confirmed=False),
-            agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
+            agent_executor=self._workflow_agent_execute,
         )
 
         email_provider = (
@@ -394,6 +397,55 @@ class RobotController:
             "pending": str(pending_total),
             "busy": "yes" if self.is_busy else "no",
         }
+
+    def _workflow_agent_execute(self, cmd: AgentCommandName, args: dict[str, Any], src: str) -> AgentResponse:
+        if self._local_emergency_stopped and cmd != AgentCommandName.EMERGENCY_STOP:
+            return AgentResponse(
+                ok=False,
+                command=cmd.value,
+                status="emergency_stopped",
+                message="Emergency stop is active. Use '/agent resume' to re-enable.",
+                error="EMERGENCY_STOPPED",
+            )
+        resp = self.agent_client.execute(cmd, args=args, source=src)
+        if resp.ok or resp.error != "AGENT_OFFLINE":
+            return resp
+        # Fallback to local security-scoped components when the standalone HTTP daemon isn't running.
+        if cmd == AgentCommandName.FIND_FILES:
+            q = str(args.get("query") or "").strip()
+            ext = args.get("extension")
+            limit = max(1, min(15, int(args.get("limit", 8))))
+            matches = self.local_file_assistant.find_files(query=q, extension=str(ext) if ext else None, limit=limit)
+            if not matches:
+                return AgentResponse(ok=True, command=cmd.value, message=f"No matching files found for '{q}' in approved directories.", data={"files": []})
+            lines = [f"Found {len(matches)} file(s):"] + [f"  - {m['name']} ({m['folder']})" for m in matches]
+            return AgentResponse(ok=True, command=cmd.value, message="\n".join(lines), data={"files": matches})
+        if cmd == AgentCommandName.OPEN_FILE:
+            ok, msg = self.local_file_assistant.open_file(str(args.get("path") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.OPEN_FOLDER:
+            ok, msg = self.local_file_assistant.open_folder(str(args.get("path") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.LIST_RUNNING_APPS:
+            wins = self.local_app_manager.list_all_active_windows()
+            if not wins:
+                return AgentResponse(ok=True, command=cmd.value, message="No active windows detected.", data={"windows": []})
+            lines = ["Active windows:"] + [f"  - [{w.matched_app}] {w.title}" for w in wins[:15]]
+            return AgentResponse(ok=True, command=cmd.value, message="\n".join(lines))
+        if cmd == AgentCommandName.SWITCH_WINDOW:
+            ok, msg = self.local_app_manager.switch_to_app(str(args.get("app") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd in {AgentCommandName.OPEN_VSCODE, AgentCommandName.OPEN_PROJECT}:
+            proj = str(args.get("project") or "").strip()
+            ok, msg = self.local_app_manager.open_vscode(proj) if cmd == AgentCommandName.OPEN_VSCODE else self.local_app_manager.open_project(proj)
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.LAUNCH_APP:
+            ok, msg = self.local_app_manager.launch_app(str(args.get("app") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.SYSTEM_VOLUME:
+            r = SystemVolumeSkill().execute(args)
+            return AgentResponse(ok=r.ok, command=cmd.value, status="executed" if r.ok else "failed", message=r.message)
+        return resp
 
     def start_local_agent(self) -> tuple[bool, str]:
         if self._local_agent_server is not None:
@@ -1242,12 +1294,20 @@ class RobotController:
             ok, msg = self.comms.cancel_active_draft()
             emo = Emotion.IDLE if ok else Emotion.THINKING
         elif intent == "todo_add":
-            rec = self.productivity.add_task(data["title"])
+            rec = self.productivity.add_task(data["title"].strip(" '\""))
             due = f" (due {rec.deadline[:16].replace('T', ' ')})" if rec.deadline else ""
             msg = f"Added task #{rec.id} [{rec.priority.upper()}]: {rec.title}{due}"
             ok, emo = True, Emotion.HAPPY
         elif intent == "todo_list":
             msg = self.productivity.format_tasks(include_done=False)
+            ok, emo = True, Emotion.IDLE
+        elif intent == "note_add":
+            rec, redacted = self.productivity.add_note(title="Note", content=data["content"])
+            msg = f"Saved note #{rec.id}: {rec.content}" + (" [secret redacted]" if redacted else "")
+            ok, emo = True, Emotion.HAPPY
+        elif intent == "note_list":
+            notes = self.productivity.list_notes()
+            msg = "Notes:\n" + "\n".join(f"  #{n.id} [{n.title}] {n.content}" for n in notes[:10]) if notes else "No saved notes yet."
             ok, emo = True, Emotion.IDLE
         elif intent == "daily_agenda":
             msg = self.productivity.daily_agenda()
@@ -1263,7 +1323,14 @@ class RobotController:
             emo = Emotion.IDLE if ok else Emotion.THINKING
 
         self.emotion.set_emotion(emo, duration_seconds=10.0)
-        return TurnResult(user_text=raw, reply=msg, emotion=emo, provider="intent", route="deterministic")
+        return TurnResult(
+            user_text=raw,
+            reply=msg,
+            emotion=emo,
+            task_results=[TaskResult(ok=ok, task=intent, message=msg)],
+            provider="intent",
+            route="deterministic",
+        )
 
     def _handle_contact_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["list"]
@@ -1495,13 +1562,19 @@ class RobotController:
             _, msg = self.stop_local_agent()
             return msg
         if sub in {"emergency-stop", "estop"}:
+            self._local_emergency_stopped = True
             resp = self.agent_client.emergency_stop()
             self.music_player.stop()
             self.voice_input.stop()
             self.speech_output.stop()
             self.dialogue.clear()
             self.voice_fsm.cancel()
-            return resp.message + " (Voice, mic, TTS, music, and dialogue cleared.)"
+            with self.tool_registry._lock:
+                self.tool_registry._pc_pending.clear()
+            return f"Emergency stop activated ({resp.message}; voice, mic, TTS, music, pending actions, and local agent halted)."
+        if sub == "resume":
+            self._local_emergency_stopped = False
+            return "Local emergency stop cleared."
         if sub == "apps":
             return self.agent_client.execute(AgentCommandName.LIST_RUNNING_APPS).message
         if sub == "find":

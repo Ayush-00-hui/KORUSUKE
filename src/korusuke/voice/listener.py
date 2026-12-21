@@ -53,8 +53,8 @@ class ContinuousVoiceListener:
         self._capture_released = threading.Event()
         self._capture_released.set()
         self._thread: threading.Thread | None = None
-        # Short pre-roll ring buffer (~0.45s keeps word onsets without diluting speech RMS).
-        self._ring = AudioRingBuffer(sample_rate=sample_rate, max_seconds=0.45)
+        # Pre-roll ring buffer (~0.8s keeps word onsets without diluting speech RMS).
+        self._ring = AudioRingBuffer(sample_rate=sample_rate, max_seconds=0.8)
         self._speech_frames: list[bytes] = []
         self._in_speech = False
         self._utterances: queue.Queue[bytes] = queue.Queue(maxsize=4)
@@ -150,8 +150,8 @@ class ContinuousVoiceListener:
                 if self._vad.is_speech_active:
                     self._in_speech = True
                     pre_roll = self._ring.drain()
-                    self._speech_frames = [pre_roll] if pre_roll else []
-                    self._speech_frames.append(chunk)
+                    # pre_roll already ends with the just-pushed `chunk`; do not append `chunk` twice.
+                    self._speech_frames = [pre_roll] if pre_roll else [chunk]
             else:
                 self._speech_frames.append(chunk)
                 if ev in {"endpoint", "timeout"}:

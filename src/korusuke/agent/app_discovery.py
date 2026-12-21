@@ -175,9 +175,14 @@ class DynamicAppCatalog:
 
     @staticmethod
     def _default_launcher(argv: list[str]) -> None:
+        # Strip Electron/VS Code host env vars so child Electron apps (e.g. VS Code) launch GUI windows normally.
+        env = os.environ.copy()
+        env.pop("ELECTRON_RUN_AS_NODE", None)
+        env.pop("VSCODE_IPC_HOOK", None)
         subprocess.Popen(
             argv,
             shell=False,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

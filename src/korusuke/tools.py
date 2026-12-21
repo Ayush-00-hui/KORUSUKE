@@ -376,21 +376,24 @@ class ToolRegistry:
                 return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
             return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
         if action == "copy":
-            src, dst = str(args.get("src") or ""), str(args.get("dst") or "")
+            src = str(args.get("src") or args.get("path") or "").strip()
+            dst = str(args.get("dst") or args.get("target") or "").strip()
             ok, msg, needs_c = self._local_files.copy_file(src, dst, confirmed_overwrite=user_confirmed)
             if needs_c:
                 p = self._enqueue_pc_confirmation("file_manage", args, f"copy & overwrite '{dst}'")
                 return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
             return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
         if action == "move":
-            src, dst = str(args.get("src") or ""), str(args.get("dst") or "")
+            src = str(args.get("src") or args.get("path") or "").strip()
+            dst = str(args.get("dst") or args.get("target") or "").strip()
             ok, msg, needs_c = self._local_files.move_file(src, dst, confirmed_overwrite=user_confirmed)
             if needs_c:
                 p = self._enqueue_pc_confirmation("file_manage", args, f"move & overwrite '{dst}'")
                 return TaskResult(ok=False, task="file_manage", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, confirmation_id=p.id, message=f"{msg} Run '/confirm {p.id}' or '/cancel {p.id}'.")
             return TaskResult(ok=ok, task="file_manage", status="executed" if ok else "failed", message=msg)
         if action == "rename":
-            src, new_name = str(args.get("src") or ""), str(args.get("new_name") or "")
+            src = str(args.get("src") or args.get("path") or "").strip()
+            new_name = str(args.get("new_name") or args.get("dst") or "").strip()
             ok, msg, needs_c = self._local_files.rename_file(src, new_name, confirmed_overwrite=user_confirmed)
             if needs_c:
                 p = self._enqueue_pc_confirmation("file_manage", args, f"rename '{src}' -> '{new_name}'")

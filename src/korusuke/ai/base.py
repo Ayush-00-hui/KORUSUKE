@@ -186,6 +186,17 @@ class ResponseValidator:
             )
 
         reply = str(parsed.get("reply", "")).strip()
+        extra_keys = [k for k in parsed.keys() if k not in {"reply", "emotion", "language", "tool_calls", "commands", "memory_updates"}]
+        if extra_keys and (not reply or reply.endswith(":")):
+            extra_parts = []
+            for ek in extra_keys[:3]:
+                val = parsed.get(ek)
+                if isinstance(val, (list, dict)):
+                    extra_parts.append(json.dumps(val, ensure_ascii=False))
+                elif val:
+                    extra_parts.append(str(val))
+            if extra_parts:
+                reply = (reply + "\n" + "\n".join(extra_parts)).strip()
         if not reply:
             reply = "Okay!"
         reply = reply[: cls.MAX_REPLY_LEN]
@@ -240,8 +251,22 @@ class ResponseValidator:
         if isinstance(raw, Emotion):
             return raw
         if isinstance(raw, str):
+            norm = raw.strip().lower()
+            alias = {
+                "polite": "happy",
+                "helpful": "happy",
+                "kind": "happy",
+                "warm": "happy",
+                "cheerful": "happy",
+                "motivated": "excited",
+                "enthusiastic": "excited",
+                "neutral": "idle",
+                "calm": "idle",
+                "apologetic": "concerned",
+                "worried": "concerned",
+            }.get(norm, norm)
             try:
-                return Emotion(raw.strip().lower())
+                return Emotion(alias)
             except ValueError:
                 logger.warning("Rejected invalid emotion from AI provider: %r", raw)
         return Emotion.IDLE

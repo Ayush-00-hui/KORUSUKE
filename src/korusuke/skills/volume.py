@@ -27,6 +27,9 @@ class SystemVolumeBackend(ABC):
     def set_percent(self, percent: int) -> bool:
         return False
 
+    def get_percent(self) -> int | None:
+        return None
+
 
 class WindowsMediaKeyVolumeBackend(SystemVolumeBackend):
     """Windows volume control using pycaw COM endpoint when installed, else user32 media keys."""
@@ -78,6 +81,23 @@ class WindowsMediaKeyVolumeBackend(SystemVolumeBackend):
         except Exception:
             return False
 
+    def get_percent(self) -> int | None:
+        if not self.is_available():
+            return None
+        try:
+            import comtypes
+            from pycaw.pycaw import AudioUtilities
+
+            comtypes.CoInitialize()
+            try:
+                device = AudioUtilities.GetSpeakers()
+                ep = device.EndpointVolume
+                return int(round(float(ep.GetMasterVolumeLevelScalar()) * 100.0))
+            finally:
+                comtypes.CoUninitialize()
+        except Exception:
+            return None
+
 
 class SystemVolumeSkill(Skill):
     """Policy-gated system volume control supporting mute, steps, and exact percentage."""
@@ -99,8 +119,8 @@ class SystemVolumeSkill(Skill):
 
     def validate_args(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
         action = str(args.get("action", "")).strip().lower()
-        if action not in {"mute", "unmute", "toggle", "up", "down", "set"}:
-            return False, "Action must be one of: mute, unmute, toggle, up, down, set."
+        if action not in {"mute", "unmute", "toggle", "up", "down", "set", "get"}:
+            return False, "Action must be one of: mute, unmute, toggle, up, down, set, get."
         clean: dict[str, Any] = {"action": action}
         if action in {"up", "down"}:
             try:
@@ -110,7 +130,7 @@ class SystemVolumeSkill(Skill):
             clean["steps"] = max(1, min(15, steps))
         if action == "set":
             try:
-                pct = int(args["percent"])
+                pct = int(args.get("percent", args.get("level")))  # type: ignore[arg-type]
             except (KeyError, TypeError, ValueError):
                 return False, "percent must be an integer between 0 and 100."
             if not (0 <= pct <= 100):
@@ -119,6 +139,10 @@ class SystemVolumeSkill(Skill):
         return True, clean
 
     def execute(self, args: dict[str, Any]) -> TaskResult:
+        ok_arg, cleaned = self.validate_args(args)
+        if not ok_arg:
+            return TaskResult(ok=False, task="system_volume", status="rejected", message=str(cleaned))
+        args = cleaned  # type: ignore[assignment]
         action = args["action"]
         if not self._backend.is_available():
             return TaskResult(
@@ -127,6 +151,11 @@ class SystemVolumeSkill(Skill):
                 status="failed",
                 message="System volume control is unavailable on this platform.",
             )
+        if action == "get":
+            pct_now = self._backend.get_percent()
+            if pct_now is None:
+                return TaskResult(ok=False, task="system_volume", status="failed", message="Could not read exact system volume.")
+            return TaskResult(ok=True, task="system_volume", message=f"System volume is {pct_now}%.", data={"percent": pct_now})
         if action in {"mute", "unmute", "toggle"}:
             ok = self._backend.mute_toggle()
             return TaskResult(

@@ -128,18 +128,25 @@ class TranscriptWakeWordDetector:
         best_conf = 0.0
         best_word_end = 0
 
+        _leading_fillers = {"hey", "hi", "hello", "ok", "okay", "um", "uh", "please", "yes", "oh"}
         for phrase in self._candidate_phrases():
             p_words = phrase.split()
             plen = len(p_words)
             if plen == 0 or plen > len(words):
                 continue
-            head = " ".join(words[:plen])
-            if head == phrase:
-                best_phrase, best_conf, best_word_end = phrase, 1.0, plen
+            max_off = min(3, len(words) - plen + 1)
+            for start in range(max_off):
+                if start > 0 and not all(w in _leading_fillers for w in words[:start]):
+                    continue
+                head = " ".join(words[start : start + plen])
+                if head == phrase:
+                    best_phrase, best_conf, best_word_end = phrase, 1.0, start + plen
+                    break
+                sim = SequenceMatcher(None, head, phrase).ratio()
+                if sim >= threshold and sim > best_conf:
+                    best_phrase, best_conf, best_word_end = phrase, sim, start + plen
+            if best_conf == 1.0:
                 break
-            sim = SequenceMatcher(None, head, phrase).ratio()
-            if sim >= threshold and sim > best_conf:
-                best_phrase, best_conf, best_word_end = phrase, sim, plen
 
         if not best_phrase:
             return WakeWordMatch(detected=False, latency_ms=(time.perf_counter() - t0) * 1000.0)
