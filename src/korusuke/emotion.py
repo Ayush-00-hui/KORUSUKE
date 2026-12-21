@@ -1,4 +1,4 @@
-"""Emotion state machine with conversation heuristics and idle-sleep handling."""
+"""Emotion state machine with conversation heuristics, Phase 2.0 states, and idle-sleep handling."""
 
 from __future__ import annotations
 
@@ -10,9 +10,21 @@ from korusuke.models import Emotion
 
 _EMOTION_KEYWORDS: list[tuple[Emotion, re.Pattern[str]]] = [
     (
+        Emotion.EXCITED,
+        re.compile(r"\b(excited|woohoo|amazing|incredible|mindblowing|awesome|stoked|zabardast|shandaar)\b", re.IGNORECASE),
+    ),
+    (
+        Emotion.CURIOUS,
+        re.compile(r"\b(curious|wonder|why|how does|explain|interesting|batao|kaise kaam)\b", re.IGNORECASE),
+    ),
+    (
+        Emotion.CONCERNED,
+        re.compile(r"\b(worried|concerned|problem|issue|broken|crash|urgent|dikkat|pareshaan)\b", re.IGNORECASE),
+    ),
+    (
         Emotion.HAPPY,
         re.compile(
-            r"\b(happy|great|awesome|amazing|nice|cool|love|thanks|thank you|shukriya|dhanyavad|mast|badhiya|khush|yay|haha|hehe|lol|good job)\b",
+            r"\b(happy|great|nice|cool|love|thanks|thank you|shukriya|dhanyavad|mast|badhiya|khush|yay|haha|hehe|lol|good job)\b",
             re.IGNORECASE,
         ),
     ),
