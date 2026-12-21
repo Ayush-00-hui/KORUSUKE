@@ -1,7 +1,8 @@
-"""Modular email, WhatsApp, and composition provider interfaces (safe offline defaults)."""
+"""Modular email, WhatsApp, and LLM-powered composition provider interfaces."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -11,6 +12,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Callable
 
+from korusuke.ai.base import AIContext, AIProvider
 from korusuke.comms.models import CommChannel, MessageDraft
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,6 @@ def validate_email(address: str) -> tuple[bool, str]:
 def validate_phone(phone: str) -> tuple[bool, str]:
     digits = _PHONE_DIGITS_RE.sub("", phone.strip())
     if len(digits) == 10:
-        # Assume Indian 10-digit default if country code omitted; user can edit anytime.
         digits = "91" + digits
     if not (10 <= len(digits) <= 15):
         return False, f"Invalid phone number (expected 10-15 digits): '{phone}'."
@@ -45,12 +46,10 @@ def _default_url_opener(url: str) -> bool:
 @dataclass(frozen=True)
 class DeliveryResult:
     ok: bool
-    mode: str  # draft_only | opened_client | sent | unavailable | disabled
+    mode: str
     message: str
     target_url: str | None = None
 
-
-# --- Composition interface (templates now; LLM composer slot for future) ---
 
 class DraftComposer(ABC):
     @abstractmethod
@@ -89,17 +88,17 @@ class TemplateDraftComposer(DraftComposer):
     def rewrite_tone(self, draft: MessageDraft, tone: str) -> tuple[str, str]:
         t = tone.strip().lower()
         core = draft.body.strip()
-        # Strip common existing openings/closings for cleaner rewrite.
         lines = [ln.strip() for ln in core.splitlines() if ln.strip()]
         filtered = [
-            ln for ln in lines
+            ln
+            for ln in lines
             if not re.match(r"^(hi|hello|dear|hey)\b.*,$", ln, re.IGNORECASE)
             and not re.match(r"^(best regards|warm regards|regards|thanks|sincerely|cheers),?$", ln, re.IGNORECASE)
         ]
         middle = " ".join(filtered) or core
 
         if draft.channel == CommChannel.EMAIL:
-            if t == "professional":
+            if t in {"professional", "formal"}:
                 body = (
                     f"Dear {draft.recipient_name},\n\n"
                     f"I hope this message finds you well. {middle}\n\n"
@@ -115,11 +114,11 @@ class TemplateDraftComposer(DraftComposer):
                     "I appreciate your understanding.\n\n"
                     "Thank you & regards,"
                 )
-            else:  # casual
+            else:
                 body = f"Hi {draft.recipient_name},\n\nJust a quick note — {middle}\n\nCheers!"
             return draft.subject, body
 
-        if t == "professional":
+        if t in {"professional", "formal"}:
             return "", f"Hello {draft.recipient_name}, {middle} Thank you."
         if t == "polite":
             return "", f"Hi {draft.recipient_name}, hope you're well! {middle} Thanks a lot."
@@ -128,7 +127,111 @@ class TemplateDraftComposer(DraftComposer):
         return "", f"Hey {draft.recipient_name}, {middle}"
 
 
-# --- Email Provider Interfaces ---
+class LLMDraftComposer(DraftComposer):
+    """Uses the live AIProvider to draft natural emails/messages and falls back to templates when offline."""
+
+    def __init__(self, provider_getter: Callable[[], AIProvider], fallback: DraftComposer | None = None) -> None:
+        self._provider_getter = provider_getter
+        self._fallback = fallback or TemplateDraftComposer()
+
+    def _ask_llm_json(self, instruction: str) -> dict | None:
+        prov = self._provider_getter()
+        if prov.name == "mock":
+            return None
+        try:
+            ctx = AIContext(
+                user_text=instruction,
+                system_prompt=(
+                    "You are a helpful message drafting assistant. "
+                    "Respond ONLY with valid JSON containing keys 'subject' (string) and 'body' (string)."
+                ),
+                stream=False,
+                num_ctx=2048,
+            )
+            resp = prov.generate(ctx)
+            if resp.cancelled or not resp.reply:
+                return None
+            # ResponseValidator may place full JSON reply or inner text; try parsing raw/reply.
+            raw = resp.reply.strip()
+            if raw.startswith("{"):
+                data = json.loads(raw)
+                if isinstance(data, dict) and data.get("body"):
+                    return data
+        except Exception as exc:
+            logger.debug("LLMDraftComposer fallback to template: %s", exc)
+        return None
+
+    def compose_email(self, recipient_name: str, topic: str, language: str = "en") -> tuple[str, str]:
+        prov = self._provider_getter()
+        if prov.name != "mock":
+            try:
+                ctx = AIContext(
+                    user_text=f"Write a natural, polite email to {recipient_name} about: {topic}. Language: {language}.",
+                    system_prompt=(
+                        'Return ONLY valid JSON: {"reply": "ok", "subject": "Email Subject", "body": "Email Body", '
+                        '"emotion": "happy", "language": "en", "tool_calls": [], "memory_updates": []}'
+                    ),
+                    stream=False,
+                    num_ctx=2048,
+                )
+                # Direct single-shot on provider if Ollama/OpenAI compatible, or extract from reply.
+                resp = prov.generate(ctx)
+                if not resp.raw_fallback and resp.reply and len(resp.reply) > 30 and "subject:" in resp.reply.lower():
+                    lines = resp.reply.splitlines()
+                    subj = lines[0].split(":", 1)[1].strip()
+                    body = "\n".join(lines[1:]).strip()
+                    if subj and body:
+                        return subj[:90], body
+            except Exception:
+                pass
+        return self._fallback.compose_email(recipient_name, topic, language)
+
+    def compose_whatsapp(self, recipient_name: str, message: str, language: str = "auto") -> str:
+        prov = self._provider_getter()
+        if prov.name != "mock":
+            try:
+                ctx = AIContext(
+                    user_text=(
+                        f"Polish this short WhatsApp message for {recipient_name} naturally in the same language "
+                        f"(English or Hinglish) without adding fluff: {message}"
+                    ),
+                    system_prompt=(
+                        'Respond ONLY with JSON: {"reply": "<polished whatsapp message only>", '
+                        '"emotion": "happy", "language": "auto", "tool_calls": [], "memory_updates": []}'
+                    ),
+                    stream=False,
+                    num_ctx=2048,
+                )
+                resp = prov.generate(ctx)
+                if resp.reply and len(resp.reply.strip()) >= 3:
+                    return resp.reply.strip()
+            except Exception:
+                pass
+        return self._fallback.compose_whatsapp(recipient_name, message, language)
+
+    def rewrite_tone(self, draft: MessageDraft, tone: str) -> tuple[str, str]:
+        prov = self._provider_getter()
+        if prov.name != "mock":
+            try:
+                ctx = AIContext(
+                    user_text=(
+                        f"Rewrite this {draft.channel.value} message to {draft.recipient_name} in a '{tone}' tone.\n"
+                        f"Subject: {draft.subject}\nBody:\n{draft.body}"
+                    ),
+                    system_prompt=(
+                        'Respond ONLY with JSON: {"reply": "<rewritten message body>", '
+                        '"emotion": "happy", "language": "auto", "tool_calls": [], "memory_updates": []}'
+                    ),
+                    stream=False,
+                    num_ctx=2048,
+                )
+                resp = prov.generate(ctx)
+                if resp.reply and len(resp.reply.strip()) >= 5:
+                    return draft.subject, resp.reply.strip()
+            except Exception:
+                pass
+        return self._fallback.rewrite_tone(draft, tone)
+
 
 class EmailProvider(ABC):
     name: str = "base_email"
@@ -196,19 +299,19 @@ class OfflineEmailDraftProvider(EmailProvider):
                 ok=False,
                 mode="disabled",
                 message=(
-                    "Direct email sending is disabled by default in Phase 1.4. "
+                    "Direct email sending is disabled by default. "
                     "Use '/draft open' to review and send manually in your email app."
                 ),
             )
         return DeliveryResult(
             ok=False,
             mode="unavailable",
-            message="OfflineEmailDraftProvider does not perform SMTP sending; configure Gmail OAuth in a future phase.",
+            message="OfflineEmailDraftProvider does not perform SMTP sending; configure Gmail OAuth first.",
         )
 
 
 class GmailOAuthProviderInterface(EmailProvider):
-    """Optional Gmail OAuth provider interface stub (no tokens/passwords stored in Git)."""
+    """Optional Gmail OAuth provider interface (no tokens/passwords stored in Git)."""
 
     name = "gmail_oauth"
 
@@ -223,7 +326,7 @@ class GmailOAuthProviderInterface(EmailProvider):
         if not self.is_configured():
             return "Gmail OAuth not configured (external token file absent; sending disabled)."
         state = "send enabled" if self._real_send_enabled else "draft-only (send disabled)"
-        return f"Gmail OAuth token file found ({state}). Google API client integration optional for Phase 2."
+        return f"Gmail OAuth token file found ({state})."
 
     def open_draft(self, draft: MessageDraft) -> DeliveryResult:
         return DeliveryResult(ok=False, mode="unavailable", message=self.status_message())
@@ -236,11 +339,9 @@ class GmailOAuthProviderInterface(EmailProvider):
         return DeliveryResult(
             ok=False,
             mode="unavailable",
-            message="Gmail API transport not installed in Phase 1.4; draft preserved locally.",
+            message="Gmail API send requires configured OAuth credentials; draft preserved locally.",
         )
 
-
-# --- WhatsApp Provider Interfaces ---
 
 class WhatsAppProvider(ABC):
     name: str = "base_whatsapp"
@@ -308,7 +409,7 @@ class OfficialMessagingProviderInterface(WhatsAppProvider):
         return False
 
     def status_message(self) -> str:
-        return "Official messaging API is not configured in Phase 1.4 (use click-to-chat or local drafts)."
+        return "Official messaging API is not configured (use click-to-chat or local drafts)."
 
     def open_chat(self, draft: MessageDraft) -> DeliveryResult:
         return DeliveryResult(ok=False, mode="unavailable", message=self.status_message())

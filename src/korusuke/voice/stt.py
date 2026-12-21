@@ -1,9 +1,9 @@
-"""Lightweight push-to-talk audio capture and pluggable recognition interface."""
+"""Multilingual offline STT (faster-whisper + Windows Speech fallback) and audio capture backends."""
 
 from __future__ import annotations
 
-import array
 import ctypes
+import importlib.util
 import json
 import logging
 import math
@@ -16,8 +16,10 @@ import threading
 import time
 import wave
 from abc import ABC, abstractmethod
+from typing import Callable
 
 from korusuke.config import VoiceSettings
+from korusuke.hardware import detect_gpu
 from korusuke.voice.base import AudioDeviceInfo, VoiceInputInterface, VoiceTranscript
 from korusuke.voice.null_voice import NullVoiceInput
 from korusuke.voice.vad import pcm16_rms, remove_dc_and_normalize_pcm16
@@ -26,10 +28,13 @@ logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
-# Lightweight command phrases loaded alongside DictationGrammar for much higher accuracy.
+ChunkCallback = Callable[[bytes, float], None]
+PartialTranscriptCallback = Callable[[str], None]
+
 _COMMAND_GRAMMAR_PHRASES = (
     "hey korusuke",
     "korusuke",
+    "suno korusuke",
     "open calculator",
     "open notepad",
     "open explorer",
@@ -68,8 +73,14 @@ def check_windows_mic_permission() -> str:
         import winreg
 
         for root, path in (
-            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"),
-            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"),
+            (
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+            ),
+            (
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+            ),
         ):
             try:
                 with winreg.OpenKey(root, path) as key:
@@ -83,7 +94,7 @@ def check_windows_mic_permission() -> str:
 
 
 def _configure_winmm_signatures(winmm) -> None:
-    """Explicit 64-bit ctypes argtypes/restype preventing handle truncation on Python 3.14 x64."""
+    """Explicit 64-bit ctypes argtypes/restype preventing handle truncation on Python x64."""
     import ctypes.wintypes as wt
 
     winmm.waveInGetNumDevs.restype = wt.UINT
@@ -114,51 +125,6 @@ def _configure_winmm_signatures(winmm) -> None:
     winmm.waveInClose.restype = wt.UINT
 
 
-class RecognitionBackend(ABC):
-    """Pluggable STT transcription engine (e.g. future vosk or faster-whisper)."""
-
-    name: str = "base_recognizer"
-
-    @abstractmethod
-    def is_available(self) -> bool:
-        """Return True if recognition model and package are loaded/available."""
-
-    @abstractmethod
-    def status_message(self) -> str:
-        """Human-readable status (including why unavailable if missing models)."""
-
-    @abstractmethod
-    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
-        """Transcribe mono 16-bit PCM bytes into text."""
-
-
-class NullRecognitionBackend(RecognitionBackend):
-    """Honest fallback when no local STT model (vosk/faster-whisper/Windows SAPI) is available."""
-
-    name = "none"
-
-    def is_available(self) -> bool:
-        return False
-
-    def status_message(self) -> str:
-        return (
-            "No offline STT backend available (Windows Speech / vosk / faster-whisper not found). "
-            "No model was downloaded; text mode remains active."
-        )
-
-    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
-        duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
-        return VoiceTranscript(
-            text="",
-            duration_seconds=duration,
-            confidence=0.0,
-            error=(
-                f"Captured {duration:.1f}s of audio, but no offline speech recognition backend "
-                "is available. Use text input, or enable a recognizer in config."
-            ),
-        )
-
-
 def write_pcm16_wav(path: str, pcm16_bytes: bytes, sample_rate: int = 16000) -> None:
     """Write mono 16-bit PCM samples to a standard WAV file."""
     with wave.open(path, "wb") as wf:
@@ -168,12 +134,305 @@ def write_pcm16_wav(path: str, pcm16_bytes: bytes, sample_rate: int = 16000) -> 
         wf.writeframes(pcm16_bytes)
 
 
-class WindowsSpeechRecognitionBackend(RecognitionBackend):
-    """Zero-download offline STT using built-in Windows System.Speech.Recognition.
+class RecognitionBackend(ABC):
+    """Pluggable STT transcription engine."""
 
-    Runs lazily per utterance via a short-lived PowerShell process (shell=False, stdin-piped path),
-    so idle RAM overhead is 0 MB and no speech models need to be downloaded.
-    """
+    name: str = "base_recognizer"
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Return True if recognition package/runtime is available."""
+
+    @abstractmethod
+    def status_message(self) -> str:
+        """Human-readable status."""
+
+    @abstractmethod
+    def transcribe(
+        self,
+        pcm16_bytes: bytes,
+        sample_rate: int = 16000,
+        on_partial: PartialTranscriptCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> VoiceTranscript:
+        """Transcribe mono 16-bit PCM bytes into text."""
+
+    def unload(self) -> None:
+        """Release any loaded model weights to reclaim RAM/VRAM."""
+
+
+class NullRecognitionBackend(RecognitionBackend):
+    """Honest fallback when no local STT backend is available."""
+
+    name = "none"
+
+    def is_available(self) -> bool:
+        return False
+
+    def status_message(self) -> str:
+        return "No offline STT backend available. Text mode remains active."
+
+    def transcribe(
+        self,
+        pcm16_bytes: bytes,
+        sample_rate: int = 16000,
+        on_partial: PartialTranscriptCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> VoiceTranscript:
+        duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
+        return VoiceTranscript(
+            text="",
+            duration_seconds=duration,
+            confidence=0.0,
+            error=(
+                f"Captured {duration:.1f}s of audio, but no offline speech recognition backend "
+                "is available."
+            ),
+        )
+
+
+class FasterWhisperRecognitionBackend(RecognitionBackend):
+    """Multilingual offline STT via faster-whisper (English, Hindi, Hinglish, auto-detect, VAD)."""
+
+    name = "faster_whisper"
+
+    def __init__(
+        self,
+        model_size: str = "small",
+        device: str = "auto",
+        compute_type: str = "auto",
+        language: str = "auto",
+        silence_rms: float = 0.008,
+        min_confidence: float = 0.25,
+    ) -> None:
+        self.model_size = model_size or "small"
+        self.requested_device = (device or "auto").lower()
+        self.requested_compute_type = (compute_type or "auto").lower()
+        self.language = (language or "auto").strip()
+        self._silence_rms = max(0.0, silence_rms)
+        self._min_confidence = max(0.0, min(1.0, min_confidence))
+        self._lock = threading.RLock()
+        self._model = None
+        self._active_device = "cpu"
+        self._active_compute = "int8"
+        self._last_latency_ms = 0.0
+        self._last_error: str | None = None
+
+    @property
+    def active_device(self) -> str:
+        return self._active_device
+
+    @property
+    def last_latency_ms(self) -> float:
+        return self._last_latency_ms
+
+    def is_available(self) -> bool:
+        return importlib.util.find_spec("faster_whisper") is not None
+
+    def _resolve_device_and_compute(self) -> tuple[str, str]:
+        req_dev = self.requested_device
+        req_ct = self.requested_compute_type
+        if req_dev == "auto":
+            gpu = detect_gpu()
+            if gpu.available and gpu.torch_cuda_available and gpu.vram_free_mb >= 1600:
+                try:
+                    import ctranslate2
+
+                    if ctranslate2.get_cuda_device_count() > 0:
+                        req_dev = "cuda"
+                except Exception:
+                    req_dev = "cpu"
+            if req_dev == "auto":
+                req_dev = "cpu"
+        if req_ct == "auto":
+            req_ct = "float16" if req_dev == "cuda" else "int8"
+        return req_dev, req_ct
+
+    def _ensure_model(self, force_cpu: bool = False):
+        with self._lock:
+            if self._model is not None and not force_cpu:
+                return self._model
+            from faster_whisper import WhisperModel
+
+            dev, ct = ("cpu", "int8") if force_cpu else self._resolve_device_and_compute()
+            try:
+                self._model = WhisperModel(self.model_size, device=dev, compute_type=ct)
+                self._active_device = dev
+                self._active_compute = ct
+                logger.info("Loaded faster-whisper '%s' on %s (%s)", self.model_size, dev, ct)
+                return self._model
+            except Exception as exc:
+                if dev != "cpu":
+                    logger.warning("faster-whisper CUDA init failed (%s); falling back to CPU int8.", exc)
+                    self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+                    self._active_device = "cpu"
+                    self._active_compute = "int8"
+                    return self._model
+                raise
+
+    def unload(self) -> None:
+        with self._lock:
+            self._model = None
+
+    def status_message(self) -> str:
+        if not self.is_available():
+            return "faster-whisper not installed."
+        loaded = f"loaded on {self._active_device}/{self._active_compute}" if self._model is not None else "lazy (not loaded)"
+        return f"faster-whisper '{self.model_size}' ({loaded}, lang={self.language})"
+
+    def transcribe(
+        self,
+        pcm16_bytes: bytes,
+        sample_rate: int = 16000,
+        on_partial: PartialTranscriptCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> VoiceTranscript:
+        duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
+        if not pcm16_bytes or duration < 0.15:
+            return VoiceTranscript(
+                text="",
+                language=self.language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Recording too short — please speak a little longer.",
+            )
+
+        rms = pcm16_rms(pcm16_bytes)
+        if rms < self._silence_rms:
+            return VoiceTranscript(
+                text="",
+                language=self.language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Only silence detected — speak closer to the mic or check mic mute.",
+            )
+
+        if not self.is_available():
+            return VoiceTranscript(
+                text="",
+                language=self.language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error="faster-whisper is not installed.",
+            )
+
+        import numpy as np
+
+        conditioned = remove_dc_and_normalize_pcm16(pcm16_bytes)
+        audio_f32 = np.frombuffer(conditioned, dtype=np.int16).astype(np.float32) / 32768.0
+        if sample_rate != 16000 and len(audio_f32) > 0:
+            # Simple linear resample to 16 kHz for Whisper.
+            target_len = max(1, int(len(audio_f32) * 16000 / sample_rate))
+            x_old = np.linspace(0.0, 1.0, len(audio_f32), endpoint=False)
+            x_new = np.linspace(0.0, 1.0, target_len, endpoint=False)
+            audio_f32 = np.interp(x_new, x_old, audio_f32).astype(np.float32)
+
+        lang_arg: str | None = None
+        low_lang = self.language.lower()
+        if low_lang in {"en", "en-us", "en-in"}:
+            lang_arg = "en"
+        elif low_lang in {"hi", "hi-in"}:
+            lang_arg = "hi"
+        # "auto" or "hinglish" uses Whisper automatic language detection (handles EN + HI + mixed Hinglish).
+
+        t0 = time.perf_counter()
+        try:
+            return self._run_decode(audio_f32, duration, lang_arg, on_partial, cancel_event, t0)
+        except Exception as exc:
+            # Automatic CUDA -> CPU runtime fallback (e.g., if cuDNN DLL is missing at decode time).
+            if self._active_device != "cpu":
+                logger.warning("faster-whisper GPU decode failed (%s); retrying on CPU int8.", exc)
+                try:
+                    self._ensure_model(force_cpu=True)
+                    return self._run_decode(audio_f32, duration, lang_arg, on_partial, cancel_event, t0)
+                except Exception as exc2:
+                    self._last_error = str(exc2)
+                    return VoiceTranscript(
+                        text="",
+                        language=self.language,
+                        confidence=0.0,
+                        duration_seconds=duration,
+                        error=f"Speech recognition failed: {exc2}",
+                    )
+            self._last_error = str(exc)
+            return VoiceTranscript(
+                text="",
+                language=self.language,
+                confidence=0.0,
+                duration_seconds=duration,
+                error=f"Speech recognition failed: {exc}",
+            )
+
+    def _run_decode(
+        self,
+        audio_f32,
+        duration: float,
+        lang_arg: str | None,
+        on_partial: PartialTranscriptCallback | None,
+        cancel_event: threading.Event | None,
+        t0: float,
+    ) -> VoiceTranscript:
+        model = self._ensure_model()
+        segments, info = model.transcribe(
+            audio_f32,
+            language=lang_arg,
+            beam_size=2,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 180},
+            condition_on_previous_text=False,
+            initial_prompt="Korusuke, INDRA, DBMS, WhatsApp, VS Code, Hindi, English, Hinglish.",
+        )
+
+        texts: list[str] = []
+        confs: list[float] = []
+        no_speech_probs: list[float] = []
+        for seg in segments:
+            if cancel_event is not None and cancel_event.is_set():
+                return VoiceTranscript(text="", language=self.language, confidence=0.0, duration_seconds=duration, error="Cancelled.")
+            seg_txt = (seg.text or "").strip()
+            if not seg_txt:
+                continue
+            nsp = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+            avg_lp = float(getattr(seg, "avg_logprob", -0.5) or -0.5)
+            no_speech_probs.append(nsp)
+            if nsp > 0.78:
+                continue
+            texts.append(seg_txt)
+            confs.append(max(0.0, min(1.0, math.exp(avg_lp))))
+            if on_partial is not None:
+                on_partial(" ".join(texts))
+
+        self._last_latency_ms = (time.perf_counter() - t0) * 1000.0
+        full_text = " ".join(texts).strip()
+        detected_lang = getattr(info, "language", None) or (lang_arg or "auto")
+        avg_conf = round(sum(confs) / len(confs), 3) if confs else 0.0
+
+        if not full_text:
+            return VoiceTranscript(
+                text="",
+                language=str(detected_lang),
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Could not understand speech — please speak clearly or try again.",
+            )
+        if avg_conf < self._min_confidence:
+            return VoiceTranscript(
+                text="",
+                language=str(detected_lang),
+                confidence=avg_conf,
+                duration_seconds=duration,
+                error=f"Low speech confidence ({avg_conf:.2f}) for '{full_text}'. Please repeat clearly.",
+            )
+        return VoiceTranscript(
+            text=full_text,
+            language=str(detected_lang),
+            confidence=avg_conf,
+            duration_seconds=duration,
+        )
+
+
+class WindowsSpeechRecognitionBackend(RecognitionBackend):
+    """Zero-download offline STT using built-in Windows System.Speech.Recognition."""
 
     name = "windows_speech"
 
@@ -186,7 +445,7 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
         powershell_path: str | None = None,
     ) -> None:
         self._ps_path = powershell_path or shutil.which("powershell")
-        self._language = language or "en-US"
+        self._language = language if language not in {"auto", "hinglish", "hi", "en"} else "en-US"
         self._silence_rms = max(0.0, silence_rms)
         self._min_confidence = max(0.0, min(1.0, min_confidence))
         self._timeout_seconds = max(3.0, timeout_seconds)
@@ -234,7 +493,13 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
         cultures = ", ".join(self._installed_cultures) or self._language
         return f"Windows Speech offline ready (cultures: {cultures}; active: {self._language})."
 
-    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
+    def transcribe(
+        self,
+        pcm16_bytes: bytes,
+        sample_rate: int = 16000,
+        on_partial: PartialTranscriptCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> VoiceTranscript:
         duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
         if not pcm16_bytes or duration < 0.15:
             return VoiceTranscript(
@@ -264,10 +529,7 @@ class WindowsSpeechRecognitionBackend(RecognitionBackend):
                 error="Windows offline speech recognizer is unavailable.",
             )
 
-        # Strip DC offset (Realtek mic bias) & gently normalize quiet speech before STT.
         conditioned_pcm = remove_dc_and_normalize_pcm16(pcm16_bytes)
-
-        # Pick requested culture if installed, else first installed offline culture.
         chosen_culture = self._language
         if self._installed_cultures and chosen_culture not in self._installed_cultures:
             chosen_culture = self._installed_cultures[0]
@@ -388,36 +650,167 @@ class AudioCaptureBackend(ABC):
     """Platform-agnostic microphone enumeration and mono PCM16 capture."""
 
     @abstractmethod
-    def is_available(self) -> bool:
-        """Return True if OS audio capture API is available."""
+    def is_available(self) -> bool: ...
 
     @abstractmethod
-    def list_devices(self) -> list[AudioDeviceInfo]:
-        """Enumerate available microphone input devices."""
+    def list_devices(self, force_refresh: bool = False) -> list[AudioDeviceInfo]: ...
+
+    def query_sample_rate(self, device_index: int | None, sample_rate: int) -> bool:
+        return True
 
     @abstractmethod
-    def start(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
-        """Start capturing mono 16-bit PCM."""
+    def start(
+        self,
+        device_index: int | None,
+        sample_rate: int,
+        max_seconds: float,
+        on_chunk: ChunkCallback | None = None,
+    ) -> None: ...
 
     @abstractmethod
-    def stop(self) -> bytes:
-        """Stop capturing and return accumulated mono PCM16 bytes."""
+    def stop(self) -> bytes: ...
 
     @abstractmethod
-    def cancel(self) -> None:
-        """Abort capture immediately and discard audio."""
+    def cancel(self) -> None: ...
 
     @property
     @abstractmethod
+    def audio_level(self) -> float: ...
+
+
+class SoundDeviceAudioCapture(AudioCaptureBackend):
+    """Cross-platform PortAudio capture via sounddevice (Windows, Linux, Raspberry Pi 5)."""
+
+    def __init__(self) -> None:
+        self._supported = importlib.util.find_spec("sounddevice") is not None
+        self._lock = threading.RLock()
+        self._stream = None
+        self._chunks: list[bytes] = []
+        self._level = 0.0
+        self._capturing = False
+        self._on_chunk: ChunkCallback | None = None
+        self._devices_cache: list[AudioDeviceInfo] | None = None
+        self._devices_cache_at = 0.0
+
+    def is_available(self) -> bool:
+        return self._supported and len(self.list_devices()) > 0
+
+    @property
     def audio_level(self) -> float:
-        """Normalized RMS amplitude [0..1] of the latest captured chunk."""
+        with self._lock:
+            return self._level
+
+    def list_devices(self, force_refresh: bool = False) -> list[AudioDeviceInfo]:
+        if not self._supported:
+            return []
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._devices_cache is not None and (now - self._devices_cache_at) < 5.0:
+                return list(self._devices_cache)
+        try:
+            import sounddevice as sd
+
+            raw = sd.query_devices()
+            devices: list[AudioDeviceInfo] = []
+            for idx, info in enumerate(raw):
+                max_in = int(info.get("max_input_channels", 0) or 0)
+                if max_in > 0:
+                    # Prefer default hostapi (MME/DirectSound/ALSA) entries without weird duplicates.
+                    devices.append(AudioDeviceInfo(index=idx, name=str(info.get("name", f"Mic {idx}")).strip(), channels=max_in))
+            with self._lock:
+                self._devices_cache = list(devices)
+                self._devices_cache_at = now
+            return devices
+        except Exception as exc:
+            logger.warning("sounddevice enumeration failed: %s", exc)
+            return []
+
+    def query_sample_rate(self, device_index: int | None, sample_rate: int) -> bool:
+        if not self._supported:
+            return False
+        try:
+            import sounddevice as sd
+
+            sd.check_input_settings(device=device_index, channels=1, samplerate=sample_rate, dtype="int16")
+            return True
+        except Exception:
+            return False
+
+    def start(
+        self,
+        device_index: int | None,
+        sample_rate: int,
+        max_seconds: float,
+        on_chunk: ChunkCallback | None = None,
+    ) -> None:
+        if not self._supported:
+            raise RuntimeError("sounddevice is not installed.")
+        import sounddevice as sd
+
+        with self._lock:
+            if self._capturing:
+                return
+            self._chunks = []
+            self._level = 0.0
+            self._on_chunk = on_chunk
+            self._capturing = True
+
+        max_bytes = int(sample_rate * 2 * max(1.0, max_seconds))
+
+        def _cb(indata, frames, time_info, status) -> None:
+            chunk = bytes(indata)
+            rms = pcm16_rms(chunk)
+            cb = None
+            with self._lock:
+                if not self._capturing:
+                    return
+                self._level = rms
+                if sum(len(c) for c in self._chunks) < max_bytes:
+                    self._chunks.append(chunk)
+                cb = self._on_chunk
+            if cb is not None:
+                try:
+                    cb(chunk, rms)
+                except Exception:
+                    pass
+
+        blocksize = max(320, int(sample_rate * 0.08))  # 80 ms frames
+        stream = sd.RawInputStream(
+            samplerate=sample_rate,
+            blocksize=blocksize,
+            device=device_index,
+            channels=1,
+            dtype="int16",
+            callback=_cb,
+        )
+        stream.start()
+        with self._lock:
+            self._stream = stream
+
+    def stop(self) -> bytes:
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+            self._capturing = False
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+        with self._lock:
+            self._level = 0.0
+            data = b"".join(self._chunks)
+            self._chunks = []
+            self._on_chunk = None
+            return data
+
+    def cancel(self) -> None:
+        self.stop()
 
 
 class WinmmAudioCapture(AudioCaptureBackend):
-    """Zero-dependency Windows microphone capture via stdlib ctypes + winmm.dll.
-
-    Opens the microphone lazily only when `start()` is invoked and closes it on `stop()`/`cancel()`.
-    """
+    """Zero-dependency Windows microphone capture via stdlib ctypes + winmm.dll."""
 
     def __init__(self) -> None:
         self._supported = sys.platform.startswith("win")
@@ -427,6 +820,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
         self._thread: threading.Thread | None = None
         self._chunks: list[bytes] = []
         self._level = 0.0
+        self._on_chunk: ChunkCallback | None = None
         self._devices_cache: list[AudioDeviceInfo] | None = None
         self._devices_cache_at: float = 0.0
         self._winmm_ready = False
@@ -453,7 +847,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
             winmm = self._winmm()
             wfx = _WFX(1, 1, sample_rate, sample_rate * 2, 2, 16, 0)
             dev_id = 0xFFFFFFFF if device_index is None else int(device_index)
-            rc = winmm.waveInOpen(None, dev_id, ctypes.byref(wfx), 0, 0, 1)  # WAVE_FORMAT_QUERY=1
+            rc = winmm.waveInOpen(None, dev_id, ctypes.byref(wfx), 0, 0, 1)
             return rc == 0
         except Exception:
             return False
@@ -503,7 +897,13 @@ class WinmmAudioCapture(AudioCaptureBackend):
             logger.warning("Winmm device enumeration failed: %s", exc)
             return []
 
-    def start(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
+    def start(
+        self,
+        device_index: int | None,
+        sample_rate: int,
+        max_seconds: float,
+        on_chunk: ChunkCallback | None = None,
+    ) -> None:
         if not self._supported:
             raise RuntimeError("WinmmAudioCapture is only supported on Windows.")
         with self._lock:
@@ -511,6 +911,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
                 return
             self._chunks = []
             self._level = 0.0
+            self._on_chunk = on_chunk
             self._stop_event.clear()
             self._capturing = True
             self._thread = threading.Thread(
@@ -533,6 +934,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
             data = b"".join(self._chunks)
             self._chunks = []
             self._thread = None
+            self._on_chunk = None
         return data
 
     def cancel(self) -> None:
@@ -547,6 +949,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
             self._level = 0.0
             self._chunks = []
             self._thread = None
+            self._on_chunk = None
 
     def _capture_loop(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
         WAVE_MAPPER = 0xFFFFFFFF
@@ -596,7 +999,7 @@ class WinmmAudioCapture(AudioCaptureBackend):
                 self._capturing = False
             return
 
-        buf_bytes = max(3200, int(sample_rate * 2 * 0.1))  # 100 ms buffer
+        buf_bytes = max(2560, int(sample_rate * 2 * 0.08))
         num_bufs = 4
         raw_bufs = [ctypes.create_string_buffer(buf_bytes) for _ in range(num_bufs)]
         headers = [
@@ -621,17 +1024,22 @@ class WinmmAudioCapture(AudioCaptureBackend):
                             with self._lock:
                                 self._chunks.append(chunk)
                                 self._level = rms
+                                cb = self._on_chunk
+                            if cb is not None:
+                                try:
+                                    cb(chunk, rms)
+                                except Exception:
+                                    pass
                         hdr.dwBytesRecorded = 0
                         hdr.dwFlags &= ~WHDR_DONE
                         if not self._stop_event.is_set():
                             winmm.waveInAddBuffer(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
-                time.sleep(0.02)
+                time.sleep(0.015)
         except Exception as exc:
             logger.warning("Winmm capture error: %s", exc)
         finally:
             winmm.waveInStop(h_wave_in)
             winmm.waveInReset(h_wave_in)
-            # Drain final partially filled buffers so trailing words are NEVER clipped.
             for hdr, raw in zip(headers, raw_bufs):
                 recorded = int(hdr.dwBytesRecorded)
                 if recorded > 0:
@@ -650,22 +1058,10 @@ class WinmmAudioCapture(AudioCaptureBackend):
                 self._level = 0.0
 
 
-def _compute_pcm16_rms(data: bytes) -> float:
-    """Compute normalized [0..1] RMS level from mono 16-bit PCM bytes."""
-    if len(data) < 2:
-        return 0.0
-    samples = array.array("h")
-    samples.frombytes(data[: len(data) - (len(data) % 2)])
-    if not samples:
-        return 0.0
-    mean_sq = sum(s * s for s in samples) / len(samples)
-    return min(1.0, math.sqrt(mean_sq) / 16000.0)
-
-
 class PushToTalkVoiceInput(VoiceInputInterface):
-    """Push-to-talk VoiceInputInterface combining OS audio capture + pluggable recognizer."""
+    """Push-to-talk + VAD-capable VoiceInputInterface combining capture + pluggable recognizer."""
 
-    name = "winmm_ptt"
+    name = "stt"
 
     def __init__(
         self,
@@ -676,7 +1072,7 @@ class PushToTalkVoiceInput(VoiceInputInterface):
         max_seconds: float = 12.0,
         muted: bool = False,
     ) -> None:
-        self._capture: AudioCaptureBackend = capture or WinmmAudioCapture()
+        self._capture: AudioCaptureBackend = capture or create_capture_backend()
         self._recognizer: RecognitionBackend = recognizer or NullRecognitionBackend()
         self._device_index = device_index
         self._sample_rate = sample_rate
@@ -686,6 +1082,34 @@ class PushToTalkVoiceInput(VoiceInputInterface):
         self._lock = threading.RLock()
         self._listening = False
         self._processing = False
+        self._last_error: str | None = None
+        self._last_transcript: str = ""
+        self._last_latency_ms: float = 0.0
+        self._cancel_event = threading.Event()
+        self._partial_cb: PartialTranscriptCallback | None = None
+
+    @property
+    def recognizer(self) -> RecognitionBackend:
+        return self._recognizer
+
+    @property
+    def capture(self) -> AudioCaptureBackend:
+        return self._capture
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    @property
+    def last_transcript(self) -> str:
+        return self._last_transcript
+
+    @property
+    def last_latency_ms(self) -> float:
+        return self._last_latency_ms
+
+    def set_partial_callback(self, cb: PartialTranscriptCallback | None) -> None:
+        self._partial_cb = cb
 
     def is_available(self) -> bool:
         return self._capture.is_available() and self._recognizer.is_available()
@@ -739,20 +1163,26 @@ class PushToTalkVoiceInput(VoiceInputInterface):
         if self._device_index is not None:
             dev_str += f", selected=#{self._device_index}"
         state = "muted" if self._muted else ("listening" if self._listening else ("processing" if self._processing else "idle"))
-        return f"STT({self.name}): {state} | {dev_str} | recognizer={self._recognizer.name} | {self._recognizer.status_message()}"
+        return f"STT({self._recognizer.name}): {state} | {dev_str} | {self._recognizer.status_message()}"
 
-    def start(self) -> None:
+    def start(self, on_chunk: ChunkCallback | None = None) -> None:
         with self._lock:
             if self._muted or self._listening or not self._capture.is_available():
                 return
+            self._cancel_event.clear()
             self._listening = True
+            self._last_error = None
             dev = self._device_index
         try:
-            self._capture.start(dev, self._sample_rate, self._max_seconds)
+            if on_chunk is not None:
+                self._capture.start(dev, self._sample_rate, self._max_seconds, on_chunk=on_chunk)
+            else:
+                self._capture.start(dev, self._sample_rate, self._max_seconds)
         except Exception as exc:
-            logger.warning("Failed starting push-to-talk capture: %s", exc)
+            logger.warning("Failed starting audio capture: %s", exc)
             with self._lock:
                 self._listening = False
+                self._last_error = str(exc)
 
     def stop_and_transcribe(self) -> VoiceTranscript | None:
         with self._lock:
@@ -760,11 +1190,49 @@ class PushToTalkVoiceInput(VoiceInputInterface):
                 return None
             self._listening = False
             self._processing = True
+            cancel_ev = self._cancel_event
+            partial_cb = self._partial_cb
+        t0 = time.perf_counter()
         try:
             pcm = self._capture.stop()
+            if cancel_ev.is_set():
+                return VoiceTranscript(text="", error="Utterance cancelled.")
             if not pcm:
-                return VoiceTranscript(text="", error="No audio captured (mic may be silent or unavailable).")
-            return self._recognizer.transcribe(pcm, sample_rate=self._sample_rate)
+                err = "No audio captured (mic may be silent or unavailable)."
+                self._last_error = err
+                return VoiceTranscript(text="", error=err)
+            tx = self._recognizer.transcribe(
+                pcm,
+                sample_rate=self._sample_rate,
+                on_partial=partial_cb,
+                cancel_event=cancel_ev,
+            )
+            self._last_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self._last_transcript = tx.text
+            self._last_error = tx.error
+            return tx
+        finally:
+            with self._lock:
+                self._processing = False
+
+    def transcribe_pcm(self, pcm16_bytes: bytes) -> VoiceTranscript:
+        """Transcribe pre-captured PCM16 bytes (used by ContinuousVoiceListener VAD)."""
+        with self._lock:
+            self._processing = True
+            cancel_ev = self._cancel_event
+            partial_cb = self._partial_cb
+        t0 = time.perf_counter()
+        try:
+            tx = self._recognizer.transcribe(
+                pcm16_bytes,
+                sample_rate=self._sample_rate,
+                on_partial=partial_cb,
+                cancel_event=cancel_ev,
+            )
+            self._last_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self._last_transcript = tx.text
+            self._last_error = tx.error
+            return tx
         finally:
             with self._lock:
                 self._processing = False
@@ -777,6 +1245,7 @@ class PushToTalkVoiceInput(VoiceInputInterface):
         return self.stop_and_transcribe()
 
     def stop(self) -> None:
+        self._cancel_event.set()
         with self._lock:
             was_listening = self._listening
             self._listening = False
@@ -785,26 +1254,50 @@ class PushToTalkVoiceInput(VoiceInputInterface):
             self._capture.cancel()
 
 
+def create_capture_backend() -> AudioCaptureBackend:
+    sd = SoundDeviceAudioCapture()
+    if sd.is_available():
+        return sd
+    return WinmmAudioCapture()
+
+
+def create_recognizer_backend(settings: VoiceSettings) -> RecognitionBackend:
+    rec_choice = settings.stt_recognizer.lower()
+    if rec_choice == "null":
+        return NullRecognitionBackend()
+    if rec_choice in {"auto", "faster_whisper"}:
+        fw = FasterWhisperRecognitionBackend(
+            model_size=settings.stt_model_size,
+            device=settings.stt_device,
+            compute_type=settings.stt_compute_type,
+            language=settings.stt_language,
+            silence_rms=settings.stt_silence_rms,
+            min_confidence=settings.stt_min_confidence,
+        )
+        if fw.is_available():
+            return fw
+    if rec_choice in {"auto", "windows_speech"} and sys.platform.startswith("win"):
+        return WindowsSpeechRecognitionBackend(
+            language=settings.stt_language,
+            silence_rms=settings.stt_silence_rms,
+            min_confidence=settings.stt_min_confidence,
+        )
+    return NullRecognitionBackend()
+
+
 def create_stt_backend(settings: VoiceSettings) -> VoiceInputInterface:
-    """Create the configured push-to-talk STT backend lazily without downloading models."""
+    """Create the configured STT backend lazily without downloading models."""
     if not settings.enabled or settings.stt_backend.lower() == "null":
         return NullVoiceInput(muted=settings.stt_muted)
-    if settings.stt_backend.lower() == "winmm_ptt" and sys.platform.startswith("win"):
-        rec_choice = settings.stt_recognizer.lower()
-        recognizer: RecognitionBackend
-        if rec_choice in {"auto", "windows_speech"}:
-            recognizer = WindowsSpeechRecognitionBackend(
-                language=settings.stt_language,
-                silence_rms=settings.stt_silence_rms,
-                min_confidence=settings.stt_min_confidence,
-            )
-        else:
-            recognizer = NullRecognitionBackend()
-        return PushToTalkVoiceInput(
-            recognizer=recognizer,
-            device_index=settings.stt_device_index,
-            sample_rate=settings.stt_sample_rate,
-            max_seconds=settings.stt_max_seconds,
-            muted=settings.stt_muted,
-        )
-    return NullVoiceInput(muted=settings.stt_muted)
+    capture = create_capture_backend()
+    if not capture.is_available() and not sys.platform.startswith("win"):
+        return NullVoiceInput(muted=settings.stt_muted)
+    recognizer = create_recognizer_backend(settings)
+    return PushToTalkVoiceInput(
+        capture=capture,
+        recognizer=recognizer,
+        device_index=settings.stt_device_index,
+        sample_rate=settings.stt_sample_rate,
+        max_seconds=settings.stt_max_seconds,
+        muted=settings.stt_muted,
+    )
