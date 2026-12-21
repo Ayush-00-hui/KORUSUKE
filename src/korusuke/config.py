@@ -1,0 +1,237 @@
+"""Configuration manager backed by YAML files, Pydantic validation, and env overrides."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+from korusuke.models import PersonalityMode
+
+
+class RobotSettings(BaseModel):
+    name: str = "Korusuke"
+    default_language: Literal["auto", "en", "hinglish"] = "auto"
+    idle_sleep_seconds: float = Field(default=120.0, ge=5.0)
+    context_window: int = Field(default=10, ge=1, le=50)
+
+
+class PersonalitySettings(BaseModel):
+    mode: PersonalityMode = PersonalityMode.FRIENDLY
+
+
+class EndpointSettings(BaseModel):
+    base_url: str
+    model: str
+    api_key_env: str | None = None
+
+
+class AISettings(BaseModel):
+    provider: Literal["mock", "ollama", "remote", "dgx_spark", "cloud"] = "mock"
+    fallback_to_mock: bool = True
+    timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
+    max_tokens: int = Field(default=256, ge=16, le=4096)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    ollama: EndpointSettings = Field(
+        default_factory=lambda: EndpointSettings(
+            base_url="http://127.0.0.1:11434",
+            model="qwen2.5:1.5b-instruct-q4_K_M",
+        )
+    )
+    remote: EndpointSettings = Field(
+        default_factory=lambda: EndpointSettings(
+            base_url="http://127.0.0.1:8000/v1",
+            model="local-model",
+            api_key_env="REMOTE_AI_API_KEY",
+        )
+    )
+    dgx_spark: EndpointSettings = Field(
+        default_factory=lambda: EndpointSettings(
+            base_url="http://dgx-spark.local:8000/v1",
+            model="local-model",
+            api_key_env="DGX_SPARK_API_KEY",
+        )
+    )
+    cloud: EndpointSettings = Field(
+        default_factory=lambda: EndpointSettings(
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            api_key_env="CLOUD_AI_API_KEY",
+        )
+    )
+
+
+class MemorySettings(BaseModel):
+    db_path: str = "data/korusuke.db"
+    max_history_loaded: int = Field(default=50, ge=5, le=500)
+
+
+class AppLaunchSpec(BaseModel):
+    windows: list[str] = Field(default_factory=list)
+    linux: list[str] = Field(default_factory=list)
+    darwin: list[str] = Field(default_factory=list)
+
+
+class TaskSettings(BaseModel):
+    approved_apps: dict[str, AppLaunchSpec] = Field(
+        default_factory=lambda: {
+            "notepad": AppLaunchSpec(
+                windows=["notepad.exe"],
+                linux=["xdg-open"],
+                darwin=["open", "-a", "TextEdit"],
+            ),
+            "calculator": AppLaunchSpec(
+                windows=["calc.exe"],
+                linux=["gnome-calculator"],
+                darwin=["open", "-a", "Calculator"],
+            ),
+            "explorer": AppLaunchSpec(
+                windows=["explorer.exe"],
+                linux=["xdg-open", "."],
+                darwin=["open", "."],
+            ),
+        }
+    )
+
+
+class ThemeSettings(BaseModel):
+    background: str = "#040608"
+    panel_bg: str = "#0A0F14"
+    panel_border: str = "#11303B"
+    cyan: str = "#00E5FF"
+    cyan_soft: str = "#007A8C"
+    text_primary: str = "#E6F7FA"
+    text_muted: str = "#6B8B94"
+    user_bubble: str = "#0D242C"
+    robot_bubble: str = "#08141A"
+
+
+class UISettings(BaseModel):
+    width: int = Field(default=900, ge=480)
+    height: int = Field(default=640, ge=360)
+    target_fps: int = Field(default=30, ge=10, le=60)
+    show_chat_panel: bool = True
+    show_status_bar: bool = True
+    window_title: str = "KORUSUKE — Virtual Companion (Phase 1)"
+    theme: ThemeSettings = Field(default_factory=ThemeSettings)
+
+
+class VoiceSettings(BaseModel):
+    enabled: bool = False
+    stt_backend: str = "null"
+    tts_backend: str = "null"
+
+
+class LoggingSettings(BaseModel):
+    level: str = "INFO"
+    log_dir: str = "logs"
+    log_file: str = "korusuke.log"
+    max_bytes: int = Field(default=2_097_152, ge=65_536)
+    backup_count: int = Field(default=3, ge=1, le=10)
+
+
+class AppConfig(BaseModel):
+    """Top-level validated configuration object."""
+
+    robot: RobotSettings = Field(default_factory=RobotSettings)
+    personality: PersonalitySettings = Field(default_factory=PersonalitySettings)
+    ai: AISettings = Field(default_factory=AISettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
+    tasks: TaskSettings = Field(default_factory=TaskSettings)
+    ui: UISettings = Field(default_factory=UISettings)
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+
+
+def _load_dotenv_file(env_path: Path) -> None:
+    """Minimal dependency-free .env loader that does not overwrite existing env vars."""
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+class ConfigManager:
+    """Loads, validates, exposes, and safely persists Korusuke YAML configuration."""
+
+    def __init__(self, config_path: Path | None = None, project_root: Path | None = None) -> None:
+        self.project_root = (project_root or Path.cwd()).resolve()
+        self.config_path = (config_path or (self.project_root / "config" / "settings.yaml")).resolve()
+        self._config: AppConfig = self.load()
+
+    @property
+    def config(self) -> AppConfig:
+        return self._config
+
+    def resolve_path(self, relative_or_absolute: str | Path) -> Path:
+        p = Path(relative_or_absolute)
+        return p if p.is_absolute() else (self.project_root / p).resolve()
+
+    def load(self) -> AppConfig:
+        _load_dotenv_file(self.project_root / ".env")
+        data: dict = {}
+        if self.config_path.is_file():
+            loaded = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        cfg = AppConfig.model_validate(data)
+        cfg = self._apply_env_overrides(cfg)
+        self._config = cfg
+        return cfg
+
+    def _apply_env_overrides(self, cfg: AppConfig) -> AppConfig:
+        provider = os.getenv("KORUSUKE_AI_PROVIDER")
+        if provider in {"mock", "ollama", "remote", "dgx_spark", "cloud"}:
+            cfg.ai.provider = provider  # type: ignore[assignment]
+
+        if os.getenv("OLLAMA_BASE_URL"):
+            cfg.ai.ollama.base_url = os.environ["OLLAMA_BASE_URL"]
+        if os.getenv("OLLAMA_MODEL"):
+            cfg.ai.ollama.model = os.environ["OLLAMA_MODEL"]
+
+        if os.getenv("REMOTE_AI_BASE_URL"):
+            cfg.ai.remote.base_url = os.environ["REMOTE_AI_BASE_URL"]
+        if os.getenv("REMOTE_AI_MODEL"):
+            cfg.ai.remote.model = os.environ["REMOTE_AI_MODEL"]
+
+        if os.getenv("DGX_SPARK_BASE_URL"):
+            cfg.ai.dgx_spark.base_url = os.environ["DGX_SPARK_BASE_URL"]
+        if os.getenv("DGX_SPARK_MODEL"):
+            cfg.ai.dgx_spark.model = os.environ["DGX_SPARK_MODEL"]
+
+        if os.getenv("CLOUD_AI_BASE_URL"):
+            cfg.ai.cloud.base_url = os.environ["CLOUD_AI_BASE_URL"]
+        if os.getenv("CLOUD_AI_MODEL"):
+            cfg.ai.cloud.model = os.environ["CLOUD_AI_MODEL"]
+        return cfg
+
+    def save(self) -> Path:
+        """Persist current config to disk atomically."""
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self._config.model_dump(mode="json")
+        tmp_path = self.config_path.with_suffix(".yaml.tmp")
+        tmp_path.write_text(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        tmp_path.replace(self.config_path)
+        return self.config_path
+
+    def update_personality(self, mode: PersonalityMode, persist: bool = True) -> None:
+        self._config.personality.mode = mode
+        if persist:
+            self.save()
+
+    def update_provider(self, provider: str, persist: bool = False) -> None:
+        if provider not in {"mock", "ollama", "remote", "dgx_spark", "cloud"}:
+            raise ValueError(f"Unsupported AI provider: {provider}")
+        self._config.ai.provider = provider  # type: ignore[assignment]
+        if persist:
+            self.save()

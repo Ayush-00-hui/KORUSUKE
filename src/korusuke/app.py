@@ -1,0 +1,190 @@
+"""Top-level GUI and headless CLI runners for Korusuke Phase 1."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+from korusuke.config import ConfigManager
+from korusuke.controller import RobotController
+from korusuke.logging_setup import setup_logging
+from korusuke.models import Emotion
+
+logger = logging.getLogger(__name__)
+
+
+def _default_project_root() -> Path:
+    # src/korusuke/app.py -> project root
+    return Path(__file__).resolve().parents[2]
+
+
+def run_cli(controller: RobotController) -> int:
+    """Headless text conversation mode (ideal for SSH, testing, and Raspberry Pi)."""
+    name = controller.config_manager.config.robot.name
+    print(f"{name} Phase 1 (CLI mode) — type /help for commands, /quit to exit.")
+    print(f"Active provider: {controller.conversation.provider.name} | personality: {controller.personality.mode.value}")
+    while True:
+        try:
+            user_input = input("\nYou > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nExiting...")
+            return 0
+        if not user_input:
+            continue
+        if user_input.lower() in {"/quit", "/exit", "exit", "quit"}:
+            print(f"{name} > Bye! See you soon.")
+            return 0
+        result = controller.handle_input_sync(user_input)
+        print(f"{name} [{result.emotion.value}] > {result.reply}")
+
+
+def run_gui(controller: RobotController) -> int:
+    """Launch the lightweight Pygame virtual robot face + docked chat UI."""
+    import pygame
+
+    from korusuke.ui.chat_panel import ChatPanel
+    from korusuke.ui.renderer import RobotFaceRenderer
+
+    cfg = controller.config_manager.config
+    pygame.init()
+    try:
+        pygame.key.set_repeat(380, 38)
+        flags = pygame.RESIZABLE
+        screen = pygame.display.set_mode((cfg.ui.width, cfg.ui.height), flags)
+        pygame.display.set_caption(cfg.ui.window_title)
+
+        clock = pygame.time.Clock()
+        renderer = RobotFaceRenderer(cfg.ui.theme)
+        chat = ChatPanel(cfg.ui.theme, robot_name=cfg.robot.name)
+
+        # Load recent history into chat drawer.
+        for msg in controller.get_initial_history()[-16:]:
+            chat.add_entry(msg.role, msg.content, msg.emotion.value if msg.emotion else None)
+
+        if not chat.entries:
+            chat.add_entry(
+                "assistant",
+                f"Hey! I'm {cfg.robot.name}. Running in '{cfg.ai.provider}' mode "
+                f"({cfg.personality.mode.value}). Say hi in English or Hinglish, or type /help!",
+                emotion="happy",
+            )
+
+        show_chat = cfg.ui.show_chat_panel
+        show_status = cfg.ui.show_status_bar
+        expr_keys = {
+            pygame.K_F1: Emotion.IDLE,
+            pygame.K_F2: Emotion.HAPPY,
+            pygame.K_F3: Emotion.SAD,
+            pygame.K_F4: Emotion.ANGRY,
+            pygame.K_F5: Emotion.THINKING,
+            pygame.K_F6: Emotion.LISTENING,
+            pygame.K_F7: Emotion.SPEAKING,
+            pygame.K_F8: Emotion.SLEEPING,
+        }
+
+        running = True
+        while running:
+            dt = clock.tick(cfg.ui.target_fps) / 1000.0
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                    break
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        running = False
+                        break
+                    if event.key == pygame.K_F9:
+                        show_chat = not show_chat
+                        continue
+                    if event.key in expr_keys:
+                        controller.set_expression(expr_keys[event.key], manual=True)
+                        continue
+
+                if show_chat:
+                    submitted = chat.handle_event(event)
+                    if submitted:
+                        if submitted.lower() in {"/quit", "/exit"}:
+                            running = False
+                            break
+                        if submitted.lower() == "/clear":
+                            chat.clear_view()
+                        chat.add_entry("user", submitted)
+                        controller.submit_input(submitted)
+
+            # Drain completed background AI / command turns.
+            for res in controller.poll_results():
+                chat.add_entry("assistant", res.reply, res.emotion.value)
+
+            # Compute animation frame.
+            face_state = controller.step_frame(dt)
+
+            w, h = screen.get_size()
+            status_h = 34 if show_status else 0
+            chat_h = max(180, int(h * 0.40)) if show_chat else 0
+            face_h = max(120, h - status_h - chat_h)
+
+            if show_status:
+                status_rect = pygame.Rect(0, 0, w, status_h)
+                chat.draw_status_bar(screen, status_rect, controller.status_snapshot, clock.get_fps())
+
+            face_rect = pygame.Rect(0, status_h, w, face_h)
+            renderer.draw(screen, face_rect, face_state)
+
+            if show_chat:
+                chat_rect = pygame.Rect(0, status_h + face_h, w, h - status_h - face_h)
+                chat.draw(screen, chat_rect, dt, busy=controller.is_busy)
+
+            pygame.display.flip()
+    finally:
+        pygame.quit()
+    return 0
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Korusuke Phase 1 — Virtual AI Companion Robot")
+    parser.add_argument("--cli", action="store_true", help="Run in headless terminal chat mode")
+    parser.add_argument("--config", type=Path, default=None, help="Path to YAML settings file")
+    parser.add_argument(
+        "--provider",
+        choices=["mock", "ollama", "remote", "dgx_spark", "cloud"],
+        default=None,
+        help="Override AI provider for this session",
+    )
+    parser.add_argument("--smoke-test", action="store_true", help="Initialize app, step briefly, and exit cleanly")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    project_root = _default_project_root()
+    config_manager = ConfigManager(config_path=args.config, project_root=project_root)
+    if args.provider:
+        config_manager.update_provider(args.provider, persist=False)
+
+    setup_logging(config_manager.config.logging, project_root=project_root)
+    logger.info(
+        "Starting Korusuke Phase 1 | provider=%s | mode=%s | cli=%s",
+        config_manager.config.ai.provider,
+        config_manager.config.personality.mode.value,
+        args.cli,
+    )
+
+    controller = RobotController(config_manager=config_manager, start_worker=not args.smoke_test)
+    try:
+        if args.smoke_test:
+            res = controller.handle_input_sync("hello")
+            for _ in range(10):
+                controller.step_frame(1.0 / 30.0)
+            print(f"SMOKE_OK provider={res.provider} emotion={res.emotion.value} reply={res.reply!r}")
+            return 0
+        if args.cli:
+            return run_cli(controller)
+        return run_gui(controller)
+    finally:
+        controller.close()
+        logger.info("Korusuke shut down cleanly.")

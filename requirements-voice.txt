@@ -1,0 +1,13 @@
+# Optional future voice dependencies (NOT required for Phase 1 launch)
+# Install only when enabling real STT/TTS in Phase 2.
+#
+# Offline TTS (lightweight, cross-platform):
+# pyttsx3>=2.90
+#
+# Online neural TTS (lightweight, requires internet):
+# edge-tts>=6.1.0
+#
+# Offline STT (choose ONE when ready; note model download size):
+# vosk>=0.3.45          # small Indian/English models ~40-50 MB
+# faster-whisper>=1.0.0 # tiny/base models ~75-150 MB
+# sounddevice>=0.4.6    # microphone capture

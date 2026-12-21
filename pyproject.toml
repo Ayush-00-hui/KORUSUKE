@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "korusuke"
+version = "0.1.0"
+description = "Lightweight modular virtual prototype of the Korusuke personal AI companion robot (Phase 1)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pygame-ce>=2.5.0",
+    "pydantic>=2.0.0",
+    "PyYAML>=6.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+voice = [
+    "pyttsx3>=2.90",
+]
+
+[project.scripts]
+korusuke = "korusuke.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"

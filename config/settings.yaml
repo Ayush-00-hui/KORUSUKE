@@ -1,0 +1,80 @@
+# Active local configuration for Korusuke Phase 1
+robot:
+  name: "Korusuke"
+  default_language: "auto"
+  idle_sleep_seconds: 120.0
+  context_window: 10
+
+personality:
+  mode: "friendly"
+
+ai:
+  provider: "mock"
+  fallback_to_mock: true
+  timeout_seconds: 30.0
+  max_tokens: 256
+  temperature: 0.7
+  ollama:
+    base_url: "http://127.0.0.1:11434"
+    model: "qwen2.5:1.5b-instruct-q4_K_M"
+  remote:
+    base_url: "http://127.0.0.1:8000/v1"
+    model: "local-model"
+    api_key_env: "REMOTE_AI_API_KEY"
+  dgx_spark:
+    base_url: "http://dgx-spark.local:8000/v1"
+    model: "local-model"
+    api_key_env: "DGX_SPARK_API_KEY"
+  cloud:
+    base_url: "https://api.openai.com/v1"
+    model: "gpt-4o-mini"
+    api_key_env: "CLOUD_AI_API_KEY"
+
+memory:
+  db_path: "data/korusuke.db"
+  max_history_loaded: 50
+
+tasks:
+  approved_apps:
+    notepad:
+      windows: ["notepad.exe"]
+      linux: ["xdg-open"]
+      darwin: ["open", "-a", "TextEdit"]
+    calculator:
+      windows: ["calc.exe"]
+      linux: ["gnome-calculator"]
+      darwin: ["open", "-a", "Calculator"]
+    explorer:
+      windows: ["explorer.exe"]
+      linux: ["xdg-open", "."]
+      darwin: ["open", "."]
+
+ui:
+  width: 900
+  height: 640
+  target_fps: 30
+  show_chat_panel: true
+  show_status_bar: true
+  window_title: "KORUSUKE — Virtual Companion (Phase 1)"
+  theme:
+    background: "#040608"
+    panel_bg: "#0A0F14"
+    panel_border: "#11303B"
+    cyan: "#00E5FF"
+    cyan_soft: "#007A8C"
+    text_primary: "#E6F7FA"
+    text_muted: "#6B8B94"
+    user_bubble: "#0D242C"
+    robot_bubble: "#08141A"
+
+voice:
+  enabled: false
+  stt_backend: "null"
+  tts_backend: "null"
+
+logging:
+  level: "INFO"
+  log_dir: "logs"
+  log_file: "korusuke.log"
+  max_bytes: 2097152
+  backup_count: 3
