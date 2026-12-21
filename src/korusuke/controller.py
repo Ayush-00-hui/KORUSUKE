@@ -18,6 +18,7 @@ from korusuke.comms.engine import CommunicationEngine
 from korusuke.comms.providers import ClickToChatWhatsAppProvider, GmailOAuthProviderInterface, OfflineEmailDraftProvider
 from korusuke.config import ConfigManager
 from korusuke.conversation import ConversationEngine
+from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
 from korusuke.intents import OfflineIntentEngine
 from korusuke.memory import MemoryManager
@@ -38,8 +39,16 @@ from korusuke.skills.system_monitor import SystemMonitorSkill
 from korusuke.tasks import TaskExecutionEngine
 from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
 from korusuke.voice.null_voice import detect_optional_voice_backends
+from korusuke.voice.state_machine import VoiceInteractionFSM, VoiceState
 from korusuke.voice.stt import create_stt_backend
 from korusuke.voice.tts import create_tts_backend
+from korusuke.voice.vad import VoiceActivityDetector
+from korusuke.voice.wakeword import (
+    NullWakeWordBackend,
+    TranscriptWakeWordDetector,
+    WakeWordBackend,
+    WindowsGrammarWakeWordBackend,
+)
 from korusuke.workflows import WorkflowRunner
 
 logger = logging.getLogger(__name__)
@@ -155,6 +164,34 @@ class RobotController:
             on_end=self._on_speech_end,
         )
 
+        # Phase 1.5 Voice interaction FSM, VAD, wake word, and multi-turn dialogue.
+        self.voice_fsm = VoiceInteractionFSM(
+            initial=VoiceState.IDLE,
+            conversation_timeout_seconds=cfg.voice.conversation_timeout_seconds,
+            continuous_mode=cfg.voice.continuous_mode,
+        )
+        self.vad = VoiceActivityDetector(
+            sensitivity=cfg.voice.vad_sensitivity,
+            end_silence_seconds=cfg.voice.stt_end_silence_seconds,
+            max_utterance_seconds=cfg.voice.stt_max_seconds,
+        )
+        self.wake_detector = TranscriptWakeWordDetector(
+            wake_phrase=cfg.voice.wake_phrase,
+            sensitivity=cfg.voice.wake_sensitivity,
+            cooldown_seconds=cfg.voice.wake_cooldown_seconds,
+        )
+        self.wake_backend: WakeWordBackend = (
+            WindowsGrammarWakeWordBackend(
+                wake_phrase=cfg.voice.wake_phrase,
+                sensitivity=cfg.voice.wake_sensitivity,
+                cooldown_seconds=cfg.voice.wake_cooldown_seconds,
+                silence_rms=cfg.voice.stt_silence_rms,
+            )
+            if cfg.voice.wake_word_enabled
+            else NullWakeWordBackend()
+        )
+        self.dialogue = MultiTurnDialogueManager(ttl_seconds=120.0)
+
         self._request_queue: queue.Queue[str | None] = queue.Queue(maxsize=self.MAX_PENDING_REQUESTS)
         self._result_queue: queue.Queue[TurnResult] = queue.Queue()
         self._in_flight = 0
@@ -177,13 +214,17 @@ class RobotController:
             return self._closed
 
     def resolve_display_emotion(self) -> Emotion:
-        """Map REAL application lifecycle events directly to facial expressions."""
+        """Map REAL application & voice FSM lifecycle events directly to facial expressions."""
         if self.voice_input.is_listening:
             return Emotion.LISTENING
         if self.voice_input.is_processing or self.is_busy:
             return Emotion.THINKING
         if self.speech_output.is_speaking:
             return Emotion.SPEAKING
+        if self.voice_fsm.state == VoiceState.WAKE_DETECTED:
+            return Emotion.HAPPY
+        if self.voice_fsm.state == VoiceState.SLEEPING:
+            return Emotion.SLEEPING
         return self.emotion.current
 
     @property
@@ -257,6 +298,7 @@ class RobotController:
 
     def _on_speech_start(self) -> None:
         self.emotion.touch()
+        self.voice_fsm.on_start_speaking()
         # Prevent self-hearing: cancel any active mic capture immediately when robot speaks.
         if self.voice_input.is_listening:
             self.voice_input.stop()
@@ -264,6 +306,15 @@ class RobotController:
     def _on_speech_end(self) -> None:
         self.emotion.touch()
         self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
+        self.voice_fsm.on_finished_speaking()
+
+    def interrupt_speech(self) -> bool:
+        """Interrupt active TTS playback cleanly (barge-in support)."""
+        was_speaking = self.speech_output.is_speaking
+        self.speech_output.stop()
+        if was_speaking:
+            self.voice_fsm.interrupt()
+        return was_speaking
 
     def get_initial_history(self) -> list[ChatMessage]:
         limit = self.config_manager.config.memory.max_history_loaded
@@ -296,32 +347,57 @@ class RobotController:
                 return False
 
     def handle_input_sync(self, text: str) -> TurnResult:
-        """Process slash command, offline deterministic intent, or AI conversation turn."""
+        """Process slash commands, wake phrases, multi-turn follow-ups, offline intents, or AI."""
         cleaned = text.strip()
         if cleaned.startswith("/"):
             return self._handle_slash_command(cleaned)
 
+        # Strip optional leading wake phrase ("Hey Korusuke, ...").
+        wake = self.wake_detector.match_text(cleaned)
+        if wake.detected:
+            self.voice_fsm.on_wake_detected()
+            if not wake.remainder:
+                self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=6.0)
+                return TurnResult(user_text=cleaned, reply="Yes, I'm listening! How can I help?", emotion=Emotion.HAPPY, provider="wake")
+            cleaned = wake.remainder
+
+        # Multi-turn follow-up resolution (preserves all permissions & confirmations!).
+        pending_dlg = self.dialogue.current()
+        if pending_dlg is not None:
+            return self._handle_dialogue_followup(cleaned, pending_dlg)
+
+        self.voice_fsm.on_speech_captured()
         # Deterministic offline intent layer runs before invoking any LLM.
         intent = self.intents.match(cleaned)
         if intent is not None:
+            if intent.intent == "compose_email_need_topic":
+                self.dialogue.start("email_topic", recipient=intent.action_data["recipient"])
+                self.emotion.set_emotion(Emotion.THINKING, duration_seconds=12.0)
+                self.voice_fsm.transition(VoiceState.IDLE)
+                return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.THINKING, provider="dialogue")
             if intent.clarification:
                 self.emotion.set_emotion(Emotion.THINKING, duration_seconds=8.0)
+                self.voice_fsm.transition(VoiceState.IDLE)
                 return TurnResult(
                     user_text=cleaned,
                     reply=intent.reply,
                     emotion=Emotion.THINKING,
                     provider="intent",
                 )
+            self.voice_fsm.on_start_acting()
             if intent.intent in {
                 "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
                 "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
             }:
-                return self._execute_phase1_4_intent(cleaned, intent.intent, intent.action_data)
+                res = self._execute_phase1_4_intent(cleaned, intent.intent, intent.action_data)
+                self.voice_fsm.transition(VoiceState.IDLE)
+                return res
             if intent.workflow_steps:
                 wf = self.workflows.run(intent.intent, intent.workflow_steps)
                 emo = Emotion.HAPPY if wf.all_ok else Emotion.THINKING
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
                 msg = wf.format_summary() if len(wf.steps) > 1 else wf.steps[0].message
+                self.voice_fsm.transition(VoiceState.IDLE)
                 return TurnResult(
                     user_text=cleaned,
                     reply=msg,
@@ -340,6 +416,7 @@ class RobotController:
             )
             if not any(c.name == TaskName.SET_EXPRESSION for c in intent.commands):
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
+            self.voice_fsm.transition(VoiceState.IDLE)
             return TurnResult(
                 user_text=cleaned,
                 reply="\n".join(parts).strip() or "Done.",
@@ -349,7 +426,50 @@ class RobotController:
                 pending_confirmations=pending_ids,
             )
 
-        return self.conversation.process_turn(cleaned)
+        res = self.conversation.process_turn(cleaned)
+        self.voice_fsm.transition(VoiceState.IDLE)
+        return res
+
+    def _handle_dialogue_followup(self, text: str, pending_dlg) -> TurnResult:
+        if self.dialogue.is_cancel(text):
+            self.dialogue.clear()
+            self.emotion.set_emotion(Emotion.IDLE)
+            return TurnResult(user_text=text, reply="Okay, cancelled that.", emotion=Emotion.IDLE, provider="dialogue")
+
+        if pending_dlg.kind == "email_topic":
+            recipient = pending_dlg.slots["recipient"]
+            self.dialogue.clear()
+            ok, msg, draft = self.comms.compose_email_draft(recipient, text)
+            if ok and draft is not None:
+                self.dialogue.start("email_review", draft_id=str(draft.id))
+                self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=12.0)
+                return TurnResult(
+                    user_text=text,
+                    reply="Your draft is ready. Would you like to review it?",
+                    emotion=Emotion.HAPPY,
+                    provider="dialogue",
+                )
+            self.emotion.set_emotion(Emotion.THINKING, duration_seconds=10.0)
+            return TurnResult(user_text=text, reply=msg, emotion=Emotion.THINKING, provider="dialogue")
+
+        if pending_dlg.kind == "email_review":
+            self.dialogue.clear()
+            if self.dialogue.is_affirmative(text):
+                draft = self.comms.get_active_draft()
+                if draft is not None:
+                    return TurnResult(
+                        user_text=text,
+                        reply=f"{draft.preview_text()}\n\nUse '/draft open' to request confirmation before opening.",
+                        emotion=Emotion.IDLE,
+                        provider="dialogue",
+                    )
+            if self.dialogue.is_negative(text):
+                return TurnResult(user_text=text, reply="Okay, draft saved locally whenever you're ready.", emotion=Emotion.IDLE, provider="dialogue")
+            # Treat anything else as a normal fresh command.
+            return self.handle_input_sync(text)
+
+        self.dialogue.clear()
+        return self.handle_input_sync(text)
 
     def poll_results(self) -> list[TurnResult]:
         """Drain completed TurnResults ready for the UI thread."""
@@ -377,6 +497,7 @@ class RobotController:
                 if self.speech_output.is_available() and not self.speech_output.is_muted and not self._shutdown_event.is_set():
                     self.speech_output.speak(done_study)
         if not self.is_busy and not self.voice_input.is_listening and not self.speech_output.is_speaking:
+            self.voice_fsm.check_timeout()
             self.emotion.update()
         target_emotion = self.resolve_display_emotion()
         self.animation.set_emotion(target_emotion)
@@ -420,11 +541,12 @@ class RobotController:
             return "Processing captured audio..."
         if not self.voice_input.capture_available():
             return self.voice_input.status_message()
-        # Cancel speech playback when user intentionally presses push-to-talk, then wait out brief guard.
+        # Cancel speech playback when user intentionally presses push-to-talk.
         if self.speech_output.is_speaking:
-            self.speech_output.stop()
+            self.interrupt_speech()
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
         self.emotion.wake()
+        self.voice_fsm.on_start_listening()
         self.voice_input.start()
         return "Listening... press F10 again (or /mic ptt) to stop."
 
@@ -542,8 +664,8 @@ class RobotController:
                 "  /consent <id>  |  /deny <id>  |  /privacy [subcommand]\n"
                 "  /memory  |  /clear  |  /reset\n"
                 "  /tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]\n"
-                "  /mic [status|mute|unmute|list|select <idx>|ptt]\n"
-                "  /provider [mock|ollama|remote|dgx_spark|cloud]  |  /models\n"
+                "  /mic [status|mute|unmute|list|select <idx>|ptt]  |  /wakeword [status|on|off|phrase <text>|sens <0..1>]\n"
+                "  /continuous [on|off]  |  /provider [mock|ollama|remote|dgx_spark|cloud]  |  /models\n"
                 "  /sleep  |  /wake  |  /help"
             )
 
@@ -773,10 +895,26 @@ class RobotController:
             backends = detect_optional_voice_backends()
             installed = [k for k, v in backends.items() if v]
             return _reply(
+                f"Voice FSM: {self.voice_fsm.state.value} | continuous={self.voice_fsm.continuous_mode}\n"
+                f"Wake word: {self.wake_backend.status_message()}\n"
                 f"{self.speech_output.status_message()}\n"
                 f"{self.voice_input.status_message()}\n"
+                f"Privacy: store_raw_audio={self.config_manager.config.voice.store_raw_audio}, "
+                f"cloud_audio_upload={self.config_manager.config.voice.cloud_audio_upload}\n"
                 f"Detected backends/packages: {installed or 'none'}"
             )
+
+        if cmd == "/wakeword":
+            return _reply(self._handle_wakeword_command(arg))
+
+        if cmd == "/continuous":
+            if arg.lower() in {"on", "off"}:
+                enabled = arg.lower() == "on"
+                self.voice_fsm.continuous_mode = enabled
+                self.config_manager.config.voice.continuous_mode = enabled
+                self.config_manager.save()
+                return _reply(f"Continuous conversation mode set to {arg.lower()} (persisted).")
+            return _reply(f"Continuous conversation mode: {'on' if self.voice_fsm.continuous_mode else 'off'}")
 
         if cmd == "/provider":
             if not arg:
@@ -1010,7 +1148,11 @@ class RobotController:
         if sub in {"emergency-stop", "estop"}:
             resp = self.agent_client.emergency_stop()
             self.music_player.stop()
-            return resp.message
+            self.voice_input.stop()
+            self.speech_output.stop()
+            self.dialogue.clear()
+            self.voice_fsm.cancel()
+            return resp.message + " (Voice, mic, TTS, music, and dialogue cleared.)"
         if sub == "apps":
             return self.agent_client.execute(AgentCommandName.LIST_RUNNING_APPS).message
         if sub == "find":
@@ -1058,18 +1200,62 @@ class RobotController:
             return f"Memory sharing for provider '{prov}' set to {tokens[2].lower()}."
         return "Usage: /privacy [status | log on|off | consent on|off | redact on|off | share <provider> on|off]"
 
+    def _handle_wakeword_command(self, arg: str) -> str:
+        tokens = arg.split(maxsplit=1) if arg else ["status"]
+        sub = tokens[0].lower()
+        val = tokens[1].strip() if len(tokens) > 1 else ""
+        vs = self.config_manager.config.voice
+        if sub == "status":
+            return (
+                f"Wake phrase='{self.wake_detector.wake_phrase}' | sensitivity={self.wake_detector.sensitivity:.2f} | "
+                f"enabled={vs.wake_word_enabled} | {self.wake_backend.status_message()}"
+            )
+        if sub == "on":
+            vs.wake_word_enabled = True
+            self.wake_backend = WindowsGrammarWakeWordBackend(
+                wake_phrase=vs.wake_phrase, sensitivity=vs.wake_sensitivity,
+                cooldown_seconds=vs.wake_cooldown_seconds, silence_rms=vs.stt_silence_rms,
+            )
+            self.config_manager.save()
+            return f"Wake word enabled (persisted). {self.wake_backend.status_message()}"
+        if sub == "off":
+            vs.wake_word_enabled = False
+            self.wake_backend = NullWakeWordBackend()
+            self.config_manager.save()
+            return "Wake word disabled (persisted). Push-to-talk (F10) remains active."
+        if sub == "phrase" and val:
+            vs.wake_phrase = val.lower()
+            self.wake_detector.wake_phrase = val
+            self.config_manager.save()
+            return f"Wake phrase updated to '{self.wake_detector.wake_phrase}' (persisted)."
+        if sub == "sens":
+            try:
+                s = max(0.0, min(1.0, float(val)))
+            except ValueError:
+                return "Usage: /wakeword sens <0.0..1.0>"
+            vs.wake_sensitivity = s
+            self.wake_detector.sensitivity = s
+            self.config_manager.save()
+            return f"Wake word sensitivity set to {s:.2f} (persisted)."
+        return "Usage: /wakeword [status | on | off | phrase <text> | sens <0.0..1.0>]"
+
     def _handle_tts_command(self, arg: str) -> str:
         if not arg or arg == "status":
             return self.speech_output.status_message()
         tokens = arg.split(maxsplit=1)
         sub = tokens[0].lower()
         val = tokens[1].strip() if len(tokens) > 1 else ""
+        vs = self.config_manager.config.voice
         if sub == "mute":
             self.speech_output.set_muted(True)
-            return "TTS muted."
+            vs.tts_muted = True
+            self.config_manager.save()
+            return "TTS muted (persisted)."
         if sub == "unmute":
             self.speech_output.set_muted(False)
-            return "TTS unmuted."
+            vs.tts_muted = False
+            self.config_manager.save()
+            return "TTS unmuted (persisted)."
         if sub == "stop":
             self.speech_output.stop()
             return "TTS playback stopped."
@@ -1078,17 +1264,24 @@ class RobotController:
             return ("Installed voices: " + ", ".join(voices)) if voices else "No TTS voices available."
         if sub == "voice":
             ok = self.speech_output.set_voice(val or None)
-            return f"TTS voice set to '{val or 'default'}'." if ok else f"Voice '{val}' not found."
+            if ok:
+                vs.tts_voice = val or None
+                self.config_manager.save()
+            return f"TTS voice set to '{val or 'default'}' (persisted)." if ok else f"Voice '{val}' not found."
         if sub == "rate":
             try:
                 self.speech_output.set_rate(int(val))
-                return f"TTS rate set to {self.speech_output.rate}."
+                vs.tts_rate = self.speech_output.rate
+                self.config_manager.save()
+                return f"TTS rate set to {self.speech_output.rate} (persisted)."
             except ValueError:
                 return "Usage: /tts rate <-10..10>"
         if sub == "vol":
             try:
                 self.speech_output.set_volume(int(val))
-                return f"TTS volume set to {self.speech_output.volume}."
+                vs.tts_volume = self.speech_output.volume
+                self.config_manager.save()
+                return f"TTS volume set to {self.speech_output.volume} (persisted)."
             except ValueError:
                 return "Usage: /tts vol <0..100>"
         return "Usage: /tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]"

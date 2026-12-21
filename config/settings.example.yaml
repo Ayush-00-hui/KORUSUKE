@@ -121,7 +121,17 @@ voice:
   stt_max_seconds: 12.0
   stt_silence_rms: 0.012
   stt_min_confidence: 0.25
+  stt_end_silence_seconds: 1.1
+  vad_sensitivity: 0.6
   echo_guard_seconds: 0.35
+  wake_word_enabled: false # opt-in; uses Windows en-US grammar fallback (no neural model downloaded)
+  wake_phrase: "hey korusuke"
+  wake_sensitivity: 0.65
+  wake_cooldown_seconds: 2.5
+  continuous_mode: false
+  conversation_timeout_seconds: 20.0
+  store_raw_audio: false # privacy default: never store raw audio on disk
+  cloud_audio_upload: false # privacy default: never stream audio to cloud
   tts_backend: "auto" # auto | windows_sapi | null
   tts_voice: null # e.g. "Microsoft David Desktop" or "Microsoft Zira Desktop"
   tts_rate: 0 # -10 (slow) to 10 (fast)

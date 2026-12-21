@@ -151,7 +151,20 @@ class VoiceSettings(BaseModel):
     stt_max_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
     stt_silence_rms: float = Field(default=0.012, ge=0.0, le=0.5)
     stt_min_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    stt_end_silence_seconds: float = Field(default=1.1, ge=0.3, le=5.0)
+    vad_sensitivity: float = Field(default=0.6, ge=0.0, le=1.0)
     echo_guard_seconds: float = Field(default=0.35, ge=0.0, le=3.0)
+    # Wake word & continuous conversation (opt-in)
+    wake_word_enabled: bool = False
+    wake_phrase: str = "hey korusuke"
+    wake_sensitivity: float = Field(default=0.65, ge=0.0, le=1.0)
+    wake_cooldown_seconds: float = Field(default=2.5, ge=0.5, le=30.0)
+    continuous_mode: bool = False
+    conversation_timeout_seconds: float = Field(default=20.0, ge=5.0, le=120.0)
+    # Strict privacy defaults
+    store_raw_audio: bool = False
+    cloud_audio_upload: bool = False
+    # TTS
     tts_backend: str = "auto"  # auto | windows_sapi | null
     tts_voice: str | None = None
     tts_rate: int = Field(default=0, ge=-10, le=10)
