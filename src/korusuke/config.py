@@ -159,6 +159,23 @@ class VoiceSettings(BaseModel):
     tts_muted: bool = False
 
 
+class AgentSettings(BaseModel):
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1024, le=65535)
+    token_file: str = ""  # empty = OS local user config dir outside Git
+    timeout_seconds: float = Field(default=5.0, gt=0.5, le=60.0)
+    max_skew_seconds: float = Field(default=60.0, ge=5.0, le=300.0)
+    rate_limit_per_min: int = Field(default=60, ge=5, le=600)
+    auto_start_local: bool = False  # explicit opt-in; never runs hidden background persistence
+    approved_dirs: list[str] = Field(default_factory=list)  # empty = ~/Documents, ~/Desktop, ~/Music
+    projects: dict[str, str] = Field(default_factory=dict)  # e.g. {"indra": "C:/path/to/INDRA"}
+    # Prepared future Raspberry Pi LAN TLS settings (strictly disabled in Phase 1.3)
+    lan_enabled: bool = False
+    tls_cert_path: str = ""
+    tls_key_path: str = ""
+
+
 class LoggingSettings(BaseModel):
     level: str = "INFO"
     log_dir: str = "logs"
@@ -177,6 +194,7 @@ class AppConfig(BaseModel):
     privacy: PrivacySettings = Field(default_factory=PrivacySettings)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     music: MusicSettings = Field(default_factory=MusicSettings)
+    agent: AgentSettings = Field(default_factory=AgentSettings)
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)

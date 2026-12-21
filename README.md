@@ -1,67 +1,60 @@
-# KORUSUKE — Personal AI Companion Robot (Phase 1.2)
+# KORUSUKE — Personal AI Companion Robot (Phase 1.3)
 
-A lightweight, modular Python virtual prototype of **Korusuke** built for constrained laptop hardware (ASUS TUF F15 / GTX 1650 / ~5.89 GB usable RAM) and designed for clean migration to **Raspberry Pi OS**.
+A lightweight, modular Python virtual companion robot built for constrained hardware (ASUS TUF F15 / GTX 1650 / ~5.89 GB usable RAM), now paired with a **secure localhost Desktop Agent** designed to eventually receive authorized commands from a Raspberry Pi robot.
 
 ---
 
 ## Features
 
-### Phase 1.2 — Offline Voice Assistant & Skill System
-- **Built-in Offline Windows Speech Recognition** (`WindowsSpeechRecognitionBackend` in `src/korusuke/voice/stt.py`):
-  - Uses pre-installed `Microsoft Speech Recognizer 8.0 (en-US)` (`System.Speech.Recognition`) — **zero downloads, zero extra pip packages, zero idle RAM**.
-  - Silence RMS gating, short-clip rejection, confidence threshold, timeout & error recovery, temp WAV cleanup.
-  - Pluggable `RecognitionBackend` ABC ready for future `vosk` / Raspberry Pi backends.
-- **Complete Voice Conversation Loop**:
-  `Microphone → Speech Recognition → Offline Intent Engine (or AI Provider) → Policy-Gated Skill/Task → Emotion Selection → TTS → Animated Face`
-- **Echo / Self-Hearing Prevention**: active mic capture is cancelled immediately when TTS begins speaking, followed by a brief configurable cooldown (`voice.echo_guard_seconds`).
-- **Offline Deterministic Intent Engine** (`src/korusuke/intents.py`): zero-LLM English & Hinglish command matching (`Open calculator`, `Notepad kholo`, `Time kya hua hai?`, `Play music`, `Music band karo`, `agla gaana`, `Show my PC status`, `battery kitni hai`, `Remind me in 5 minutes to ...`, `Go to sleep`, `Wake up`) plus ambiguity clarification prompts.
-- **Modular Skill Registry** (`src/korusuke/skills/base.py`): every skill declares name, description, argument validation, and `PermissionLevel`, strictly enforced by `PermissionPolicy`.
-- **Read-Only System Monitor Skill** (`src/korusuke/skills/system_monitor.py`): on-demand CPU, RAM, GPU (`nvidia-smi` when available), battery, storage, and uptime (Windows + Linux/Raspberry Pi portable, zero background polling).
-- **Local Music Player Skill** (`src/korusuke/skills/music_player.py`): lazy `pygame.mixer.music` playback restricted to an approved directory (`~/Music` by default) — `play`, `pause`, `resume`, `next`, `prev`, `stop`, `volume`, `list`, `status`.
-- **Smart Persistent Reminders** (`src/korusuke/reminders.py`): relative English/Hinglish (`in 5 minutes`, `10 min baad`) and absolute times (`at 14:30`, `at 9 am`), atomic dedup notification via TTS + chat, missed-reminder handling after restart, completion & cancellation.
+### Phase 1.3 — Secure Desktop Agent & Computer Integration
+- **Separate Localhost Desktop Agent** (`src/korusuke/agent/`):
+  - Lightweight stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1:8765` (refuses non-loopback binds while `agent.lan_enabled: false`).
+  - Typed Pydantic schemas (`AgentRequest`, `AgentResponse`, `AgentHealthResponse`).
+  - **HMAC-SHA256 authentication**, secret token stored **outside Git** (`%LOCALAPPDATA%\Korusuke\agent_token` or `~/.config/korusuke/agent_token`), timestamp expiry, nonce/ID replay protection, sliding-window rate limiting, **JSONL audit logs with secret redaction** (`logs/desktop_agent_audit.jsonl`), and **emergency stop** (`POST /v1/emergency-stop` / `/agent emergency-stop`).
+  - Prepared config fields for future encrypted Raspberry Pi LAN transport (`mTLS`, disabled in Phase 1.3).
+  - See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
+- **Application Management** (`agent/app_manager.py`): launch allowlisted apps, open configured project folders, launch VS Code for approved projects, detect approved running windows, and switch windows via Windows `user32`.
+- **Scoped Read-Only File Assistant** (`agent/file_assistant.py`): find files by name/extension and open approved files/folders strictly inside `agent.approved_dirs` — blocks `..` traversal, escaping symlinks, credentials, `.env`, keys, and browser profiles. Zero deletion or write access.
+- **Multi-Step Workflow Runner** (`src/korusuke/workflows.py`): executes bounded multi-step tasks (e.g., `"Open my INDRA project and play music."`), validates every step independently, and reports completed vs. failed steps separately.
+- **Robot Client Integration**: `DesktopAgentClient` handles offline disconnects cleanly and integrates with `OfflineIntentEngine`, `SkillRegistry`, `ConversationEngine`, `EmotionEngine`, and voice I/O.
+- **System Volume Skill** (`src/korusuke/skills/volume.py`): zero-dep Windows mute/unmute/step controls via `user32.keybd_event` (exact % available for Korusuke music; optional `pycaw` noted for exact system %).
 
-### Phase 1 & 1.1 Core
-- Minimal black & cyan Pygame robot face with silky neon glow, transparent eyelids, natural blinking, and real lifecycle expression sync (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`, `SLEEPING`, plus `HAPPY`, `SAD`, `ANGRY`).
-- Centralized `PermissionPolicy` (`READ_ONLY`, `LOW_RISK`, `CONFIRMATION_REQUIRED`, `PROHIBITED`) with explicit user `/confirm <id>` / `/cancel <id>`.
-- `PrivacyGuard` with secret redaction, sensitive-memory consent (`/consent <id>` / `/deny <id>`), per-provider memory sharing policy, and optional no-log mode.
-- Non-blocking offline Windows SAPI5 TTS (`Microsoft David Desktop`, `Microsoft Zira Desktop`) with voice/rate/volume/mute/stop controls.
-- Thread-safe `RobotController` with bounded queue, safe concurrent AI provider swaps, and idempotent shutdown.
+### Phase 1 – 1.2 Core (Preserved)
+- Minimal black & cyan Pygame robot face with real lifecycle expression sync (`IDLE`, `LISTENING`, `THINKING`, `SPEAKING`, `SLEEPING`, plus `HAPPY`, `SAD`, `ANGRY`).
+- Offline Windows SAPI5 TTS (`Microsoft David Desktop`, `Microsoft Zira Desktop`) and Windows offline STT (`MS-1033-80-DESK`) with silence gating, confidence check, and speaker-echo guard.
+- Offline English & Hinglish intent engine, read-only system monitor (`CPU`, `RAM`, `GPU`, `battery`, `storage`, `uptime`), lazy local music player (`pygame.mixer.music`), smart persistent reminders with missed-alert dedup, centralized `PermissionPolicy`, `PrivacyGuard`, and SQLite WAL memory.
 
 ---
 
-## Launch Command
+## Launch Commands
 
 ```powershell
+# 1. Launch the virtual robot companion
 python run.py
+
+# 2. (Optional) Launch the standalone localhost Desktop Agent in another terminal
+python run_agent.py
 ```
 
 Other modes:
 ```powershell
-python run.py --cli              # Headless terminal mode (SSH / Raspberry Pi)
-python run.py --provider ollama  # Override AI provider for session
-python run.py --smoke-test       # Quick init check
+python run.py --cli              # Headless terminal mode
+python run.py --smoke-test       # Quick initialization check
 ```
 
-### Shortcuts
-| Key | Action |
-|---|---|
-| `F1`–`F8` | Preview expressions |
-| `F9` | Toggle chat drawer |
-| `F10` | Push-to-talk start / stop |
-| `F11` | Toggle microphone mute |
-| `F12` | Stop speech / toggle TTS mute |
-| `Up` / `Down` | Input history |
-| `Mouse Wheel` / `PgUp` / `PgDn` | Scroll chat |
-| `Ctrl+L` | Clear chat view |
-| `Esc` | Quit cleanly |
+### Agent & Workflow Commands
+- `/agent status` — check Desktop Agent health & LAN state
+- `/agent start` / `/agent stop` — start/stop embedded localhost agent
+- `/agent emergency-stop` — halt all agent commands & stop music
+- `/agent apps` — list running approved windows
+- `/agent find <query>` — search approved directories
+- `/agent project <name>` — open configured project in VS Code
+- `/agent openfile <path>` — open approved file
+- `/agent vol <up|down|mute>` — system volume control
+- Natural examples (text or voice): `"Open my INDRA project and play music."`, `"Calculator kholo"`, `"Find my DBMS notes"`, `"Show my laptop status"`, `"Volume 50 percent kar do"`
 
-### Slash Commands
-- Skills & monitoring: `/status [cpu|ram|gpu|battery|disk|uptime]`, `/skills`
-- Music: `/music [play [track] | pause | resume | next | prev | stop | vol <0..100> | list | status]`
-- Reminders: `/remind <text>`, `/reminders`, `/done <id>`, `/cancelremind <id>`, `/delremind <id>`
-- Security & privacy: `/confirm <id>`, `/cancel <id>`, `/pending`, `/consent <id>`, `/deny <id>`, `/privacy [...]`
-- Voice: `/tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]`, `/mic [status|mute|unmute|list|select <idx>|ptt]`, `/voice`
-- Core: `/mode`, `/face`, `/time`, `/open`, `/remember`, `/recall`, `/forget`, `/memory`, `/clear`, `/reset`, `/provider`, `/models`, `/sleep`, `/wake`, `/help`
+### Existing Shortcuts
+`F1`–`F8` expressions · `F9` toggle chat · `F10` push-to-talk · `F11` mute mic · `F12` stop/mute TTS · `Esc` quit.
 
 ---
 
@@ -74,6 +67,5 @@ python scripts/benchmark.py
 
 ---
 
-## Raspberry Pi OS Portability Notes
-
-`SystemMonitorSkill` supports Linux `/proc` & `/sys/class/power_supply` natively, `LocalMusicPlayer` uses cross-platform `pygame.mixer.music`, and all core logic (`controller`, `intents`, `skills`, `reminders`, `security`, `privacy`, `memory`, `ai`, `animation`) is platform-agnostic. Windows-specific audio modules (`WindowsSapiTTS`, `WinmmAudioCapture`, `WindowsSpeechRecognitionBackend`) are cleanly isolated under `src/korusuke/voice/` and fall back gracefully on non-Windows systems.
+## Why `ThreadingHTTPServer` Instead of FastAPI?
+Although `fastapi` and `uvicorn` are installed on this machine, free RAM is very tight (`~0.7 GB` free). The stdlib `ThreadingHTTPServer` + Pydantic + `httpx` keeps Phase 1.3 localhost overhead near **0 MB**, starts in milliseconds, and requires zero ASGI event-loop memory. FastAPI/Uvicorn can be revisited when adding mTLS LAN transport for the Raspberry Pi.

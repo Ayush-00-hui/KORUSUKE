@@ -83,6 +83,22 @@ music:
   directory: ""
   volume: 70
 
+agent:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8765
+  token_file: ""
+  timeout_seconds: 5.0
+  max_skew_seconds: 60.0
+  rate_limit_per_min: 60
+  auto_start_local: false
+  approved_dirs: []
+  projects:
+    korusuke: "."
+  lan_enabled: false
+  tls_cert_path: ""
+  tls_key_path: ""
+
 voice:
   enabled: true
   stt_backend: "winmm_ptt"
