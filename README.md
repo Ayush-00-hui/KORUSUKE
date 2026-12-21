@@ -1,21 +1,25 @@
-# KORUSUKE — Intelligent Personal AI Companion (Phase 2.0)
+# KORUSUKE — Intelligent Personal AI Companion (Phase 2.1)
 
-A modular, responsive, security-hardened, voice-controlled personal AI companion built for local GPU inference on **ASUS TUF A16 (RTX 5070 Laptop GPU)** with compatibility profiles for **ASUS TUF F15 (GTX 1650)**, **Raspberry Pi 5**, and **DGX Spark**.
+A modular, responsive, security-hardened, voice-controlled Windows personal AI companion built for local GPU inference on **ASUS TUF A16 (RTX 5070 Laptop GPU)** with compatibility profiles for **ASUS TUF F15 (GTX 1650)**, **Raspberry Pi 5**, and **DGX Spark**.
 
 ---
 
-## Key Phase 2.0 Capabilities
+## Key Capabilities
 - **Real Local LLM Brain** (`src/korusuke/ai/`): Streaming `OllamaProvider` (`qwen2.5:7b-instruct-q4_K_M`), `LlamaCppProvider`, `RemoteServerProvider`, `DGXSparkProvider`, `CloudAPIProvider`, and `MockAIProvider`. Supports request cancellation, TTFT/TPS telemetry, configurable `num_ctx`, automatic context summarization, model switching, and offline fallback.
 - **Hybrid Intelligence Router** (`src/korusuke/router.py`, `tools.py`): Deterministic offline intents & user routines run with **0 LLM calls**; general Q&A, Hinglish, live web search, and multi-step tool workflows invoke validated, policy-gated tools.
-- **Multilingual Voice & Real-Time Conversation** (`src/korusuke/voice/`):
-  - **STT**: `faster-whisper` (`small`/`base`/`tiny`, CPU `int8` / CUDA fallback) supporting English, Hindi, Hinglish, auto language detection, VAD filtering, and partial segments, plus `SoundDeviceAudioCapture` & `WinmmAudioCapture`.
-  - **TTS**: `KokoroTTS` (when local weights configured), `PiperTTS` (`piper-tts` / CLI when local `.onnx` configured), `WindowsOneCoreTTS` (sentence-level streaming & audio queue, speech normalization, pronunciation map), and `WindowsSapiTTS`.
-  - **Wake & Echo Guard**: `ContinuousVoiceListener` with `VoiceActivityDetector`, `TranscriptWakeWordDetector`, `VoiceInteractionFSM`, and honest half-duplex speaker echo suppression.
-- **Intelligent Personal Memory** (`src/korusuke/memory.py`): Persistent SQLite store for conversations, summaries, facts, preferences, projects (`main_project`), user routines, reminders, contacts, drafts, to-dos, notes, and `action_audit` with lexical relevance retrieval.
-- **Live Web Search** (`src/korusuke/skills/web_search.py`): DuckDuckGo (`ddgs`) with prompt-injection sanitization (`[UNTRUSTED LIVE WEB DATA]`) and strict public URL validation (`http`/`https` only).
-- **Premium Minimal UI & 14 Expressions** (`src/korusuke/ui/`, `animation/`): Black-and-cyan robot face with 14 smooth expressions (`idle`, `happy`, `sad`, `angry`, `thinking`, `listening`, `speaking`, `sleeping`, `curious`, `confused`, `concerned`, `excited`, `error`, `task_complete`), 3-tab Settings & Diagnostics (`Ctrl+,`), and Fullscreen Face mode (`Ctrl+F` / `Alt+Enter`).
-- **Performance Modes & Hardware Auto-Detection** (`src/korusuke/hardware.py`, `config/profiles/`): `ECO`, `BALANCED`, and `PERFORMANCE` tiers.
-- **Pi-Ready Service Separation** (`src/korusuke/services.py`): Clean boundaries between `RobotClientAdapter`, `IntelligenceService`, and `DesktopExecutionService`.
+- **Phase 2.1 Advanced Windows Computer Control**:
+  - **Dynamic App Discovery** (`src/korusuke/agent/app_discovery.py`): Catalogs Start Menu, Registry/Uninstall entries, UWP/Microsoft Store apps, Steam games, portable apps, and configured projects with fuzzy matching, ambiguity clarification, and trusted-category or individual approval.
+  - **Window Management** (`src/korusuke/agent/app_manager.py`): List active windows, focus/switch, minimize, maximize, tile side-by-side, and `WM_CLOSE` with unsaved-work detection & confirmation.
+  - **Controlled File Management** (`src/korusuke/agent/file_assistant.py`): Search files/folders, open recent documents, create documents/folders, copy/move/rename, and recoverable Recycle Bin deletion (`send2trash`) strictly within `approved_dirs`, blocking executables/system dirs and requiring confirmation for overwrite/deletion.
+  - **Windows System Controls** (`src/korusuke/skills/system_controls.py`): Volume/mute, brightness (`screen_brightness_control`), media playback keys, battery/CPU/RAM/GPU/storage diagnostics, Wi-Fi status, `ms-settings:*` pages, lock screen, and confirmation-gated `sleep`/`restart`/`shutdown`.
+  - **Windows UI Automation** (`src/korusuke/agent/uia_controller.py`): Accessibility-based UI inspection, click, type, menu navigation, scrolling, and optional screenshot capture under `ADVANCED` permission profile with password/credential redaction.
+  - **PC Access Settings** (`src/korusuke/ui/settings_panel.py`): 4th Settings tab (`PC ACCESS`) managing `BASIC`/`STANDARD`/`ADVANCED` permission profiles, discovered/approved apps, allowed directories, tool switches, pending confirmations, audit history, and Emergency Stop.
+- **Multilingual Voice & Fixed Hands-Free Listening** (`src/korusuke/voice/`):
+  - **STT**: `faster-whisper` (`small`/`base`/`tiny`, CPU `int8` / CUDA fallback) supporting English, Hindi, Hinglish, auto language detection, pre-roll + speech-only VAD capture, and partial segments.
+  - **TTS**: `KokoroTTS` (when local weights configured), `PiperTTS` (when local `.onnx` configured), `WindowsOneCoreTTS` (sentence streaming, queue management, speech normalization), and `WindowsSapiTTS`.
+  - **Wake & Echo Guard**: `ContinuousVoiceListener` with `VoiceActivityDetector` pre-roll capture, `"Hey Korusuke"` / `"Korusuke"` / `"Suno Korusuke"` wake detection preserving spoken commands (e.g., `"Hey Korusuke, open Chrome"`), immediate follow-up listening, `F10` PTT handoff, and half-duplex speaker echo suppression.
+- **Intelligent Personal Memory & Productivity** (`src/korusuke/memory.py`, `comms.py`, `productivity.py`): Persistent SQLite store for conversations, facts, projects, routines, reminders, drafts, to-dos, notes, study timer, and `action_audit`.
+- **Premium Minimal UI & 14 Expressions** (`src/korusuke/ui/`, `animation/`): Black-and-cyan robot face with 14 smooth expressions, 4-tab Settings & Diagnostics (`Ctrl+,`), and Fullscreen Face mode (`Ctrl+F` / `Alt+Enter`).
 
 ---
 

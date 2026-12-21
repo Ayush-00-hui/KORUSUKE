@@ -6,7 +6,10 @@
 3. **Desktop Agent (`src/korusuke/agent/`)**: Separate localhost-only HTTP service (`127.0.0.1:8765` by default). Refuses non-loopback binds while `agent.lan_enabled: false`.
 
 ## Tool & LLM Safety
-- **No Unrestricted Shell**: `PROHIBITED_COMMAND_NAMES` blocks `run_shell`, `shell`, `exec`, `eval`, `bash`, `powershell`, `cmd`, `subprocess`, `delete_file`, `write_file`, `modify_file`, `send_email`, `send_whatsapp`, `remote_desktop`, etc.
+- **No Unrestricted Shell**: `PROHIBITED_COMMAND_NAMES` blocks `run_shell`, `shell`, `exec`, `eval`, `bash`, `powershell`, `cmd`, `subprocess`, `write_file`, `modify_file`, `send_email`, `send_whatsapp`, `remote_desktop`, etc. File operations use explicit typed commands (`file_manage`) scoped to `approved_dirs` with Recycle Bin preference and explicit confirmation.
+- **Permission Profiles (`src/korusuke/agent/pc_policy.py`)**: Every PC control tool checks `BASIC` (read-only info & approved apps), `STANDARD` (window management, scoped files, browser/productivity, non-destructive system controls), or `ADVANCED` (UIA desktop automation, power/network disruption gated behind explicit user `/confirm`), plus per-tool `disabled_tools` switches.
+- **UI Automation Credential Guard (`src/korusuke/agent/uia_controller.py`)**: Refuses inspecting, reading, clicking, or typing into password controls (`IsPassword`) or sensitive credential/token fields (`_SENSITIVE_FIELD_RE`).
+- **Power & Close Confirmations**: `sleep`, `restart`, `shutdown`, file overwrite/deletion, and closing windows with potentially unsaved work require explicit user confirmation (`/confirm <id>`).
 - **Typed Argument Validation**: `PermissionPolicy` and `ToolRegistry` validate every parameter before execution and strip any AI-emitted approval flags (`confirmed`, `approved`, `bypass_policy`).
 - **Bounded Multi-Step Workflows**: `WorkflowRunner` (`MAX_STEPS = 6`) and `ToolRegistry` (`MAX_MULTI_STEP = 4`) cap execution depth, validate every step independently, and record actions to `action_audit`.
 
