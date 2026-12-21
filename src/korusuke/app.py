@@ -99,6 +99,24 @@ def run_gui(controller: RobotController) -> int:
                     if event.key == pygame.K_F9:
                         show_chat = not show_chat
                         continue
+                    if event.key == pygame.K_F10:
+                        msg = controller.toggle_ptt()
+                        chat.add_entry("assistant", msg, emotion="listening")
+                        continue
+                    if event.key == pygame.K_F11:
+                        muted = not controller.voice_input.is_muted
+                        controller.voice_input.set_muted(muted)
+                        chat.add_entry("assistant", "Microphone muted." if muted else "Microphone unmuted.")
+                        continue
+                    if event.key == pygame.K_F12:
+                        if controller.speech_output.is_speaking:
+                            controller.speech_output.stop()
+                            chat.add_entry("assistant", "Speech playback stopped.")
+                        else:
+                            muted = not controller.speech_output.is_muted
+                            controller.speech_output.set_muted(muted)
+                            chat.add_entry("assistant", "TTS muted." if muted else "TTS unmuted.")
+                        continue
                     if event.key in expr_keys:
                         controller.set_expression(expr_keys[event.key], manual=True)
                         continue
@@ -111,8 +129,8 @@ def run_gui(controller: RobotController) -> int:
                             break
                         if submitted.lower() == "/clear":
                             chat.clear_view()
-                        chat.add_entry("user", submitted)
-                        controller.submit_input(submitted)
+                        if controller.submit_input(submitted):
+                            chat.add_entry("user", submitted)
 
             # Drain completed background AI / command turns.
             for res in controller.poll_results():
@@ -135,7 +153,13 @@ def run_gui(controller: RobotController) -> int:
 
             if show_chat:
                 chat_rect = pygame.Rect(0, status_h + face_h, w, h - status_h - face_h)
-                chat.draw(screen, chat_rect, dt, busy=controller.is_busy)
+                chat.draw(
+                    screen,
+                    chat_rect,
+                    dt,
+                    busy=controller.is_busy,
+                    listening=controller.voice_input.is_listening,
+                )
 
             pygame.display.flip()
     finally:

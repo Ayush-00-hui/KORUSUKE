@@ -18,6 +18,7 @@ from korusuke.models import (
     TaskCommand,
     TaskName,
 )
+from korusuke.security import PROHIBITED_COMMAND_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -134,13 +135,15 @@ class ResponseValidator:
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name", "")).strip().lower()
-            if name not in allowed_names:
-                logger.warning("Rejected non-allowlisted command from AI provider: %r", name)
+            if name in PROHIBITED_COMMAND_NAMES or name not in allowed_names:
+                logger.warning("Rejected non-allowlisted/prohibited command from AI provider: %r", name)
                 continue
             args = item.get("args", {})
             if not isinstance(args, dict):
                 args = {}
-            valid.append(TaskCommand(name=TaskName(name), args=args))
+            # Always mark LLM-proposed commands as untrusted ("ai"); strip any self-approval flags.
+            sanitized_args = {k: v for k, v in args.items() if k not in {"confirmed", "approved", "bypass_policy"}}
+            valid.append(TaskCommand(name=TaskName(name), args=sanitized_args, source="ai"))
         return valid
 
     @classmethod
