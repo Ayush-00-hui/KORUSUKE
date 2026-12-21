@@ -1,9 +1,19 @@
-"""Hardware-agnostic abstract interfaces for future STT and TTS modules."""
+"""Hardware-agnostic abstract interfaces for STT and TTS modules."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class AudioDeviceInfo:
+    """Microphone or speaker device descriptor."""
+
+    index: int
+    name: str
+    channels: int = 1
 
 
 @dataclass(frozen=True)
@@ -13,20 +23,63 @@ class VoiceTranscript:
     text: str
     language: str = "auto"
     confidence: float = 1.0
+    duration_seconds: float = 0.0
+    error: str | None = None
+
+
+SpeechCallback = Callable[[], None]
 
 
 class VoiceInputInterface(ABC):
-    """Speech-to-text (STT) interface for future microphone integration."""
+    """Speech-to-text (STT) interface supporting push-to-talk, device selection, and mute."""
 
     name: str = "base_stt"
 
     @abstractmethod
     def is_available(self) -> bool:
-        """Return True if dependencies and hardware are ready."""
+        """Return True if audio capture AND transcription are ready."""
+
+    def capture_available(self) -> bool:
+        """Return True if a microphone device can be captured (even if STT model is absent)."""
+        return self.is_available()
+
+    @property
+    def is_listening(self) -> bool:
+        return False
+
+    @property
+    def is_processing(self) -> bool:
+        return False
+
+    @property
+    def is_muted(self) -> bool:
+        return False
+
+    @property
+    def audio_level(self) -> float:
+        """Normalized live microphone RMS level in [0.0, 1.0]."""
+        return 0.0
+
+    def set_muted(self, muted: bool) -> None:
+        pass
+
+    def list_devices(self) -> list[AudioDeviceInfo]:
+        return []
+
+    def select_device(self, device_index: int | None) -> bool:
+        return False
+
+    def status_message(self) -> str:
+        return f"{self.name}: available={self.is_available()}"
 
     @abstractmethod
     def start(self) -> None:
-        """Start listening stream or initialize microphone."""
+        """Begin push-to-talk audio capture."""
+
+    def stop_and_transcribe(self) -> VoiceTranscript | None:
+        """Stop active push-to-talk capture and return transcript (or honest error)."""
+        self.stop()
+        return None
 
     @abstractmethod
     def listen_once(self, timeout_seconds: float = 5.0) -> VoiceTranscript | None:
@@ -34,11 +87,11 @@ class VoiceInputInterface(ABC):
 
     @abstractmethod
     def stop(self) -> None:
-        """Stop microphone stream and release resources."""
+        """Stop/cancel microphone capture and release resources immediately."""
 
 
 class SpeechOutputInterface(ABC):
-    """Text-to-speech (TTS) interface for future speaker integration."""
+    """Text-to-speech (TTS) interface for non-blocking speaker playback."""
 
     name: str = "base_tts"
 
@@ -46,10 +99,55 @@ class SpeechOutputInterface(ABC):
     def is_available(self) -> bool:
         """Return True if dependencies and audio device are ready."""
 
+    @property
+    def is_speaking(self) -> bool:
+        return False
+
+    @property
+    def is_muted(self) -> bool:
+        return False
+
+    @property
+    def rate(self) -> int:
+        return 0
+
+    @property
+    def volume(self) -> int:
+        return 100
+
+    @property
+    def voice(self) -> str | None:
+        return None
+
+    def set_muted(self, muted: bool) -> None:
+        pass
+
+    def set_rate(self, rate: int) -> None:
+        pass
+
+    def set_volume(self, volume: int) -> None:
+        pass
+
+    def set_voice(self, voice_name: str | None) -> bool:
+        return False
+
+    def list_voices(self) -> list[str]:
+        return []
+
+    def set_callbacks(
+        self,
+        on_start: SpeechCallback | None = None,
+        on_end: SpeechCallback | None = None,
+    ) -> None:
+        pass
+
+    def status_message(self) -> str:
+        return f"{self.name}: available={self.is_available()}"
+
     @abstractmethod
     def speak(self, text: str, language: str = "auto") -> bool:
-        """Speak text aloud; return True if playback succeeded."""
+        """Speak text aloud asynchronously; return True if playback was started."""
 
     @abstractmethod
     def stop(self) -> None:
-        """Interrupt active speech playback immediately."""
+        """Interrupt active speech playback immediately and release resources."""

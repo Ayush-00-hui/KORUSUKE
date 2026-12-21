@@ -36,6 +36,17 @@ memory:
   db_path: "data/korusuke.db"
   max_history_loaded: 50
 
+privacy:
+  log_conversations: true
+  require_consent_for_sensitive: true
+  secret_redaction: true
+  provider_memory_sharing:
+    mock: true
+    ollama: true
+    remote: false
+    dgx_spark: false
+    cloud: false
+
 tasks:
   approved_apps:
     notepad:
@@ -70,9 +81,17 @@ ui:
     robot_bubble: "#08141A"
 
 voice:
-  enabled: false
-  stt_backend: "null" # null | future: vosk | faster-whisper
-  tts_backend: "null" # null | future: pyttsx3 | edge-tts
+  enabled: true
+  stt_backend: "winmm_ptt" # null | winmm_ptt | future: vosk | faster-whisper
+  stt_device_index: null
+  stt_muted: false
+  stt_sample_rate: 16000
+  stt_max_seconds: 12.0
+  tts_backend: "auto" # auto | windows_sapi | null
+  tts_voice: null # e.g. "Microsoft David Desktop" or "Microsoft Zira Desktop"
+  tts_rate: 0 # -10 (slow) to 10 (fast)
+  tts_volume: 85 # 0 to 100
+  tts_muted: false
 
 logging:
   level: "INFO"

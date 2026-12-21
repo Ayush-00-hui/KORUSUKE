@@ -1,0 +1,442 @@
+"""Lightweight push-to-talk audio capture and pluggable recognition interface."""
+
+from __future__ import annotations
+
+import array
+import ctypes
+import logging
+import math
+import sys
+import threading
+import time
+from abc import ABC, abstractmethod
+
+from korusuke.config import VoiceSettings
+from korusuke.voice.base import AudioDeviceInfo, VoiceInputInterface, VoiceTranscript
+from korusuke.voice.null_voice import NullVoiceInput
+
+logger = logging.getLogger(__name__)
+
+
+class RecognitionBackend(ABC):
+    """Pluggable STT transcription engine (e.g. future vosk or faster-whisper)."""
+
+    name: str = "base_recognizer"
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Return True if recognition model and package are loaded/available."""
+
+    @abstractmethod
+    def status_message(self) -> str:
+        """Human-readable status (including why unavailable if missing models)."""
+
+    @abstractmethod
+    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
+        """Transcribe mono 16-bit PCM bytes into text."""
+
+
+class NullRecognitionBackend(RecognitionBackend):
+    """Honest fallback when no local STT model (vosk/faster-whisper) is installed."""
+
+    name = "none"
+
+    def is_available(self) -> bool:
+        return False
+
+    def status_message(self) -> str:
+        return (
+            "No offline STT model installed (vosk / faster-whisper not found). "
+            "No model was downloaded; text mode remains active."
+        )
+
+    def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> VoiceTranscript:
+        duration = len(pcm16_bytes) / float(max(1, sample_rate * 2))
+        return VoiceTranscript(
+            text="",
+            duration_seconds=duration,
+            confidence=0.0,
+            error=(
+                f"Captured {duration:.1f}s of audio, but no offline speech recognition model "
+                "is installed yet. Use text input, or approve installing vosk/faster-whisper in Phase 2."
+            ),
+        )
+
+
+class AudioCaptureBackend(ABC):
+    """Platform-agnostic microphone enumeration and mono PCM16 capture."""
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Return True if OS audio capture API is available."""
+
+    @abstractmethod
+    def list_devices(self) -> list[AudioDeviceInfo]:
+        """Enumerate available microphone input devices."""
+
+    @abstractmethod
+    def start(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
+        """Start capturing mono 16-bit PCM."""
+
+    @abstractmethod
+    def stop(self) -> bytes:
+        """Stop capturing and return accumulated mono PCM16 bytes."""
+
+    @abstractmethod
+    def cancel(self) -> None:
+        """Abort capture immediately and discard audio."""
+
+    @property
+    @abstractmethod
+    def audio_level(self) -> float:
+        """Normalized RMS amplitude [0..1] of the latest captured chunk."""
+
+
+class WinmmAudioCapture(AudioCaptureBackend):
+    """Zero-dependency Windows microphone capture via stdlib ctypes + winmm.dll.
+
+    Opens the microphone lazily only when `start()` is invoked and closes it on `stop()`/`cancel()`.
+    """
+
+    def __init__(self) -> None:
+        self._supported = sys.platform.startswith("win")
+        self._lock = threading.RLock()
+        self._capturing = False
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._chunks: list[bytes] = []
+        self._level = 0.0
+        self._devices_cache: list[AudioDeviceInfo] | None = None
+        self._devices_cache_at: float = 0.0
+
+    def is_available(self) -> bool:
+        return self._supported and len(self.list_devices()) > 0
+
+    @property
+    def audio_level(self) -> float:
+        with self._lock:
+            return self._level
+
+    def list_devices(self, force_refresh: bool = False) -> list[AudioDeviceInfo]:
+        if not self._supported:
+            return []
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._devices_cache is not None and (now - self._devices_cache_at) < 5.0:
+                return list(self._devices_cache)
+        try:
+            winmm = ctypes.windll.winmm
+            count = int(winmm.waveInGetNumDevs())
+
+            class _WAVEINCAPS(ctypes.Structure):
+                _fields_ = [
+                    ("wMid", ctypes.c_ushort),
+                    ("wPid", ctypes.c_ushort),
+                    ("vDriverVersion", ctypes.c_uint),
+                    ("szPname", ctypes.c_wchar * 32),
+                    ("dwFormats", ctypes.c_uint),
+                    ("wChannels", ctypes.c_ushort),
+                    ("wReserved1", ctypes.c_ushort),
+                ]
+
+            devices: list[AudioDeviceInfo] = []
+            for idx in range(count):
+                caps = _WAVEINCAPS()
+                if winmm.waveInGetDevCapsW(idx, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+                    devices.append(
+                        AudioDeviceInfo(index=idx, name=caps.szPname.strip(), channels=max(1, int(caps.wChannels)))
+                    )
+            with self._lock:
+                self._devices_cache = list(devices)
+                self._devices_cache_at = now
+            return devices
+        except Exception as exc:
+            logger.warning("Winmm device enumeration failed: %s", exc)
+            return []
+
+    def start(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
+        if not self._supported:
+            raise RuntimeError("WinmmAudioCapture is only supported on Windows.")
+        with self._lock:
+            if self._capturing:
+                return
+            self._chunks = []
+            self._level = 0.0
+            self._stop_event.clear()
+            self._capturing = True
+            self._thread = threading.Thread(
+                target=self._capture_loop,
+                args=(device_index, sample_rate, max_seconds),
+                name="korusuke-winmm-ptt",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> bytes:
+        with self._lock:
+            thread = self._thread
+            self._stop_event.set()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        with self._lock:
+            self._capturing = False
+            self._level = 0.0
+            data = b"".join(self._chunks)
+            self._chunks = []
+            self._thread = None
+        return data
+
+    def cancel(self) -> None:
+        with self._lock:
+            thread = self._thread
+            self._stop_event.set()
+            self._chunks = []
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.5)
+        with self._lock:
+            self._capturing = False
+            self._level = 0.0
+            self._chunks = []
+            self._thread = None
+
+    def _capture_loop(self, device_index: int | None, sample_rate: int, max_seconds: float) -> None:
+        WAVE_MAPPER = 0xFFFFFFFF
+        WAVE_FORMAT_PCM = 1
+        WHDR_DONE = 0x00000001
+        CALLBACK_NULL = 0
+
+        class _WAVEFORMATEX(ctypes.Structure):
+            _fields_ = [
+                ("wFormatTag", ctypes.c_ushort),
+                ("nChannels", ctypes.c_ushort),
+                ("nSamplesPerSec", ctypes.c_uint),
+                ("nAvgBytesPerSec", ctypes.c_uint),
+                ("nBlockAlign", ctypes.c_ushort),
+                ("wBitsPerSample", ctypes.c_ushort),
+                ("cbSize", ctypes.c_ushort),
+            ]
+
+        class _WAVEHDR(ctypes.Structure):
+            _fields_ = [
+                ("lpData", ctypes.c_void_p),
+                ("dwBufferLength", ctypes.c_uint),
+                ("dwBytesRecorded", ctypes.c_uint),
+                ("dwUser", ctypes.c_void_p),
+                ("dwFlags", ctypes.c_uint),
+                ("dwLoops", ctypes.c_uint),
+                ("lpNext", ctypes.c_void_p),
+                ("reserved", ctypes.c_void_p),
+            ]
+
+        winmm = ctypes.windll.winmm
+        wfx = _WAVEFORMATEX(
+            wFormatTag=WAVE_FORMAT_PCM,
+            nChannels=1,
+            nSamplesPerSec=sample_rate,
+            nAvgBytesPerSec=sample_rate * 2,
+            nBlockAlign=2,
+            wBitsPerSample=16,
+            cbSize=0,
+        )
+        dev_id = WAVE_MAPPER if device_index is None else int(device_index)
+        h_wave_in = ctypes.c_void_p()
+        rc = winmm.waveInOpen(ctypes.byref(h_wave_in), dev_id, ctypes.byref(wfx), 0, 0, CALLBACK_NULL)
+        if rc != 0:
+            logger.warning("waveInOpen failed with code %s on device %s", rc, dev_id)
+            with self._lock:
+                self._capturing = False
+            return
+
+        buf_bytes = max(3200, int(sample_rate * 2 * 0.1))  # 100 ms buffer
+        num_bufs = 3
+        raw_bufs = [ctypes.create_string_buffer(buf_bytes) for _ in range(num_bufs)]
+        headers = [
+            _WAVEHDR(lpData=ctypes.cast(b, ctypes.c_void_p), dwBufferLength=buf_bytes)
+            for b in raw_bufs
+        ]
+
+        try:
+            for hdr in headers:
+                winmm.waveInPrepareHeader(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                winmm.waveInAddBuffer(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
+            winmm.waveInStart(h_wave_in)
+
+            deadline = time.monotonic() + max_seconds
+            while not self._stop_event.is_set() and time.monotonic() < deadline:
+                for hdr, raw in zip(headers, raw_bufs):
+                    if hdr.dwFlags & WHDR_DONE:
+                        recorded = int(hdr.dwBytesRecorded)
+                        if recorded > 0:
+                            chunk = raw.raw[:recorded]
+                            rms = _compute_pcm16_rms(chunk)
+                            with self._lock:
+                                self._chunks.append(chunk)
+                                self._level = rms
+                        hdr.dwBytesRecorded = 0
+                        hdr.dwFlags &= ~WHDR_DONE
+                        if not self._stop_event.is_set():
+                            winmm.waveInAddBuffer(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                time.sleep(0.025)
+        except Exception as exc:
+            logger.warning("Winmm capture error: %s", exc)
+        finally:
+            winmm.waveInStop(h_wave_in)
+            winmm.waveInReset(h_wave_in)
+            for hdr in headers:
+                try:
+                    winmm.waveInUnprepareHeader(h_wave_in, ctypes.byref(hdr), ctypes.sizeof(hdr))
+                except Exception:
+                    pass
+            winmm.waveInClose(h_wave_in)
+            with self._lock:
+                self._capturing = False
+                self._level = 0.0
+
+
+def _compute_pcm16_rms(data: bytes) -> float:
+    """Compute normalized [0..1] RMS level from mono 16-bit PCM bytes."""
+    if len(data) < 2:
+        return 0.0
+    samples = array.array("h")
+    samples.frombytes(data[: len(data) - (len(data) % 2)])
+    if not samples:
+        return 0.0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return min(1.0, math.sqrt(mean_sq) / 16000.0)
+
+
+class PushToTalkVoiceInput(VoiceInputInterface):
+    """Push-to-talk VoiceInputInterface combining OS audio capture + pluggable recognizer."""
+
+    name = "winmm_ptt"
+
+    def __init__(
+        self,
+        capture: AudioCaptureBackend | None = None,
+        recognizer: RecognitionBackend | None = None,
+        device_index: int | None = None,
+        sample_rate: int = 16000,
+        max_seconds: float = 12.0,
+        muted: bool = False,
+    ) -> None:
+        self._capture: AudioCaptureBackend = capture or WinmmAudioCapture()
+        self._recognizer: RecognitionBackend = recognizer or NullRecognitionBackend()
+        self._device_index = device_index
+        self._sample_rate = sample_rate
+        self._max_seconds = max_seconds
+        self._muted = bool(muted)
+
+        self._lock = threading.RLock()
+        self._listening = False
+        self._processing = False
+
+    def is_available(self) -> bool:
+        return self._capture.is_available() and self._recognizer.is_available()
+
+    def capture_available(self) -> bool:
+        return self._capture.is_available()
+
+    @property
+    def is_listening(self) -> bool:
+        with self._lock:
+            return self._listening
+
+    @property
+    def is_processing(self) -> bool:
+        with self._lock:
+            return self._processing
+
+    @property
+    def is_muted(self) -> bool:
+        with self._lock:
+            return self._muted
+
+    @property
+    def audio_level(self) -> float:
+        return self._capture.audio_level if self.is_listening else 0.0
+
+    def set_muted(self, muted: bool) -> None:
+        with self._lock:
+            self._muted = bool(muted)
+        if muted:
+            self.stop()
+
+    def list_devices(self) -> list[AudioDeviceInfo]:
+        return self._capture.list_devices()
+
+    def select_device(self, device_index: int | None) -> bool:
+        if device_index is None:
+            with self._lock:
+                self._device_index = None
+            return True
+        devices = self._capture.list_devices()
+        if any(d.index == device_index for d in devices):
+            with self._lock:
+                self._device_index = device_index
+            return True
+        return False
+
+    def status_message(self) -> str:
+        devs = self._capture.list_devices()
+        dev_str = f"{len(devs)} mic(s)"
+        if self._device_index is not None:
+            dev_str += f", selected=#{self._device_index}"
+        state = "muted" if self._muted else ("listening" if self._listening else ("processing" if self._processing else "idle"))
+        return f"STT({self.name}): {state} | {dev_str} | recognizer={self._recognizer.name} | {self._recognizer.status_message()}"
+
+    def start(self) -> None:
+        with self._lock:
+            if self._muted or self._listening or not self._capture.is_available():
+                return
+            self._listening = True
+            dev = self._device_index
+        try:
+            self._capture.start(dev, self._sample_rate, self._max_seconds)
+        except Exception as exc:
+            logger.warning("Failed starting push-to-talk capture: %s", exc)
+            with self._lock:
+                self._listening = False
+
+    def stop_and_transcribe(self) -> VoiceTranscript | None:
+        with self._lock:
+            if not self._listening:
+                return None
+            self._listening = False
+            self._processing = True
+        try:
+            pcm = self._capture.stop()
+            if not pcm:
+                return VoiceTranscript(text="", error="No audio captured (mic may be silent or unavailable).")
+            return self._recognizer.transcribe(pcm, sample_rate=self._sample_rate)
+        finally:
+            with self._lock:
+                self._processing = False
+
+    def listen_once(self, timeout_seconds: float = 5.0) -> VoiceTranscript | None:
+        if self.is_muted or not self.capture_available():
+            return None
+        self.start()
+        time.sleep(max(0.1, min(timeout_seconds, self._max_seconds)))
+        return self.stop_and_transcribe()
+
+    def stop(self) -> None:
+        with self._lock:
+            was_listening = self._listening
+            self._listening = False
+            self._processing = False
+        if was_listening:
+            self._capture.cancel()
+
+
+def create_stt_backend(settings: VoiceSettings) -> VoiceInputInterface:
+    """Create the configured push-to-talk STT backend lazily without downloading models."""
+    if not settings.enabled or settings.stt_backend.lower() == "null":
+        return NullVoiceInput(muted=settings.stt_muted)
+    if settings.stt_backend.lower() == "winmm_ptt" and sys.platform.startswith("win"):
+        return PushToTalkVoiceInput(
+            device_index=settings.stt_device_index,
+            sample_rate=settings.stt_sample_rate,
+            max_seconds=settings.stt_max_seconds,
+            muted=settings.stt_muted,
+        )
+    return NullVoiceInput(muted=settings.stt_muted)

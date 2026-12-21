@@ -1,4 +1,4 @@
-"""Allowlisted task execution engine — zero unrestricted shell execution."""
+"""Allowlisted task execution engine protected by centralized PermissionPolicy."""
 
 from __future__ import annotations
 
@@ -11,8 +11,16 @@ from typing import Callable
 from korusuke.config import AppLaunchSpec
 from korusuke.emotion import EmotionEngine
 from korusuke.memory import MemoryManager
-from korusuke.models import Emotion, PersonalityMode, TaskCommand, TaskName, TaskResult
+from korusuke.models import (
+    Emotion,
+    PermissionLevel,
+    PersonalityMode,
+    TaskCommand,
+    TaskName,
+    TaskResult,
+)
 from korusuke.personality import PersonalityEngine
+from korusuke.security import PendingAction, PermissionPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +48,7 @@ def _default_launcher(argv: list[str]) -> None:
 
 
 class TaskExecutionEngine:
-    """Executes strictly allowlisted robot tasks safely."""
+    """Executes strictly allowlisted robot tasks gated by PermissionPolicy."""
 
     def __init__(
         self,
@@ -49,6 +57,7 @@ class TaskExecutionEngine:
         personality_engine: PersonalityEngine,
         approved_apps: dict[str, AppLaunchSpec] | None = None,
         launcher: LauncherFunc | None = None,
+        policy: PermissionPolicy | None = None,
     ) -> None:
         self._memory = memory
         self._emotion = emotion_engine
@@ -57,13 +66,76 @@ class TaskExecutionEngine:
             k.lower(): v for k, v in (approved_apps or {}).items()
         }
         self._launcher: LauncherFunc = launcher or _default_launcher
+        self.policy: PermissionPolicy = policy or PermissionPolicy(
+            approved_apps=set(self._approved_apps.keys())
+        )
 
     @property
     def approved_app_names(self) -> list[str]:
         return sorted(self._approved_apps.keys())
 
-    def execute(self, command: TaskCommand) -> TaskResult:
-        """Dispatch an allowlisted TaskCommand and return a structured TaskResult."""
+    def list_pending_confirmations(self) -> list[PendingAction]:
+        return self.policy.list_pending()
+
+    def confirm_action(self, confirmation_id: str) -> TaskResult:
+        """Explicit user approval path — executes a previously queued confirmation-required action."""
+        pending = self.policy.pop_confirmation(confirmation_id)
+        if pending is None:
+            return TaskResult(
+                ok=False,
+                task="confirm",
+                status="rejected",
+                permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                message=f"No pending confirmation found for ID '{confirmation_id}' (may be expired).",
+            )
+        return self.execute(pending.command, user_confirmed=True)
+
+    def cancel_action(self, confirmation_id: str) -> TaskResult:
+        pending = self.policy.pop_confirmation(confirmation_id)
+        if pending is None:
+            return TaskResult(
+                ok=False,
+                task="cancel",
+                status="rejected",
+                message=f"No pending confirmation found for ID '{confirmation_id}'.",
+            )
+        return TaskResult(
+            ok=True,
+            task="cancel",
+            status="rejected",
+            permission=self.policy.classify(pending.command.name),
+            message=f"Cancelled pending action [{pending.id}]: {pending.summary}",
+        )
+
+    def execute(self, command: TaskCommand, user_confirmed: bool = False) -> TaskResult:
+        """Evaluate command against centralized PermissionPolicy before dispatching."""
+        decision = self.policy.evaluate(command, user_confirmed=user_confirmed)
+        task_str = command.name.value if isinstance(command.name, TaskName) else str(command.name)
+
+        if not decision.allowed:
+            if decision.requires_confirmation:
+                summary = self._summarize_command(command.name, decision.sanitized_args)
+                pending = self.policy.enqueue_confirmation(command, decision.sanitized_args, summary)
+                return TaskResult(
+                    ok=False,
+                    task=task_str,
+                    status="pending_confirmation",
+                    permission=decision.level,
+                    confirmation_id=pending.id,
+                    message=(
+                        f"Confirmation required [{pending.id}] for '{summary}'. "
+                        f"Run '/confirm {pending.id}' to approve or '/cancel {pending.id}' to reject."
+                    ),
+                )
+            logger.warning("Policy rejected task '%s' (source=%s): %s", task_str, command.source, decision.reason)
+            return TaskResult(
+                ok=False,
+                task=task_str,
+                status="rejected",
+                permission=decision.level,
+                message=decision.reason,
+            )
+
         handler_map = {
             TaskName.GET_DATETIME: self._get_datetime,
             TaskName.ADD_REMINDER: self._add_reminder,
@@ -73,19 +145,43 @@ class TaskExecutionEngine:
             TaskName.OPEN_APP: self._open_app,
             TaskName.SET_EXPRESSION: self._set_expression,
             TaskName.SET_PERSONALITY: self._set_personality,
+            TaskName.RESET_MEMORY: self._reset_memory,
         }
         handler = handler_map.get(command.name)
         if handler is None:
-            return TaskResult(ok=False, task=str(command.name), message="Task is not allowlisted.")
+            return TaskResult(
+                ok=False,
+                task=task_str,
+                status="rejected",
+                permission=PermissionLevel.PROHIBITED,
+                message="Task is not allowlisted.",
+            )
         try:
-            return handler(command.args)
+            result = handler(decision.sanitized_args)
+            result.permission = decision.level
+            result.status = "executed" if result.ok else "failed"
+            return result
         except Exception as exc:
-            logger.exception("Task execution failed for %s", command.name.value)
-            return TaskResult(ok=False, task=command.name.value, message=f"Task failed: {exc}")
+            logger.exception("Task execution failed for %s", task_str)
+            return TaskResult(
+                ok=False,
+                task=task_str,
+                status="failed",
+                permission=decision.level,
+                message=f"Task failed: {exc}",
+            )
+
+    @staticmethod
+    def _summarize_command(name: TaskName, args: dict) -> str:
+        if name == TaskName.DELETE_REMINDER:
+            return f"delete reminder #{args.get('id')}"
+        if name == TaskName.RESET_MEMORY:
+            return "permanently reset ALL persistent memory"
+        return f"{name.value}({args})"
 
     def _get_datetime(self, args: dict) -> TaskResult:
         now = datetime.now()
-        formatted = now.strftime("%A, %d %B %Y — %I:%M:%S %p")
+        formatted = now.strftime("%A, %d %B %Y - %I:%M:%S %p")
         return TaskResult(
             ok=True,
             task=TaskName.GET_DATETIME.value,
@@ -94,12 +190,7 @@ class TaskExecutionEngine:
         )
 
     def _add_reminder(self, args: dict) -> TaskResult:
-        text = str(args.get("text", "")).strip()
-        if not text:
-            return TaskResult(ok=False, task=TaskName.ADD_REMINDER.value, message="Reminder text is required.")
-        due_at = args.get("due_at")
-        due_str = str(due_at).strip() if due_at else None
-        record = self._memory.add_reminder(text=text[:240], due_at=due_str)
+        record = self._memory.add_reminder(text=args["text"], due_at=args.get("due_at"))
         suffix = f" (due: {record.due_at})" if record.due_at else ""
         return TaskResult(
             ok=True,
@@ -109,8 +200,7 @@ class TaskExecutionEngine:
         )
 
     def _list_reminders(self, args: dict) -> TaskResult:
-        include_done = bool(args.get("include_done", False))
-        records = self._memory.list_reminders(include_done=include_done)
+        records = self._memory.list_reminders(include_done=bool(args.get("include_done", False)))
         if not records:
             return TaskResult(
                 ok=True,
@@ -130,11 +220,7 @@ class TaskExecutionEngine:
         )
 
     def _complete_reminder(self, args: dict) -> TaskResult:
-        raw_id = args.get("id")
-        try:
-            rid = int(raw_id)
-        except (TypeError, ValueError):
-            return TaskResult(ok=False, task=TaskName.COMPLETE_REMINDER.value, message="Valid reminder ID required.")
+        rid = int(args["id"])
         updated = self._memory.complete_reminder(rid)
         if not updated:
             return TaskResult(ok=False, task=TaskName.COMPLETE_REMINDER.value, message=f"Reminder #{rid} not found.")
@@ -146,11 +232,7 @@ class TaskExecutionEngine:
         )
 
     def _delete_reminder(self, args: dict) -> TaskResult:
-        raw_id = args.get("id")
-        try:
-            rid = int(raw_id)
-        except (TypeError, ValueError):
-            return TaskResult(ok=False, task=TaskName.DELETE_REMINDER.value, message="Valid reminder ID required.")
+        rid = int(args["id"])
         deleted = self._memory.delete_reminder(rid)
         if not deleted:
             return TaskResult(ok=False, task=TaskName.DELETE_REMINDER.value, message=f"Reminder #{rid} not found.")
@@ -161,15 +243,16 @@ class TaskExecutionEngine:
             data={"id": rid},
         )
 
+    def _reset_memory(self, args: dict) -> TaskResult:
+        self._memory.reset_all()
+        return TaskResult(
+            ok=True,
+            task=TaskName.RESET_MEMORY.value,
+            message="All persistent memory has been reset.",
+        )
+
     def _open_app(self, args: dict) -> TaskResult:
-        app_name = str(args.get("app", "")).strip().lower()
-        if not app_name or app_name not in self._approved_apps:
-            allowed = ", ".join(self.approved_app_names) or "none"
-            return TaskResult(
-                ok=False,
-                task=TaskName.OPEN_APP.value,
-                message=f"'{app_name or 'unknown'}' is not an approved app. Allowed: {allowed}",
-            )
+        app_name = args["app"]
         spec = self._approved_apps[app_name]
         argv = getattr(spec, _platform_key(), [])
         if not argv:
@@ -194,19 +277,10 @@ class TaskExecutionEngine:
         )
 
     def _set_expression(self, args: dict) -> TaskResult:
-        raw = str(args.get("emotion", "")).strip().lower()
-        try:
-            emo = Emotion(raw)
-        except ValueError:
-            allowed = ", ".join(e.value for e in Emotion)
-            return TaskResult(
-                ok=False,
-                task=TaskName.SET_EXPRESSION.value,
-                message=f"Unknown expression '{raw}'. Allowed: {allowed}",
-            )
+        emo = Emotion(args["emotion"])
         duration = args.get("duration_seconds")
         manual = bool(args.get("manual", True))
-        self._emotion.set_emotion(emo, duration_seconds=float(duration) if duration else None, manual=manual)
+        self._emotion.set_emotion(emo, duration_seconds=duration, manual=manual)
         return TaskResult(
             ok=True,
             task=TaskName.SET_EXPRESSION.value,
@@ -215,16 +289,7 @@ class TaskExecutionEngine:
         )
 
     def _set_personality(self, args: dict) -> TaskResult:
-        raw = str(args.get("mode", "")).strip().lower()
-        try:
-            mode = PersonalityMode(raw)
-        except ValueError:
-            allowed = ", ".join(m.value for m in PersonalityMode)
-            return TaskResult(
-                ok=False,
-                task=TaskName.SET_PERSONALITY.value,
-                message=f"Unknown personality '{raw}'. Allowed: {allowed}",
-            )
+        mode = PersonalityMode(args["mode"])
         persist = bool(args.get("persist", True))
         profile = self._personality.set_mode(mode, persist=persist)
         return TaskResult(

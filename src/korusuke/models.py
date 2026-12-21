@@ -42,21 +42,35 @@ class TaskName(str, Enum):
     OPEN_APP = "open_app"
     SET_EXPRESSION = "set_expression"
     SET_PERSONALITY = "set_personality"
+    RESET_MEMORY = "reset_memory"
+
+
+class PermissionLevel(str, Enum):
+    """Centralized tool permission classification."""
+
+    READ_ONLY = "read_only"
+    LOW_RISK = "low_risk"
+    CONFIRMATION_REQUIRED = "confirmation_required"
+    PROHIBITED = "prohibited"
 
 
 class TaskCommand(BaseModel):
-    """Validated structured command request."""
+    """Validated structured command request (treated as untrusted when proposed by an AI)."""
 
     name: TaskName
     args: dict[str, Any] = Field(default_factory=dict)
+    source: Literal["user", "ai", "system"] = "user"
 
 
 class TaskResult(BaseModel):
-    """Outcome of running an allowlisted task."""
+    """Outcome of evaluating or executing an allowlisted task."""
 
     ok: bool
     task: str
     message: str
+    status: Literal["executed", "pending_confirmation", "rejected", "failed"] = "executed"
+    permission: PermissionLevel = PermissionLevel.LOW_RISK
+    confirmation_id: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -110,3 +124,5 @@ class TurnResult(BaseModel):
     provider: str = "mock"
     latency_ms: float = 0.0
     error: str | None = None
+    pending_confirmations: list[str] = Field(default_factory=list)
+    pending_consents: list[str] = Field(default_factory=list)

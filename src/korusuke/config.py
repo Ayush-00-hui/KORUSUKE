@@ -119,10 +119,33 @@ class UISettings(BaseModel):
     theme: ThemeSettings = Field(default_factory=ThemeSettings)
 
 
+class PrivacySettings(BaseModel):
+    log_conversations: bool = True
+    require_consent_for_sensitive: bool = True
+    secret_redaction: bool = True
+    provider_memory_sharing: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "mock": True,
+            "ollama": True,
+            "remote": False,
+            "dgx_spark": False,
+            "cloud": False,
+        }
+    )
+
+
 class VoiceSettings(BaseModel):
-    enabled: bool = False
-    stt_backend: str = "null"
-    tts_backend: str = "null"
+    enabled: bool = True
+    stt_backend: str = "winmm_ptt"  # null | winmm_ptt | future: vosk | faster-whisper
+    stt_device_index: int | None = None
+    stt_muted: bool = False
+    stt_sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    stt_max_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
+    tts_backend: str = "auto"  # auto | windows_sapi | null
+    tts_voice: str | None = None
+    tts_rate: int = Field(default=0, ge=-10, le=10)
+    tts_volume: int = Field(default=85, ge=0, le=100)
+    tts_muted: bool = False
 
 
 class LoggingSettings(BaseModel):
@@ -140,6 +163,7 @@ class AppConfig(BaseModel):
     personality: PersonalitySettings = Field(default_factory=PersonalitySettings)
     ai: AISettings = Field(default_factory=AISettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    privacy: PrivacySettings = Field(default_factory=PrivacySettings)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)

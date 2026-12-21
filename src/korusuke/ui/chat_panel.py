@@ -164,15 +164,17 @@ class ChatPanel:
             f"FACE: {status.get('emotion', 'idle').upper()}",
             f"MODE: {status.get('personality', 'friendly').upper()}",
             f"AI: {status.get('provider', 'mock').upper()}",
-            f"VOICE: {status.get('voice', 'off').upper()}",
+            f"TTS: {status.get('tts', 'off').upper()}",
+            f"MIC: {status.get('mic', 'off').upper()}",
             f"{int(fps)} FPS",
         ]
         x = rect.right - 14
         for text in reversed(pills):
-            rendered = self.font_small.render(text, True, self.text_muted)
+            color = self.cyan if ("LIVE" in text or "SPEAK" in text) else self.text_muted
+            rendered = self.font_small.render(text, True, color)
             x -= rendered.get_width()
             surface.blit(rendered, (x, rect.centery - rendered.get_height() // 2))
-            x -= 18
+            x -= 16
 
     def draw(
         self,
@@ -180,6 +182,7 @@ class ChatPanel:
         rect: pygame.Rect,
         dt: float,
         busy: bool = False,
+        listening: bool = False,
     ) -> None:
         self._cursor_timer += dt
         surface.fill(self.panel_bg, rect)
@@ -202,7 +205,7 @@ class ChatPanel:
             rect.width - pad_x * 2,
             max(10, input_rect.top - rect.top - 18),
         )
-        self._draw_messages(surface, hist_rect, busy)
+        self._draw_messages(surface, hist_rect, busy, listening)
 
         # Input field.
         border_color = self.cyan if self.input_focused else self.border
@@ -237,7 +240,7 @@ class ChatPanel:
 
         surface.set_clip(prev_clip)
 
-    def _draw_messages(self, surface: pygame.Surface, rect: pygame.Rect, busy: bool) -> None:
+    def _draw_messages(self, surface: pygame.Surface, rect: pygame.Rect, busy: bool, listening: bool = False) -> None:
         line_h = self.font.get_linesize()
         max_bubble_w = int(rect.width * 0.78)
         pad_x = 11
@@ -247,7 +250,9 @@ class ChatPanel:
         blocks: list[tuple[str, list[str], int, int, str | None]] = []
         total_h = 0
         items = list(self.entries)
-        if busy:
+        if listening:
+            items.append(ChatEntry(role="assistant", text="Listening... (press F10 to stop)", emotion="listening"))
+        elif busy:
             items.append(ChatEntry(role="assistant", text="Thinking...", emotion="thinking"))
 
         for entry in items:
