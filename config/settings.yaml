@@ -120,7 +120,17 @@ voice:
   stt_max_seconds: 12.0
   stt_silence_rms: 0.012
   stt_min_confidence: 0.25
+  stt_end_silence_seconds: 1.1
+  vad_sensitivity: 0.6
   echo_guard_seconds: 0.35
+  wake_word_enabled: false
+  wake_phrase: "hey korusuke"
+  wake_sensitivity: 0.65
+  wake_cooldown_seconds: 2.5
+  continuous_mode: false
+  conversation_timeout_seconds: 20.0
+  store_raw_audio: false
+  cloud_audio_upload: false
   tts_backend: "auto"
   tts_voice: null
   tts_rate: 0

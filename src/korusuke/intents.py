@@ -21,6 +21,40 @@ class IntentMatch:
     action_data: dict[str, str] = field(default_factory=dict)
     reply: str = ""
     clarification: bool = False
+    confidence: float = 0.9
+
+
+# Common Hindi/Hinglish -> normalized English aliases (lightweight deterministic normalization).
+_HINGLISH_ALIASES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:gaana|gana)\s+band\s+karo\b", re.IGNORECASE), "stop music"),
+    (re.compile(r"\bmusic\s+band\s+karo\b", re.IGNORECASE), "stop music"),
+    (re.compile(r"\b(?:gaana|gana)\s+roko\b", re.IGNORECASE), "pause music"),
+    (re.compile(r"\b(?:gaana|gana)\s+(?:chalao|bajao)\b", re.IGNORECASE), "play music"),
+    (re.compile(r"\bmusic\s+(?:chalao|bajao)\b", re.IGNORECASE), "play music"),
+    (re.compile(r"\bagla\s+(?:gaana|gana)\b", re.IGNORECASE), "next song"),
+    (re.compile(r"\bpichla\s+(?:gaana|gana)\b", re.IGNORECASE), "previous song"),
+    (re.compile(r"\bawaaz\s+band\s+karo\b", re.IGNORECASE), "mute volume"),
+    (re.compile(r"\bawaaz\b", re.IGNORECASE), "volume"),
+    (re.compile(r"\b(?:samay|waqt)\s+(?:kya\s+hua(?:\s+hai)?|batao)\b", re.IGNORECASE), "what is the time"),
+    (re.compile(r"\btime\s+kya\s+hua(?:\s+hai)?\b", re.IGNORECASE), "what is the time"),
+    (re.compile(r"\bpadhai\s+shuru\s+karo\b", re.IGNORECASE), "start a 45-minute study session"),
+    (re.compile(r"\bpadhai\s+band\s+karo\b", re.IGNORECASE), "stop my study session"),
+    (re.compile(r"\bmera\s+kaam\s+dikhao\b", re.IGNORECASE), "show my pending tasks"),
+    (re.compile(r"\bso\s+jao\b", re.IGNORECASE), "go to sleep"),
+    (re.compile(r"\buth\s+jao\b", re.IGNORECASE), "wake up"),
+]
+
+
+def normalize_hinglish(text: str) -> tuple[str, bool]:
+    """Normalize common Hindi/Hinglish phrases into canonical English equivalents."""
+    out = text.strip()
+    changed = False
+    for pattern, repl in _HINGLISH_ALIASES:
+        new_out, count = pattern.subn(repl, out)
+        if count > 0:
+            changed = True
+            out = new_out
+    return out, changed
 
 
 _TIME_RE = re.compile(
@@ -72,6 +106,10 @@ _EMAIL_COMPOSE_RE = re.compile(
     r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?(.+?)\s+(?:about|regarding|for)\s+(.+)",
     re.IGNORECASE,
 )
+_EMAIL_COMPOSE_NO_TOPIC_RE = re.compile(
+    r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?([a-zA-Z0-9._@ -]+?)\s*[.?!]*$",
+    re.IGNORECASE,
+)
 _EMAIL_COMPOSE_SIMPLE_RE = re.compile(r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\b", re.IGNORECASE)
 _WA_HI_RE = re.compile(
     r"\b([a-zA-Z][a-zA-Z0-9_ -]{0,28}?)\s+ko\s+(?:whatsapp\s+)?message\s+(?:likho|bhejo|draft karo)\s+(?:ki\s+)?(.+)",
@@ -103,9 +141,11 @@ class OfflineIntentEngine:
         self._projects = sorted({p.lower() for p in (projects or [])})
 
     def match(self, text: str) -> IntentMatch | None:
-        cleaned = text.strip()
-        if not cleaned:
+        raw = text.strip()
+        if not raw:
             return None
+        cleaned, was_normalized = normalize_hinglish(raw)
+        conf_base = 0.86 if was_normalized else 0.94
         low = cleaned.lower().strip("?!. ")
 
         # 0. Emergency stop
@@ -125,12 +165,23 @@ class OfflineIntentEngine:
             return IntentMatch(
                 intent="compose_email",
                 action_data={"recipient": m_em.group(1).strip(" ."), "topic": m_em.group(2).strip(" .")},
+                confidence=conf_base,
+            )
+        m_em_nt = _EMAIL_COMPOSE_NO_TOPIC_RE.search(cleaned)
+        if m_em_nt:
+            return IntentMatch(
+                intent="compose_email_need_topic",
+                action_data={"recipient": m_em_nt.group(1).strip(" .")},
+                reply="What should the email be about?",
+                clarification=True,
+                confidence=0.82,
             )
         if _EMAIL_COMPOSE_SIMPLE_RE.search(cleaned) and "to " not in low:
             return IntentMatch(
                 intent="compose_email_clarify",
                 clarification=True,
                 reply="Who should I email, and what is it about? Example: 'Compose an email to my professor about my project.'",
+                confidence=0.60,
             )
         m_wa = _WA_HI_RE.search(cleaned) or _WA_EN_RE.search(cleaned)
         if m_wa:
@@ -165,6 +216,7 @@ class OfflineIntentEngine:
                     "minutes": m_study.group(1),
                     "label": (m_study.group(2) or "Study session").strip(" ."),
                 },
+                confidence=conf_base,
             )
         if _STUDY_STOP_RE.search(cleaned):
             return IntentMatch(intent="study_stop")
@@ -291,6 +343,7 @@ class OfflineIntentEngine:
             return IntentMatch(
                 intent="get_datetime",
                 commands=[TaskCommand(name=TaskName.GET_DATETIME, source="user")],
+                confidence=conf_base,
             )
 
         # 8. System monitoring (read-only)
@@ -326,6 +379,7 @@ class OfflineIntentEngine:
             return IntentMatch(
                 intent="music_stop",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "stop"}, source="user")],
+                confidence=conf_base,
             )
         if _MUSIC_PAUSE_RE.search(cleaned):
             return IntentMatch(

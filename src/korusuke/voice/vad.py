@@ -1,0 +1,153 @@
+"""Lightweight pure-Python VAD, noise-floor tracking, endpoint detection, and ring buffer."""
+
+from __future__ import annotations
+
+import array
+import math
+import threading
+import time
+from collections import deque
+
+
+def pcm16_rms(data: bytes) -> float:
+    """Normalized [0..1] RMS level from mono 16-bit PCM bytes."""
+    if len(data) < 2:
+        return 0.0
+    usable = data[: len(data) - (len(data) % 2)]
+    samples = array.array("h")
+    samples.frombytes(usable)
+    if not samples:
+        return 0.0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return min(1.0, math.sqrt(mean_sq) / 16000.0)
+
+
+class AudioRingBuffer:
+    """Bounded in-memory circular PCM buffer (never persists raw audio to disk)."""
+
+    def __init__(self, sample_rate: int = 16000, max_seconds: float = 12.0) -> None:
+        self.sample_rate = max(8000, sample_rate)
+        self.max_bytes = max(3200, int(self.sample_rate * 2 * max(1.0, max_seconds)))
+        self._chunks: deque[bytes] = deque()
+        self._size = 0
+        self._lock = threading.RLock()
+
+    @property
+    def byte_count(self) -> int:
+        with self._lock:
+            return self._size
+
+    @property
+    def duration_seconds(self) -> float:
+        with self._lock:
+            return self._size / float(self.sample_rate * 2)
+
+    def push(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        with self._lock:
+            self._chunks.append(chunk)
+            self._size += len(chunk)
+            while self._size > self.max_bytes and self._chunks:
+                dropped = self._chunks.popleft()
+                self._size -= len(dropped)
+
+    def drain(self) -> bytes:
+        with self._lock:
+            data = b"".join(self._chunks)
+            self._chunks.clear()
+            self._size = 0
+            return data
+
+    def clear(self) -> None:
+        with self._lock:
+            self._chunks.clear()
+            self._size = 0
+
+
+class VoiceActivityDetector:
+    """Adaptive RMS Voice Activity Detector with noise-burst rejection and endpointing."""
+
+    def __init__(
+        self,
+        sensitivity: float = 0.6,
+        end_silence_seconds: float = 1.1,
+        min_speech_seconds: float = 0.18,
+        max_utterance_seconds: float = 12.0,
+        base_noise_floor: float = 0.008,
+        clock=time.monotonic,
+    ) -> None:
+        self._sensitivity = max(0.0, min(1.0, float(sensitivity)))
+        self.end_silence_seconds = max(0.3, float(end_silence_seconds))
+        self.min_speech_seconds = max(0.05, float(min_speech_seconds))
+        self.max_utterance_seconds = max(1.0, float(max_utterance_seconds))
+        self._noise_floor = max(0.002, float(base_noise_floor))
+        self._clock = clock
+
+        self._speech_active = False
+        self._speech_started_at: float | None = None
+        self._last_voice_at: float | None = None
+        self._capture_started_at: float | None = None
+
+    @property
+    def sensitivity(self) -> float:
+        return self._sensitivity
+
+    @sensitivity.setter
+    def sensitivity(self, value: float) -> None:
+        self._sensitivity = max(0.0, min(1.0, float(value)))
+
+    @property
+    def noise_floor(self) -> float:
+        return self._noise_floor
+
+    @property
+    def speech_threshold(self) -> float:
+        # Higher sensitivity -> smaller multiplier over noise floor.
+        margin = 0.006 + (1.0 - self._sensitivity) * 0.045
+        return max(0.008, self._noise_floor * (1.8 + (1.0 - self._sensitivity) * 2.2) + margin)
+
+    def reset(self) -> None:
+        now = self._clock()
+        self._speech_active = False
+        self._speech_started_at = None
+        self._last_voice_at = None
+        self._capture_started_at = now
+
+    def process_chunk(self, pcm16_chunk: bytes) -> str:
+        """Process one PCM16 chunk and return event: 'silence' | 'speech' | 'endpoint' | 'timeout'."""
+        now = self._clock()
+        if self._capture_started_at is None:
+            self._capture_started_at = now
+
+        if (now - self._capture_started_at) >= self.max_utterance_seconds:
+            return "timeout"
+
+        rms = pcm16_rms(pcm16_chunk)
+        thresh = self.speech_threshold
+
+        if rms >= thresh:
+            if not self._speech_active:
+                self._speech_active = True
+                self._speech_started_at = now
+            self._last_voice_at = now
+            return "speech"
+
+        # Slowly adapt noise floor only during non-speech chunks (prevents drift during loud talking).
+        if not self._speech_active:
+            self._noise_floor = max(0.002, min(0.08, self._noise_floor * 0.92 + rms * 0.08))
+            return "silence"
+
+        # Trailing silence after active speech -> check endpoint vs. short noise burst.
+        speech_dur = (self._last_voice_at - self._speech_started_at) if (self._last_voice_at and self._speech_started_at) else 0.0
+        silent_for = (now - self._last_voice_at) if self._last_voice_at else 0.0
+        if silent_for >= self.end_silence_seconds:
+            if speech_dur >= self.min_speech_seconds:
+                return "endpoint"
+            # Reject brief noise click/cough and keep waiting cleanly.
+            self._speech_active = False
+            self._speech_started_at = None
+            self._last_voice_at = None
+            return "silence"
+
+        return "speech"
