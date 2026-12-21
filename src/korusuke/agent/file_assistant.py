@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -148,6 +149,7 @@ class ScopedFileAssistant:
             if ext_filter not in self.allowed_extensions:
                 return []
 
+        tokens = [tok for tok in re.split(r"[\s_\-]+", q) if tok] if q else []
         results: list[dict[str, str]] = []
         scanned = 0
         max_results = max(1, min(50, int(limit)))
@@ -171,7 +173,8 @@ class ScopedFileAssistant:
                         continue
                     if ext_filter and ext != ext_filter:
                         continue
-                    if q and q not in fname.lower():
+                    low_name = fname.lower()
+                    if tokens and not all(tok in low_name for tok in tokens):
                         continue
                     ok, resolved = self.is_within_scope(full)
                     if not ok or not isinstance(resolved, Path):

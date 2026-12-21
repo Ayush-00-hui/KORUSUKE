@@ -92,7 +92,7 @@ _PROJECT_EN_RE = re.compile(r"\bopen\s+(?:my\s+)?([a-zA-Z0-9_-]+)?\s*project\b",
 _PROJECT_HI_RE = re.compile(r"\b([a-zA-Z0-9_-]+)\s+project\s+(?:kholo|khol do)\b", re.IGNORECASE)
 
 # Local file search (English & Hinglish)
-_FIND_EN_RE = re.compile(r"\b(?:find|search|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?$", re.IGNORECASE)
+_FIND_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:find|search|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?$", re.IGNORECASE)
 _FIND_HI_RE = re.compile(r"\b(.+?)\s+(?:dhundo|search karo|khojo)\b", re.IGNORECASE)
 
 _OPEN_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch)\s*([a-zA-Z0-9_.-]*)\s*$", re.IGNORECASE)

@@ -1,12 +1,15 @@
-"""Lightweight SQLite persistent memory manager."""
+"""Extended SQLite persistent memory manager (Phase 2.0: facts, projects, routines, summaries, audit, retrieval)."""
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from korusuke.comms.models import (
     CommChannel,
@@ -20,13 +23,19 @@ from korusuke.models import ChatMessage, Emotion, ReminderRecord
 
 logger = logging.getLogger(__name__)
 
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _tokenize(text: str) -> set[str]:
+    return {t for t in _TOKEN_RE.findall(text.lower()) if len(t) >= 2}
+
+
 class MemoryManager:
-    """Thread-safe SQLite storage for conversations, preferences, facts, and reminders."""
+    """Thread-safe SQLite storage for conversations, preferences, facts, projects, routines, and reminders."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -52,6 +61,13 @@ class MemoryManager:
                     timestamp TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS conversation_summaries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    summary TEXT NOT NULL,
+                    up_to_message_id INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS preferences (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
@@ -61,7 +77,32 @@ class MemoryManager:
                 CREATE TABLE IF NOT EXISTS saved_info (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'fact',
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS projects (
+                    name TEXT PRIMARY KEY,
+                    path TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    is_main INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS routines (
+                    name TEXT PRIMARY KEY,
+                    trigger_phrase TEXT NOT NULL DEFAULT '',
+                    steps_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS action_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    details TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS reminders (
@@ -113,19 +154,23 @@ class MemoryManager:
                 );
                 """
             )
-            # Safe idempotent schema migration for existing Phase 1 / 1.1 databases.
             cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reminders)").fetchall()}
             if "cancelled" not in cols:
                 self._conn.execute("ALTER TABLE reminders ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
             if "notified" not in cols:
                 self._conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+
+            info_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(saved_info)").fetchall()}
+            if "category" not in info_cols:
+                self._conn.execute("ALTER TABLE saved_info ADD COLUMN category TEXT NOT NULL DEFAULT 'fact'")
+
             self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
-    # --- Conversation history ---
+    # --- Conversation history & summaries ---
 
     def add_message(self, role: str, content: str, emotion: Emotion | None = None) -> ChatMessage:
         ts = _now_iso()
@@ -164,9 +209,31 @@ class MemoryManager:
             )
         return messages
 
+    def count_messages(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0])
+
+    def save_summary(self, summary: str, up_to_message_id: int = 0) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversation_summaries (summary, up_to_message_id, created_at) VALUES (?, ?, ?)",
+                (summary.strip()[:1000], int(up_to_message_id), _now_iso()),
+            )
+            self._conn.commit()
+
+    def get_latest_summary(self) -> tuple[str, int] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT summary, up_to_message_id FROM conversation_summaries ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        return str(row["summary"]), int(row["up_to_message_id"])
+
     def clear_conversations(self) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM conversations")
+            self._conn.execute("DELETE FROM conversation_summaries")
             self._conn.commit()
             return cur.rowcount
 
@@ -204,20 +271,30 @@ class MemoryManager:
             self._conn.commit()
             return cur.rowcount > 0
 
-    # --- Explicitly saved info ---
+    # --- Explicitly saved info / facts ---
 
-    def save_info(self, key: str, value: str) -> None:
+    def save_info(self, key: str, value: str, category: str = "fact") -> None:
         clean_key = key.strip().lower()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO saved_info (key, value, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                INSERT INTO saved_info (key, value, category, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, category=excluded.category, updated_at=excluded.updated_at
                 """,
-                (clean_key, value.strip(), _now_iso()),
+                (clean_key, value.strip(), category.strip().lower() or "fact", _now_iso()),
             )
             self._conn.commit()
+
+    def update_info(self, key: str, value: str) -> bool:
+        clean_key = key.strip().lower()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE saved_info SET value = ?, updated_at = ? WHERE key = ?",
+                (value.strip(), _now_iso(), clean_key),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def get_info(self, key: str) -> str | None:
         with self._lock:
@@ -237,6 +314,193 @@ class MemoryManager:
             cur = self._conn.execute("DELETE FROM saved_info WHERE key = ?", (key.strip().lower(),))
             self._conn.commit()
             return cur.rowcount > 0
+
+    # --- Projects ---
+
+    def save_project(
+        self,
+        name: str,
+        path: str = "",
+        description: str = "",
+        is_main: bool = False,
+    ) -> None:
+        clean_name = name.strip().lower()
+        with self._lock:
+            if is_main:
+                self._conn.execute("UPDATE projects SET is_main = 0")
+                self._conn.execute(
+                    """
+                    INSERT INTO saved_info (key, value, category, updated_at)
+                    VALUES ('main_project', ?, 'project', ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                    """,
+                    (name.strip(), _now_iso()),
+                )
+            self._conn.execute(
+                """
+                INSERT INTO projects (name, path, description, is_main, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    path=CASE WHEN excluded.path != '' THEN excluded.path ELSE projects.path END,
+                    description=CASE WHEN excluded.description != '' THEN excluded.description ELSE projects.description END,
+                    is_main=CASE WHEN excluded.is_main = 1 THEN 1 ELSE projects.is_main END,
+                    updated_at=excluded.updated_at
+                """,
+                (clean_name, path.strip(), description.strip(), 1 if is_main else 0, _now_iso()),
+            )
+            self._conn.commit()
+
+    def get_main_project(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT name, path, description, is_main, updated_at FROM projects WHERE is_main = 1 LIMIT 1"
+            ).fetchone()
+        if row:
+            return dict(row)
+        fallback = self.get_info("main_project")
+        if fallback:
+            return {"name": fallback.strip().lower(), "path": "", "description": "", "is_main": 1}
+        return None
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, path, description, is_main, updated_at FROM projects ORDER BY is_main DESC, name ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_project(self, name: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM projects WHERE name = ?", (name.strip().lower(),))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # --- User-defined routines ---
+
+    def save_routine(self, name: str, steps: list[str], trigger_phrase: str = "") -> None:
+        clean_name = name.strip().lower()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO routines (name, trigger_phrase, steps_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET trigger_phrase=excluded.trigger_phrase, steps_json=excluded.steps_json
+                """,
+                (clean_name, trigger_phrase.strip().lower(), json.dumps(steps), _now_iso()),
+            )
+            self._conn.commit()
+
+    def get_routine(self, name_or_trigger: str) -> dict[str, Any] | None:
+        q = name_or_trigger.strip().lower()
+        with self._lock:
+            rows = self._conn.execute("SELECT name, trigger_phrase, steps_json, created_at FROM routines").fetchall()
+        for r in rows:
+            if r["name"] == q or (r["trigger_phrase"] and r["trigger_phrase"] == q):
+                return {
+                    "name": r["name"],
+                    "trigger_phrase": r["trigger_phrase"],
+                    "steps": json.loads(r["steps_json"]),
+                    "created_at": r["created_at"],
+                }
+        return None
+
+    def list_routines(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT name, trigger_phrase, steps_json, created_at FROM routines ORDER BY name").fetchall()
+        return [
+            {
+                "name": r["name"],
+                "trigger_phrase": r["trigger_phrase"],
+                "steps": json.loads(r["steps_json"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def delete_routine(self, name: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM routines WHERE name = ?", (name.strip().lower(),))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # --- Action Audit History ---
+
+    def log_action(self, action: str, source: str, status: str, details: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO action_audit (action, source, status, details, created_at) VALUES (?, ?, ?, ?, ?)",
+                (action[:80], source[:20], status[:32], details[:300], _now_iso()),
+            )
+            self._conn.commit()
+
+    def list_action_audit(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, action, source, status, details, created_at FROM action_audit ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Relevant Memory Retrieval & Inspection ---
+
+    def retrieve_relevant(self, query: str, limit: int = 6) -> list[str]:
+        """Lightweight lexical relevance retrieval over facts, preferences, projects, routines, and notes."""
+        q_tokens = _tokenize(query)
+        scored: list[tuple[float, str]] = []
+
+        for k, v in self.get_all_info().items():
+            tokens = _tokenize(f"{k} {v}")
+            overlap = len(q_tokens & tokens)
+            score = overlap * 2.0 + (0.5 if k in {"user_name", "main_project"} else 0.1)
+            if score > 0:
+                scored.append((score, f"[fact] {k}: {v}"))
+
+        for k, v in self.get_all_preferences().items():
+            tokens = _tokenize(f"{k} {v}")
+            overlap = len(q_tokens & tokens)
+            if overlap > 0 or not q_tokens:
+                scored.append((overlap * 1.8 + 0.2, f"[pref] {k}: {v}"))
+
+        for p in self.list_projects():
+            tokens = _tokenize(f"{p['name']} {p['description']} project main")
+            overlap = len(q_tokens & tokens)
+            if overlap > 0 or p.get("is_main"):
+                tag = " (main)" if p.get("is_main") else ""
+                scored.append((overlap * 2.2 + (0.8 if p.get("is_main") else 0.0), f"[project{tag}] {p['name']}: {p['path'] or p['description']}"))
+
+        for r in self.list_routines():
+            tokens = _tokenize(f"{r['name']} {r['trigger_phrase']} {' '.join(r['steps'])}")
+            overlap = len(q_tokens & tokens)
+            if overlap > 0:
+                scored.append((overlap * 2.0, f"[routine] {r['name']}: {', '.join(r['steps'])}"))
+
+        for n in self.list_notes()[:30]:
+            tokens = _tokenize(f"{n.title} {n.content}")
+            overlap = len(q_tokens & tokens)
+            if overlap > 0:
+                scored.append((overlap * 1.5, f"[note] {n.title}: {n.content[:120]}"))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        seen: set[str] = set()
+        results: list[str] = []
+        for _, line in scored:
+            if line not in seen:
+                seen.add(line)
+                results.append(line)
+            if len(results) >= limit:
+                break
+        return results
+
+    def inspect_all(self) -> dict[str, Any]:
+        """Structured inspection snapshot of personal memory (no raw secrets)."""
+        return {
+            "summary": self.summary(),
+            "saved_info": self.get_all_info(),
+            "preferences": self.get_all_preferences(),
+            "projects": self.list_projects(),
+            "routines": self.list_routines(),
+            "latest_summary": (self.get_latest_summary() or ("", 0))[0],
+        }
 
     # --- Reminders ---
 
@@ -544,14 +808,25 @@ class MemoryManager:
             "pending_tasks": int(todos),
         }
 
+    def extended_summary(self) -> dict[str, int]:
+        base = self.summary()
+        with self._lock:
+            base["projects"] = int(self._conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
+            base["routines"] = int(self._conn.execute("SELECT COUNT(*) FROM routines").fetchone()[0])
+        return base
+
     def reset_all(self) -> None:
-        """Delete all stored memory (conversations, preferences, saved info, reminders, contacts, drafts, tasks, notes)."""
+        """Delete all stored memory."""
         with self._lock:
             self._conn.executescript(
                 """
                 DELETE FROM conversations;
+                DELETE FROM conversation_summaries;
                 DELETE FROM preferences;
                 DELETE FROM saved_info;
+                DELETE FROM projects;
+                DELETE FROM routines;
+                DELETE FROM action_audit;
                 DELETE FROM reminders;
                 DELETE FROM contacts;
                 DELETE FROM message_drafts;
