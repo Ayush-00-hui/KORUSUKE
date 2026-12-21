@@ -93,8 +93,12 @@ class NullSpeechOutput(SpeechOutputInterface):
 
 def detect_optional_voice_backends() -> dict[str, bool]:
     """Check which optional STT/TTS packages and OS built-ins are available."""
-    candidates = ("pyttsx3", "edge_tts", "vosk", "faster_whisper", "sounddevice", "speech_recognition")
+    import shutil
+
+    candidates = ("pyttsx3", "edge_tts", "vosk", "faster_whisper", "sounddevice", "speech_recognition", "openwakeword", "pvporcupine")
     found = {pkg: importlib.util.find_spec(pkg) is not None for pkg in candidates}
+    found["piper"] = shutil.which("piper") is not None
+    found["windows_onecore"] = sys.platform.startswith("win")
     found["windows_sapi"] = sys.platform.startswith("win")
     found["winmm_capture"] = sys.platform.startswith("win")
     return found

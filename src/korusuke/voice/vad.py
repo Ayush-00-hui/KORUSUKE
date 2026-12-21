@@ -10,7 +10,7 @@ from collections import deque
 
 
 def pcm16_rms(data: bytes) -> float:
-    """Normalized [0..1] RMS level from mono 16-bit PCM bytes."""
+    """Normalized [0..1] AC RMS level from mono 16-bit PCM bytes (DC-offset removed)."""
     if len(data) < 2:
         return 0.0
     usable = data[: len(data) - (len(data) % 2)]
@@ -18,8 +18,51 @@ def pcm16_rms(data: bytes) -> float:
     samples.frombytes(usable)
     if not samples:
         return 0.0
-    mean_sq = sum(s * s for s in samples) / len(samples)
+    n = len(samples)
+    mean = sum(samples) / n
+    mean_sq = sum((s - mean) * (s - mean) for s in samples) / n
     return min(1.0, math.sqrt(mean_sq) / 16000.0)
+
+
+def pcm16_stats(data: bytes) -> dict[str, float]:
+    """Return raw/AC RMS, DC offset, and AC peak ratio for diagnostics."""
+    if len(data) < 2:
+        return {"raw_rms": 0.0, "ac_rms": 0.0, "dc_offset": 0.0, "ac_peak": 0.0}
+    usable = data[: len(data) - (len(data) % 2)]
+    samples = array.array("h")
+    samples.frombytes(usable)
+    if not samples:
+        return {"raw_rms": 0.0, "ac_rms": 0.0, "dc_offset": 0.0, "ac_peak": 0.0}
+    n = len(samples)
+    mean = sum(samples) / n
+    raw_rms = math.sqrt(sum(s * s for s in samples) / n) / 32768.0
+    ac_rms = math.sqrt(sum((s - mean) * (s - mean) for s in samples) / n) / 32768.0
+    ac_peak = max(abs(s - mean) for s in samples) / 32768.0
+    return {"raw_rms": raw_rms, "ac_rms": ac_rms, "dc_offset": mean, "ac_peak": ac_peak}
+
+
+def remove_dc_and_normalize_pcm16(data: bytes, target_peak: float = 0.72, max_gain: float = 8.0) -> bytes:
+    """Strip DC offset (fixes Realtek mic bias) and gently peak-normalize quiet speech."""
+    if len(data) < 2:
+        return data
+    usable = data[: len(data) - (len(data) % 2)]
+    samples = array.array("h")
+    samples.frombytes(usable)
+    if not samples:
+        return data
+    n = len(samples)
+    mean = sum(samples) / n
+    peak = max(abs(s - mean) for s in samples)
+    gain = 1.0
+    if peak > 64.0:
+        desired = (target_peak * 32767.0) / peak
+        # Only boost quiet signals (or attenuate clipping); cap gain to avoid amplifying hiss.
+        gain = max(0.5, min(max_gain, desired))
+    out = array.array(
+        "h",
+        (max(-32768, min(32767, int((s - mean) * gain))) for s in samples),
+    )
+    return out.tobytes()
 
 
 class AudioRingBuffer:

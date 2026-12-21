@@ -77,18 +77,19 @@ class RobotFaceRenderer:
         face_w = min(rect.width * 0.86, rect.height * 1.65)
         face_h = min(rect.height * 0.78, face_w * 0.62)
 
-        # Listening pulse rings.
+        # Listening pulse rings (react gently to real microphone RMS level).
         if state.emotion == Emotion.LISTENING:
+            mic_boost = min(0.18, state.listening_level * 0.45)
             for idx in range(2):
                 p = (state.pulse * 0.5 + idx * 0.5) % 1.0
-                ring_rx = int(face_w * (0.40 + 0.14 * p))
-                ring_ry = int(face_h * (0.48 + 0.18 * p))
-                ring_alpha = int(95 * (1.0 - p))
+                ring_rx = int(face_w * (0.40 + 0.14 * p + mic_boost))
+                ring_ry = int(face_h * (0.48 + 0.18 * p + mic_boost * 0.8))
+                ring_alpha = int((85 + int(mic_boost * 320)) * (1.0 - p))
                 if ring_alpha > 4:
                     ring_surf = pygame.Surface((ring_rx * 2 + 4, ring_ry * 2 + 4), pygame.SRCALPHA)
                     pygame.draw.ellipse(
                         ring_surf,
-                        (*self.cyan, ring_alpha),
+                        (*self.cyan, min(200, ring_alpha)),
                         (2, 2, ring_rx * 2, ring_ry * 2),
                         width=2,
                     )

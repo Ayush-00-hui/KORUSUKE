@@ -37,7 +37,8 @@ class FaceState:
     pulse: float = 0.0               # periodic [0..1] for speaking/listening/thinking
     breath: float = 0.0              # slow breathing float offset
     sleep_phase: float = 0.0         # advancing phase for sleeping Z particles
-    speaking_level: float = 0.0      # animated simulated lip/bar amplitude [0..1]
+    speaking_level: float = 0.0      # animated simulated/live lip-bar amplitude [0..1]
+    listening_level: float = 0.0     # live microphone AC RMS amplitude [0..1]
     thinking_phase: float = 0.0      # phase for thinking indicator dots
 
 
@@ -109,7 +110,8 @@ class AnimationEngine:
         self._time = 0.0
         self._next_blink = self._rng.uniform(2.2, 4.8)
         self._blink_elapsed: float | None = None
-        self._blink_duration = 0.16
+        self._blink_duration = 0.17
+        self._smoothed_mic = 0.0
 
         self._gaze_target_x = 0.0
         self._gaze_target_y = 0.0
@@ -131,27 +133,31 @@ class AnimationEngine:
         if self._emotion != Emotion.SLEEPING and self._blink_elapsed is None:
             self._blink_elapsed = 0.0
 
-    def step(self, dt: float) -> FaceState:
+    def step(self, dt: float, mic_level: float = 0.0) -> FaceState:
         """Advance animation by dt seconds and return the interpolated FaceState."""
         clamped_dt = min(max(dt, 0.0), 0.1)
         self._time += clamped_dt
 
-        # Frame-rate-independent exponential smoothing for crisp, buttery transitions.
-        alpha = 1.0 - math.exp(-self._transition_speed * clamped_dt)
+        # Slower drowsy lid close when falling asleep; crisp lively transitions otherwise.
+        speed = 4.0 if self._emotion == Emotion.SLEEPING else (11.0 if self._emotion == Emotion.LISTENING else self._transition_speed)
+        alpha = 1.0 - math.exp(-speed * clamped_dt)
         self._current_pose = _lerp_pose(self._current_pose, self._target_pose, alpha)
 
-        # Natural blinking (disabled while sleeping).
+        # Smooth live mic RMS level for responsive listening feedback.
+        mic_alpha = 1.0 - math.exp(-14.0 * clamped_dt)
+        self._smoothed_mic = _lerp(self._smoothed_mic, max(0.0, min(1.0, mic_level)), mic_alpha)
+
+        # Asymmetric natural blinking: fast close (~32% of cycle), soft slower open (~68%).
         blink_factor = 0.0
         if self._emotion != Emotion.SLEEPING:
             if self._blink_elapsed is None:
                 self._next_blink -= clamped_dt
                 if self._next_blink <= 0.0:
                     self._blink_elapsed = 0.0
-                    # Occasional cute double-blink feel
                     self._next_blink = (
-                        self._rng.uniform(0.28, 0.45)
-                        if self._rng.random() < 0.14
-                        else self._rng.uniform(2.6, 5.5)
+                        self._rng.uniform(0.24, 0.40)
+                        if self._rng.random() < 0.16
+                        else self._rng.uniform(2.6, 5.4)
                     )
             if self._blink_elapsed is not None:
                 self._blink_elapsed += clamped_dt
@@ -159,9 +165,12 @@ class AnimationEngine:
                 if progress >= 1.0:
                     self._blink_elapsed = None
                     blink_factor = 0.0
+                elif progress < 0.32:
+                    t = progress / 0.32
+                    blink_factor = t * t
                 else:
-                    # Smooth close-open bell curve
-                    blink_factor = math.sin(progress * math.pi) ** 1.4
+                    t = (progress - 0.32) / 0.68
+                    blink_factor = max(0.0, (1.0 - t) ** 1.7)
 
         # Subtle gaze drift depending on state.
         self._next_gaze -= clamped_dt
@@ -206,5 +215,6 @@ class AnimationEngine:
             breath=breath,
             sleep_phase=self._time if self._emotion == Emotion.SLEEPING else 0.0,
             speaking_level=speaking_level,
+            listening_level=self._smoothed_mic if self._emotion == Emotion.LISTENING else 0.0,
             thinking_phase=self._time if self._emotion == Emotion.THINKING else 0.0,
         )

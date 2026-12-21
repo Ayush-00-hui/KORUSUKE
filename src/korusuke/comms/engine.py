@@ -17,7 +17,10 @@ from korusuke.comms.providers import (
     validate_email,
     validate_phone,
 )
-from korusuke.memory import MemoryManager
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from korusuke.memory import MemoryManager
 from korusuke.privacy import redact_secrets
 
 logger = logging.getLogger(__name__)

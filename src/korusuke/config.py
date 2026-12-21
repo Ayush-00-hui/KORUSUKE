@@ -149,7 +149,7 @@ class VoiceSettings(BaseModel):
     stt_muted: bool = False
     stt_sample_rate: int = Field(default=16000, ge=8000, le=48000)
     stt_max_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
-    stt_silence_rms: float = Field(default=0.012, ge=0.0, le=0.5)
+    stt_silence_rms: float = Field(default=0.008, ge=0.0, le=0.5)
     stt_min_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
     stt_end_silence_seconds: float = Field(default=1.1, ge=0.3, le=5.0)
     vad_sensitivity: float = Field(default=0.6, ge=0.0, le=1.0)
@@ -165,7 +165,8 @@ class VoiceSettings(BaseModel):
     store_raw_audio: bool = False
     cloud_audio_upload: bool = False
     # TTS
-    tts_backend: str = "auto"  # auto | windows_sapi | null
+    tts_backend: str = "auto"  # auto | piper | windows_onecore | windows_sapi | null
+    piper_model_path: str = ""  # optional local .onnx path (never auto-downloaded)
     tts_voice: str | None = None
     tts_rate: int = Field(default=0, ge=-10, le=10)
     tts_volume: int = Field(default=85, ge=0, le=100)

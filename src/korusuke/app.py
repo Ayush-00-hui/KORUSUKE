@@ -46,6 +46,7 @@ def run_gui(controller: RobotController) -> int:
 
     from korusuke.ui.chat_panel import ChatPanel
     from korusuke.ui.renderer import RobotFaceRenderer
+    from korusuke.ui.settings_panel import AudioSettingsPanel
 
     cfg = controller.config_manager.config
     pygame.init()
@@ -58,6 +59,7 @@ def run_gui(controller: RobotController) -> int:
         clock = pygame.time.Clock()
         renderer = RobotFaceRenderer(cfg.ui.theme)
         chat = ChatPanel(cfg.ui.theme, robot_name=cfg.robot.name)
+        settings_panel = AudioSettingsPanel(cfg.ui.theme, controller)
 
         # Load recent history into chat drawer.
         for msg in controller.get_initial_history()[-16:]:
@@ -94,8 +96,14 @@ def run_gui(controller: RobotController) -> int:
                     break
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
+                        if settings_panel.visible:
+                            settings_panel.toggle()
+                            continue
                         running = False
                         break
+                    if event.key == pygame.K_COMMA and (event.mod & pygame.KMOD_CTRL):
+                        settings_panel.toggle()
+                        continue
                     if event.key == pygame.K_F9:
                         show_chat = not show_chat
                         continue
@@ -120,6 +128,9 @@ def run_gui(controller: RobotController) -> int:
                     if event.key in expr_keys:
                         controller.set_expression(expr_keys[event.key], manual=True)
                         continue
+
+                if settings_panel.handle_event(event):
+                    continue
 
                 if show_chat:
                     submitted = chat.handle_event(event)
@@ -160,6 +171,9 @@ def run_gui(controller: RobotController) -> int:
                     busy=controller.is_busy,
                     listening=controller.voice_input.is_listening,
                 )
+
+            if settings_panel.visible:
+                settings_panel.draw(screen, pygame.Rect(0, status_h, w, h - status_h))
 
             pygame.display.flip()
     finally:
