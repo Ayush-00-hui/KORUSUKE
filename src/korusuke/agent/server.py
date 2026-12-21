@@ -1,4 +1,4 @@
-"""Secure localhost-only HTTP Desktop Agent server (stdlib ThreadingHTTPServer, ~0 MB overhead)."""
+"""Secure localhost-only HTTP Desktop Agent server (Phase 2.1 Windows Computer Control)."""
 
 from __future__ import annotations
 
@@ -27,9 +27,11 @@ from korusuke.agent.security import (
     is_loopback_host,
     load_or_create_token,
 )
+from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.config import AppLaunchSpec, ConfigManager
 from korusuke.models import PermissionLevel
 from korusuke.skills.music_player import LocalMusicPlayer, MusicSkill
+from korusuke.skills.system_controls import WindowsSystemControls
 from korusuke.skills.system_monitor import SystemMonitorSkill
 from korusuke.skills.volume import SystemVolumeSkill
 
@@ -48,6 +50,7 @@ class DesktopAgentCommandRegistry:
         system_monitor: SystemMonitorSkill | None = None,
         music_skill: MusicSkill | None = None,
         volume_skill: SystemVolumeSkill | None = None,
+        uia_controller: WindowsUIAController | None = None,
         auth: AgentAuthManager | None = None,
     ) -> None:
         self.app_manager = app_manager
@@ -55,6 +58,7 @@ class DesktopAgentCommandRegistry:
         self.system_monitor = system_monitor or SystemMonitorSkill()
         self.music_skill = music_skill
         self.volume_skill = volume_skill or SystemVolumeSkill()
+        self.uia = uia_controller or WindowsUIAController()
         self._auth = auth
 
     def list_commands(self) -> list[str]:
@@ -102,6 +106,43 @@ class DesktopAgentCommandRegistry:
                     message="EMERGENCY STOP engaged: state-changing agent actions halted and music stopped.",
                 )
 
+            if cmd == AgentCommandName.DISCOVER_APPS:
+                query = str(args.get("query", "")).strip()
+                cat = args.get("category")
+                if query:
+                    matches = self.app_manager.catalog.search(query, limit=10)
+                    items = [
+                        {
+                            "app_id": m.app.app_id,
+                            "name": m.app.name,
+                            "category": m.app.category.value,
+                            "source": m.app.source,
+                            "approved": self.app_manager.catalog.is_approved(m.app),
+                            "score": m.score,
+                        }
+                        for m in matches
+                    ]
+                else:
+                    apps = self.app_manager.catalog.list_apps(category=str(cat) if cat else None, refresh=bool(args.get("refresh", False)))
+                    items = [
+                        {
+                            "app_id": a.app_id,
+                            "name": a.name,
+                            "category": a.category.value,
+                            "source": a.source,
+                            "approved": self.app_manager.catalog.is_approved(a),
+                        }
+                        for a in apps[:40]
+                    ]
+                return AgentResponse(
+                    ok=True,
+                    request_id=req.request_id,
+                    command=cmd.value,
+                    permission=perm,
+                    message=f"Found {len(items)} installed application(s).",
+                    data={"apps": items},
+                )
+
             if cmd == AgentCommandName.LAUNCH_APP:
                 app = str(args.get("app", "")).strip()
                 if not app:
@@ -124,14 +165,24 @@ class DesktopAgentCommandRegistry:
                 return self._simple(req, perm, ok, msg)
 
             if cmd == AgentCommandName.LIST_RUNNING_APPS:
-                running = self.app_manager.list_running_apps()
-                data = [{"hwnd": w.hwnd, "title": w.title, "app": w.matched_app} for w in running]
+                running = self.app_manager.list_all_active_windows() if args.get("all") else self.app_manager.list_running_apps()
+                data = [
+                    {
+                        "hwnd": w.hwnd,
+                        "title": w.title,
+                        "app": w.matched_app or w.process_name,
+                        "process": w.process_name,
+                        "minimized": w.is_minimized,
+                        "maximized": w.is_maximized,
+                    }
+                    for w in running
+                ]
                 if not data:
                     return AgentResponse(
                         ok=True, request_id=req.request_id, command=cmd.value, permission=perm,
-                        message="No approved applications are currently open.", data={"windows": []},
+                        message="No active applications found.", data={"windows": []},
                     )
-                msg = "Running approved windows:\n" + "\n".join(f"  - [{w['app']}] {w['title']}" for w in data[:12])
+                msg = "Active windows:\n" + "\n".join(f"  - [{w['app']}] {w['title']}" for w in data[:15])
                 return AgentResponse(
                     ok=True, request_id=req.request_id, command=cmd.value, permission=perm,
                     message=msg, data={"windows": data},
@@ -143,6 +194,40 @@ class DesktopAgentCommandRegistry:
                     return self._reject(req, perm, "Missing required argument 'app'.")
                 ok, msg = self.app_manager.switch_window(app)
                 return self._simple(req, perm, ok, msg)
+
+            if cmd == AgentCommandName.WINDOW_CONTROL:
+                action = str(args.get("action", "")).strip().lower()
+                app = str(args.get("app", "")).strip()
+                if action == "list":
+                    wins = self.app_manager.list_all_active_windows()
+                    data = [{"hwnd": w.hwnd, "title": w.title, "process": w.process_name} for w in wins[:20]]
+                    msg = "Active windows:\n" + "\n".join(f"  - {w['title']} ({w['process']})" for w in data)
+                    return AgentResponse(ok=True, request_id=req.request_id, command=cmd.value, permission=perm, message=msg, data={"windows": data})
+                if action == "focus":
+                    ok, msg = self.app_manager.switch_window(app)
+                    return self._simple(req, perm, ok, msg)
+                if action == "minimize":
+                    ok, msg = self.app_manager.minimize_window(app)
+                    return self._simple(req, perm, ok, msg)
+                if action == "maximize":
+                    ok, msg = self.app_manager.maximize_window(app)
+                    return self._simple(req, perm, ok, msg)
+                if action == "tile":
+                    left = str(args.get("left", app)).strip()
+                    right = str(args.get("right", "")).strip()
+                    ok, msg = self.app_manager.tile_side_by_side(left, right)
+                    return self._simple(req, perm, ok, msg)
+                if action == "close":
+                    confirmed = bool(args.get("confirmed", False)) and req.source != "ai"
+                    ok, msg, needs_conf = self.app_manager.close_window(app, confirmed=confirmed)
+                    if needs_conf:
+                        return AgentResponse(
+                            ok=False, request_id=req.request_id, command=cmd.value,
+                            status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                            message=msg,
+                        )
+                    return self._simple(req, perm, ok, msg)
+                return self._reject(req, perm, f"Unknown window_control action '{action}'.")
 
             if cmd == AgentCommandName.FIND_FILES:
                 query = str(args.get("query", "")).strip()
@@ -160,6 +245,13 @@ class DesktopAgentCommandRegistry:
                     message="\n".join(lines), data={"files": matches},
                 )
 
+            if cmd == AgentCommandName.RECENT_DOCUMENTS:
+                docs = self.file_assistant.recent_documents(limit=int(args.get("limit", 10)))
+                if not docs:
+                    return AgentResponse(ok=True, request_id=req.request_id, command=cmd.value, permission=perm, message="No recent approved documents found.", data={"files": []})
+                lines = [f"Recent documents ({len(docs)}):"] + [f"  - {d['name']} ({d['folder']})" for d in docs]
+                return AgentResponse(ok=True, request_id=req.request_id, command=cmd.value, permission=perm, message="\n".join(lines), data={"files": docs})
+
             if cmd == AgentCommandName.OPEN_FILE:
                 path = str(args.get("path", "")).strip()
                 if not path:
@@ -173,6 +265,43 @@ class DesktopAgentCommandRegistry:
                     return self._reject(req, perm, "Missing required argument 'path'.")
                 ok, msg = self.file_assistant.open_folder(path)
                 return self._simple(req, perm, ok, msg)
+
+            if cmd == AgentCommandName.FILE_MANAGE:
+                action = str(args.get("action", "")).strip().lower()
+                confirmed = bool(args.get("confirmed", False)) and req.source != "ai"
+                if action == "create_folder":
+                    ok, msg = self.file_assistant.create_folder(str(args.get("path", "")))
+                    return self._simple(req, perm, ok, msg)
+                if action == "create_document":
+                    ok, msg, needs_c = self.file_assistant.create_document(
+                        str(args.get("path", "")),
+                        content=str(args.get("content", "")),
+                        confirmed_overwrite=confirmed,
+                    )
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                if action == "copy":
+                    ok, msg, needs_c = self.file_assistant.copy_file(str(args.get("src", "")), str(args.get("dst", "")), confirmed_overwrite=confirmed)
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                if action == "move":
+                    ok, msg, needs_c = self.file_assistant.move_file(str(args.get("src", "")), str(args.get("dst", "")), confirmed_overwrite=confirmed)
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                if action == "rename":
+                    ok, msg, needs_c = self.file_assistant.rename_file(str(args.get("src", "")), str(args.get("new_name", "")), confirmed_overwrite=confirmed)
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                if action == "delete":
+                    ok, msg, needs_c = self.file_assistant.delete_to_recycle_bin(str(args.get("path", "")), confirmed=confirmed)
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                return self._reject(req, perm, f"Unknown file_manage action '{action}'.")
 
             if cmd == AgentCommandName.SYSTEM_STATUS:
                 ok, val = self.system_monitor.validate_args(args)
@@ -195,6 +324,58 @@ class DesktopAgentCommandRegistry:
                     status="executed" if res.ok else "failed", permission=perm,
                     message=res.message, data=res.data,
                 )
+
+            if cmd == AgentCommandName.SYSTEM_CONTROL:
+                action = str(args.get("action", "")).strip().lower()
+                confirmed = bool(args.get("confirmed", False)) and req.source != "ai"
+                if action == "brightness_get":
+                    ok, _, msg = WindowsSystemControls.get_brightness()
+                    return self._simple(req, perm, ok, msg)
+                if action == "brightness_set":
+                    ok, msg = WindowsSystemControls.set_brightness(int(args.get("percent", 70)))
+                    return self._simple(req, perm, ok, msg)
+                if action == "brightness_up":
+                    ok, msg = WindowsSystemControls.adjust_brightness(int(args.get("delta", 15)))
+                    return self._simple(req, perm, ok, msg)
+                if action == "brightness_down":
+                    ok, msg = WindowsSystemControls.adjust_brightness(-abs(int(args.get("delta", 15))))
+                    return self._simple(req, perm, ok, msg)
+                if action.startswith("media_"):
+                    ok, msg = WindowsSystemControls.media_control(action.replace("media_", "", 1))
+                    return self._simple(req, perm, ok, msg)
+                if action == "wifi_status":
+                    ok, msg = WindowsSystemControls.wifi_status()
+                    return self._simple(req, perm, ok, msg)
+                if action == "settings":
+                    ok, msg = WindowsSystemControls.open_windows_settings(str(args.get("page", "wifi")))
+                    return self._simple(req, perm, ok, msg)
+                if action in {"lock", "sleep", "restart", "shutdown"}:
+                    ok, msg, needs_c = WindowsSystemControls.power_action(action, confirmed=confirmed)
+                    if needs_c:
+                        return AgentResponse(ok=False, request_id=req.request_id, command=cmd.value, status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg)
+                    return self._simple(req, perm, ok, msg)
+                return self._reject(req, perm, f"Unknown system_control action '{action}'.")
+
+            if cmd == AgentCommandName.UIA_ACTION:
+                action = str(args.get("action", "inspect")).strip().lower()
+                wq = str(args.get("window", "")).strip()
+                if action == "inspect":
+                    ok, msg, els = self.uia.inspect_window(wq, max_elements=int(args.get("limit", 28)))
+                    return AgentResponse(ok=ok, request_id=req.request_id, command=cmd.value, status="executed" if ok else "failed", permission=perm, message=msg, data={"elements": els})
+                if action == "click":
+                    ok, msg = self.uia.click_element(wq, str(args.get("element", "")), args.get("control_type"))
+                    return self._simple(req, perm, ok, msg)
+                if action == "type":
+                    ok, msg = self.uia.type_text(wq, str(args.get("element", "")), str(args.get("text", "")))
+                    return self._simple(req, perm, ok, msg)
+                if action == "menu":
+                    path = args.get("path") or []
+                    ok, msg = self.uia.navigate_menu(wq, [str(x) for x in path])
+                    return self._simple(req, perm, ok, msg)
+                if action == "scroll":
+                    ok, msg = self.uia.scroll(wq, str(args.get("direction", "down")), int(args.get("amount", 3)))
+                    return self._simple(req, perm, ok, msg)
+                return self._reject(req, perm, f"Unknown uia_action '{action}'.")
 
             if cmd == AgentCommandName.MUSIC_CONTROL:
                 if self.music_skill is None:
@@ -261,7 +442,7 @@ class DesktopAgentServer:
     ) -> None:
         if not lan_enabled and not is_loopback_host(host):
             raise ValueError(
-                f"Refusing to bind Desktop Agent to non-loopback host '{host}' in Phase 1.3 (LAN transport disabled)."
+                f"Refusing to bind Desktop Agent to non-loopback host '{host}' (LAN transport disabled)."
             )
         self.host = host
         self.port = port
@@ -419,7 +600,16 @@ def build_agent_from_config(config_manager: ConfigManager) -> DesktopAgentServer
     if "vscode" not in apps:
         apps["vscode"] = AppLaunchSpec(windows=["code.cmd"], linux=["code"], darwin=["code"])
 
-    app_mgr = DesktopAppManager(approved_apps=apps, projects=agent_cfg.projects)
+    from korusuke.agent.app_discovery import DynamicAppCatalog
+
+    catalog = DynamicAppCatalog(
+        configured_apps={k: v.windows for k, v in apps.items()},
+        portable_apps=agent_cfg.portable_apps,
+        projects=agent_cfg.projects,
+        approved_apps=set(apps.keys()) | {a.lower() for a in agent_cfg.approved_discovered_apps},
+        trusted_categories=set(agent_cfg.trusted_categories),
+    )
+    app_mgr = DesktopAppManager(approved_apps=apps, projects=agent_cfg.projects, app_catalog=catalog)
     file_ast = ScopedFileAssistant(approved_dirs=agent_cfg.approved_dirs or None)
     music_skill = MusicSkill(LocalMusicPlayer(music_dir=cfg.music.directory or None, volume=cfg.music.volume)) if cfg.music.enabled else None
     audit = AgentAuditLogger(config_manager.resolve_path("logs/desktop_agent_audit.jsonl"))

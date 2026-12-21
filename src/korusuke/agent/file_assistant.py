@@ -1,10 +1,11 @@
-"""Scoped read-only local file assistant with strict directory, symlink, and secret guards."""
+"""Scoped local file assistant with controlled CRUD, Recycle Bin deletion, and strict security guards."""
 
 from __future__ import annotations
 
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,6 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
-# Supported safe file extensions for search/open.
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".pdf", ".docx", ".doc", ".txt", ".md", ".rtf",
@@ -22,26 +22,26 @@ ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
         ".mp3", ".wav", ".ogg", ".flac",
     }
 )
+WRITABLE_EXTENSIONS: frozenset[str] = frozenset({".txt", ".md", ".csv", ".json", ".py", ".docx"})
 
-# Forbidden directory/filename substrings protecting credentials & browser profiles.
 _FORBIDDEN_PARTS: frozenset[str] = frozenset(
     {
         ".ssh", ".aws", ".gnupg", ".kube", ".docker",
         "appdata", "cookies", "keychain", "credential", "credentials",
         "browser", "chrome", "firefox", "edge", "brave",
         "login data", "web data", "local state", "wallet",
+        "windows", "system32", "program files", "program files (x86)", "programdata",
     }
 )
 _FORBIDDEN_NAMES: frozenset[str] = frozenset(
     {".env", "id_rsa", "id_ed25519", "agent_token", "cookies.sqlite", "login data", "key4.db"}
 )
-_FORBIDDEN_SUFFIXES: frozenset[str] = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".sqlite-wal"})
+_FORBIDDEN_SUFFIXES: frozenset[str] = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".sqlite-wal", ".exe", ".dll", ".sys", ".bat", ".ps1"})
 
 OpenerFunc = Callable[[Path], None]
 
 
 def _default_opener(path: Path) -> None:
-    """Open an approved file or folder using OS-native safe APIs (no shell)."""
     if sys.platform.startswith("win"):
         os.startfile(str(path))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
@@ -70,6 +70,7 @@ _FORBIDDEN_ROOT_PARTS: frozenset[str] = frozenset(
         "cookies", "keychain", "credential", "credentials",
         "browser", "chrome", "firefox", "edge", "brave",
         "login data", "web data", "local state", "wallet",
+        "windows", "system32", "program files", "program files (x86)",
     }
 )
 
@@ -82,7 +83,7 @@ def _is_forbidden_root(path: Path) -> bool:
 
 
 class ScopedFileAssistant:
-    """Read-only / open-only file search strictly confined to user-approved directories."""
+    """Controlled file search & management strictly confined to user-approved directories."""
 
     def __init__(
         self,
@@ -95,12 +96,12 @@ class ScopedFileAssistant:
             Path.home() / "Documents",
             Path.home() / "Desktop",
             Path.home() / "Music",
+            Path.home() / "Downloads",
         ]
         self.approved_roots: list[Path] = []
         for d in raw_dirs:
             try:
                 p = Path(d).expanduser().resolve()
-                # Never allow filesystem root, home root, or forbidden credential folders.
                 if p == p.parent or p == Path.home().resolve() or _is_forbidden_root(p):
                     continue
                 if p.is_dir():
@@ -111,11 +112,19 @@ class ScopedFileAssistant:
         self._opener: OpenerFunc = opener or _default_opener
         self._max_scan_entries = max(50, max_scan_entries)
 
+    def _resolve_relative_to_default(self, raw_path: str | Path) -> Path:
+        p = Path(raw_path).expanduser()
+        if not p.is_absolute() and self.approved_roots:
+            return self.approved_roots[0] / p
+        return p
+
     def is_within_scope(self, candidate: str | Path) -> tuple[bool, Path | str]:
         """Resolve symlinks and verify candidate strictly resides inside an approved root."""
         raw = Path(candidate).expanduser()
         if ".." in raw.parts:
             return False, "Path traversal ('..') is not allowed."
+        if not raw.is_absolute() and self.approved_roots:
+            raw = self.approved_roots[0] / raw
         try:
             resolved = raw.resolve(strict=False)
         except OSError as exc:
@@ -127,10 +136,10 @@ class ScopedFileAssistant:
             except ValueError:
                 continue
             if _is_forbidden_path(rel):
-                return False, "Access to sensitive/credential paths is prohibited."
+                return False, "Access to sensitive/credential/system paths is prohibited."
             return True, resolved
         if _is_forbidden_path(resolved):
-            return False, "Access to sensitive/credential paths is prohibited."
+            return False, "Access to sensitive/credential/system paths is prohibited."
         return False, "Path is outside all user-approved directories."
 
     def find_files(
@@ -156,7 +165,6 @@ class ScopedFileAssistant:
 
         for root in self.approved_roots:
             for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-                # Prune hidden/forbidden subdirectories for speed and safety.
                 dirnames[:] = [
                     d for d in dirnames
                     if not d.startswith(".") and d.lower() not in _FORBIDDEN_PARTS and d.lower() != "node_modules"
@@ -191,6 +199,68 @@ class ScopedFileAssistant:
                         return results
         return results
 
+    def find_folders(self, query: str = "", limit: int = 15) -> list[dict[str, str]]:
+        q = query.strip().lower()
+        tokens = [tok for tok in re.split(r"[\s_\-]+", q) if tok] if q else []
+        results: list[dict[str, str]] = []
+        scanned = 0
+        for root in self.approved_roots:
+            for dirpath, dirnames, _ in os.walk(root, followlinks=False):
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith(".") and d.lower() not in _FORBIDDEN_PARTS and d.lower() != "node_modules"
+                ]
+                for dname in dirnames:
+                    scanned += 1
+                    if scanned > self._max_scan_entries:
+                        return results
+                    full = Path(dirpath) / dname
+                    if full.is_symlink():
+                        continue
+                    if tokens and not all(tok in dname.lower() for tok in tokens):
+                        continue
+                    ok, resolved = self.is_within_scope(full)
+                    if ok and isinstance(resolved, Path):
+                        results.append({"name": resolved.name, "path": str(resolved)})
+                        if len(results) >= limit:
+                            return results
+        return results
+
+    def recent_documents(self, limit: int = 10) -> list[dict[str, str]]:
+        """List recent Windows documents strictly filtered to user-approved directories."""
+        if not sys.platform.startswith("win"):
+            return []
+        recent_dir = Path(os.getenv("APPDATA", "")) / "Microsoft" / "Windows" / "Recent"
+        if not recent_dir.is_dir():
+            return []
+        hits: list[dict[str, str]] = []
+        try:
+            import pythoncom
+            import win32com.client
+
+            pythoncom.CoInitialize()
+            shell = win32com.client.Dispatch("WScript.Shell")
+            try:
+                lnks = sorted(recent_dir.glob("*.lnk"), key=lambda p: p.stat().st_mtime, reverse=True)
+                for lnk in lnks[:50]:
+                    try:
+                        target = str(shell.CreateShortcut(str(lnk)).TargetPath or "").strip()
+                        if not target:
+                            continue
+                        ok, resolved = self.is_within_scope(target)
+                        if ok and isinstance(resolved, Path) and resolved.is_file():
+                            hits.append({"name": resolved.name, "path": str(resolved), "folder": str(resolved.parent)})
+                            if len(hits) >= limit:
+                                break
+                    except Exception:
+                        continue
+            finally:
+                shell = None
+                pythoncom.CoUninitialize()
+        except Exception as exc:
+            logger.debug("Recent documents check failed: %s", exc)
+        return hits
+
     def open_file(self, path: str | Path) -> tuple[bool, str]:
         ok, resolved_or_err = self.is_within_scope(path)
         if not ok or not isinstance(resolved_or_err, Path):
@@ -206,7 +276,7 @@ class ScopedFileAssistant:
             return False, f"Could not open file: {exc}"
 
     def open_folder(self, path: str | Path) -> tuple[bool, str]:
-        target = Path(path)
+        target = self._resolve_relative_to_default(path)
         if target.is_file():
             target = target.parent
         ok, resolved_or_err = self.is_within_scope(target)
@@ -219,3 +289,120 @@ class ScopedFileAssistant:
             return True, f"Opened folder: {resolved_or_err}"
         except Exception as exc:
             return False, f"Could not open folder: {exc}"
+
+    def create_folder(self, path: str | Path) -> tuple[bool, str]:
+        ok, resolved_or_err = self.is_within_scope(path)
+        if not ok or not isinstance(resolved_or_err, Path):
+            return False, str(resolved_or_err)
+        try:
+            resolved_or_err.mkdir(parents=True, exist_ok=True)
+            return True, f"Created folder: {resolved_or_err}"
+        except Exception as exc:
+            return False, f"Could not create folder: {exc}"
+
+    def create_document(self, path: str | Path, content: str = "", confirmed_overwrite: bool = False) -> tuple[bool, str, bool]:
+        """Create a safe document inside approved_dirs. Returns (ok, message, needs_confirmation)."""
+        ok, resolved_or_err = self.is_within_scope(path)
+        if not ok or not isinstance(resolved_or_err, Path):
+            return False, str(resolved_or_err), False
+        ext = resolved_or_err.suffix.lower()
+        if not ext:
+            resolved_or_err = resolved_or_err.with_suffix(".txt")
+            ext = ".txt"
+        if ext not in WRITABLE_EXTENSIONS:
+            return False, f"Creating '{ext}' files is not permitted (allowed: {', '.join(sorted(WRITABLE_EXTENSIONS))}).", False
+        if resolved_or_err.exists() and not confirmed_overwrite:
+            return False, f"File '{resolved_or_err.name}' already exists. Confirm before overwriting.", True
+        try:
+            resolved_or_err.parent.mkdir(parents=True, exist_ok=True)
+            if ext == ".docx":
+                from docx import Document
+
+                doc = Document()
+                for line in content.splitlines() or [""]:
+                    doc.add_paragraph(line)
+                doc.save(str(resolved_or_err))
+            else:
+                resolved_or_err.write_text(content, encoding="utf-8")
+            return True, f"Created document: {resolved_or_err}", False
+        except Exception as exc:
+            return False, f"Could not create document: {exc}", False
+
+    def copy_file(self, src: str | Path, dst: str | Path, confirmed_overwrite: bool = False) -> tuple[bool, str, bool]:
+        ok_s, r_src = self.is_within_scope(src)
+        if not ok_s or not isinstance(r_src, Path):
+            return False, f"Source rejected: {r_src}", False
+        if not r_src.is_file():
+            return False, f"Source file not found: {r_src.name}", False
+        ok_d, r_dst = self.is_within_scope(dst)
+        if not ok_d or not isinstance(r_dst, Path):
+            return False, f"Destination rejected: {r_dst}", False
+        if r_dst.is_dir():
+            r_dst = r_dst / r_src.name
+        if r_dst.suffix.lower() not in self.allowed_extensions:
+            return False, f"Destination extension '{r_dst.suffix}' is not allowlisted.", False
+        if r_dst.exists() and not confirmed_overwrite:
+            return False, f"Destination '{r_dst.name}' exists. Confirm before overwriting.", True
+        try:
+            r_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(r_src, r_dst)
+            return True, f"Copied '{r_src.name}' -> '{r_dst}'.", False
+        except Exception as exc:
+            return False, f"Copy failed: {exc}", False
+
+    def move_file(self, src: str | Path, dst: str | Path, confirmed_overwrite: bool = False) -> tuple[bool, str, bool]:
+        ok_s, r_src = self.is_within_scope(src)
+        if not ok_s or not isinstance(r_src, Path):
+            return False, f"Source rejected: {r_src}", False
+        if not r_src.exists():
+            return False, f"Source not found: {r_src.name}", False
+        ok_d, r_dst = self.is_within_scope(dst)
+        if not ok_d or not isinstance(r_dst, Path):
+            return False, f"Destination rejected: {r_dst}", False
+        if r_dst.is_dir():
+            r_dst = r_dst / r_src.name
+        if r_dst.exists() and not confirmed_overwrite:
+            return False, f"Destination '{r_dst.name}' exists. Confirm before overwriting.", True
+        try:
+            r_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(r_src), str(r_dst))
+            return True, f"Moved '{r_src.name}' -> '{r_dst}'.", False
+        except Exception as exc:
+            return False, f"Move failed: {exc}", False
+
+    def rename_file(self, src: str | Path, new_name: str, confirmed_overwrite: bool = False) -> tuple[bool, str, bool]:
+        clean_name = Path(new_name).name
+        if not clean_name or clean_name != new_name.strip() or ".." in clean_name:
+            return False, "New name must be a plain filename without path separators.", False
+        ok_s, r_src = self.is_within_scope(src)
+        if not ok_s or not isinstance(r_src, Path):
+            return False, f"Source rejected: {r_src}", False
+        if not r_src.exists():
+            return False, f"Source not found: {r_src.name}", False
+        target = r_src.with_name(clean_name)
+        ok_d, r_dst = self.is_within_scope(target)
+        if not ok_d or not isinstance(r_dst, Path):
+            return False, f"Target name rejected: {r_dst}", False
+        if r_dst.exists() and not confirmed_overwrite:
+            return False, f"Target '{r_dst.name}' already exists. Confirm before overwriting.", True
+        try:
+            r_src.rename(r_dst)
+            return True, f"Renamed '{r_src.name}' -> '{r_dst.name}'.", False
+        except Exception as exc:
+            return False, f"Rename failed: {exc}", False
+
+    def delete_to_recycle_bin(self, path: str | Path, confirmed: bool = False) -> tuple[bool, str, bool]:
+        ok, resolved_or_err = self.is_within_scope(path)
+        if not ok or not isinstance(resolved_or_err, Path):
+            return False, str(resolved_or_err), False
+        if not resolved_or_err.exists():
+            return False, f"Path not found: {resolved_or_err.name}", False
+        if not confirmed:
+            return False, f"Confirm moving '{resolved_or_err.name}' to Recycle Bin.", True
+        try:
+            from send2trash import send2trash
+
+            send2trash(str(resolved_or_err))
+            return True, f"Moved '{resolved_or_err.name}' to Recycle Bin.", False
+        except Exception as exc:
+            return False, f"Recycle Bin deletion failed: {exc}", False
