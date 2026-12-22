@@ -21,3 +21,7 @@ voice:
   stt_compute_type: "int8"
   stt_language: "auto"
   tts_backend: "auto"
+  kokoro_model_path: "models/kokoro/kokoro-v1.0.onnx"
+  kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
+  tts_voice: "af_heart"
+  tts_language: "auto"

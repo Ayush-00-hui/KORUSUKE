@@ -12,6 +12,8 @@ venv/
 .env
 data/
 logs/
+models/
+*.onnx
 *.db
 *.db-shm
 *.db-wal

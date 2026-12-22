@@ -7,11 +7,16 @@ import queue
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
+from korusuke.agent.app_discovery import DynamicAppCatalog
+from korusuke.agent.app_manager import DesktopAppManager
 from korusuke.agent.client import DesktopAgentClient
 from korusuke.agent.file_assistant import ScopedFileAssistant
-from korusuke.agent.schemas import AgentCommandName
+from korusuke.agent.pc_policy import PermissionProfile
+from korusuke.agent.schemas import AgentCommandName, AgentResponse
 from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
+from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.ai.factory import create_provider
 from korusuke.ai.ollama_provider import RECOMMENDED_MODELS
 from korusuke.animation.engine import AnimationEngine, FaceState
@@ -35,6 +40,7 @@ from korusuke.models import (
     PersonalityMode,
     TaskCommand,
     TaskName,
+    TaskResult,
     TurnResult,
 )
 from korusuke.personality import PersonalityEngine
@@ -143,10 +149,11 @@ class RobotController:
         if cfg.agent.enabled and cfg.agent.auto_start_local:
             self.start_local_agent()
 
+        self._local_emergency_stopped = False
         self.workflows = WorkflowRunner(
             policy=self.tasks.policy,
             local_executor=lambda cmd: self.tasks.execute(cmd, user_confirmed=False),
-            agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
+            agent_executor=self._workflow_agent_execute,
         )
 
         email_provider = (
@@ -171,6 +178,24 @@ class RobotController:
             default_study_minutes=cfg.productivity.default_study_minutes,
         )
 
+        configured_apps_map = {
+            k.lower(): getattr(v, "windows", []) for k, v in cfg.tasks.approved_apps.items()
+        }
+        self.app_catalog = DynamicAppCatalog(
+            configured_apps=configured_apps_map,
+            portable_apps=cfg.agent.portable_apps,
+            projects=cfg.agent.projects,
+            approved_apps=set(cfg.tasks.approved_apps.keys()) | {a.lower() for a in cfg.agent.approved_discovered_apps},
+            trusted_categories=set(cfg.agent.trusted_categories),
+        )
+        self.local_app_manager = DesktopAppManager(
+            approved_apps=cfg.tasks.approved_apps,
+            projects=cfg.agent.projects,
+            app_catalog=self.app_catalog,
+        )
+        self.local_file_assistant = ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None)
+        self.uia_controller = WindowsUIAController()
+
         self.tool_registry = ToolRegistry(
             tasks=self.tasks,
             memory=self.memory,
@@ -180,9 +205,13 @@ class RobotController:
             web_search=self.web_search,
             open_url=self.open_url,
             agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
-            local_file_assistant=ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None),
+            local_file_assistant=self.local_file_assistant,
+            local_app_manager=self.local_app_manager,
+            uia_controller=self.uia_controller,
             volume_skill=SystemVolumeSkill(),
             projects_getter=lambda: self.config_manager.config.agent.projects,
+            permission_profile=cfg.agent.permission_profile,
+            disabled_tools=set(cfg.agent.disabled_tools),
         )
 
         self.conversation = ConversationEngine(
@@ -260,6 +289,7 @@ class RobotController:
                 is_echo_guarded=lambda: self.is_echo_guarded,
                 on_transcript=self._on_continuous_transcript,
                 on_wake=self._on_continuous_wake,
+                on_bare_wake=self._on_continuous_bare_wake,
                 sample_rate=cfg.voice.stt_sample_rate,
             )
             if (cfg.voice.wake_word_enabled or cfg.voice.continuous_mode) and not cfg.voice.stt_muted:
@@ -311,10 +341,10 @@ class RobotController:
     def resolve_display_emotion(self) -> Emotion:
         if self.voice_input.is_listening:
             return Emotion.LISTENING
-        if self.voice_input.is_processing or self.is_busy:
-            return Emotion.THINKING
         if self.speech_output.is_speaking:
             return Emotion.SPEAKING
+        if self.voice_input.is_processing or self.is_busy:
+            return Emotion.THINKING
         if self.voice_fsm.state == VoiceState.WAKE_DETECTED:
             return Emotion.HAPPY
         if self.voice_fsm.state == VoiceState.SLEEPING:
@@ -349,6 +379,7 @@ class RobotController:
 
         pending_total = (
             len(self.tasks.list_pending_confirmations())
+            + len(self.tool_registry.list_pc_pending())
             + len(self.privacy.list_pending())
             + len(self.comms.confirmations.list_pending())
         )
@@ -366,6 +397,55 @@ class RobotController:
             "pending": str(pending_total),
             "busy": "yes" if self.is_busy else "no",
         }
+
+    def _workflow_agent_execute(self, cmd: AgentCommandName, args: dict[str, Any], src: str) -> AgentResponse:
+        if self._local_emergency_stopped and cmd != AgentCommandName.EMERGENCY_STOP:
+            return AgentResponse(
+                ok=False,
+                command=cmd.value,
+                status="emergency_stopped",
+                message="Emergency stop is active. Use '/agent resume' to re-enable.",
+                error="EMERGENCY_STOPPED",
+            )
+        resp = self.agent_client.execute(cmd, args=args, source=src)
+        if resp.ok or resp.error != "AGENT_OFFLINE":
+            return resp
+        # Fallback to local security-scoped components when the standalone HTTP daemon isn't running.
+        if cmd == AgentCommandName.FIND_FILES:
+            q = str(args.get("query") or "").strip()
+            ext = args.get("extension")
+            limit = max(1, min(15, int(args.get("limit", 8))))
+            matches = self.local_file_assistant.find_files(query=q, extension=str(ext) if ext else None, limit=limit)
+            if not matches:
+                return AgentResponse(ok=True, command=cmd.value, message=f"No matching files found for '{q}' in approved directories.", data={"files": []})
+            lines = [f"Found {len(matches)} file(s):"] + [f"  - {m['name']} ({m['folder']})" for m in matches]
+            return AgentResponse(ok=True, command=cmd.value, message="\n".join(lines), data={"files": matches})
+        if cmd == AgentCommandName.OPEN_FILE:
+            ok, msg = self.local_file_assistant.open_file(str(args.get("path") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.OPEN_FOLDER:
+            ok, msg = self.local_file_assistant.open_folder(str(args.get("path") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.LIST_RUNNING_APPS:
+            wins = self.local_app_manager.list_all_active_windows()
+            if not wins:
+                return AgentResponse(ok=True, command=cmd.value, message="No active windows detected.", data={"windows": []})
+            lines = ["Active windows:"] + [f"  - [{w.matched_app}] {w.title}" for w in wins[:15]]
+            return AgentResponse(ok=True, command=cmd.value, message="\n".join(lines))
+        if cmd == AgentCommandName.SWITCH_WINDOW:
+            ok, msg = self.local_app_manager.switch_to_app(str(args.get("app") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd in {AgentCommandName.OPEN_VSCODE, AgentCommandName.OPEN_PROJECT}:
+            proj = str(args.get("project") or "").strip()
+            ok, msg = self.local_app_manager.open_vscode(proj) if cmd == AgentCommandName.OPEN_VSCODE else self.local_app_manager.open_project(proj)
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.LAUNCH_APP:
+            ok, msg = self.local_app_manager.launch_app(str(args.get("app") or ""))
+            return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
+        if cmd == AgentCommandName.SYSTEM_VOLUME:
+            r = SystemVolumeSkill().execute(args)
+            return AgentResponse(ok=r.ok, command=cmd.value, status="executed" if r.ok else "failed", message=r.message)
+        return resp
 
     def start_local_agent(self) -> tuple[bool, str]:
         if self._local_agent_server is not None:
@@ -406,6 +486,25 @@ class RobotController:
     def _on_continuous_wake(self) -> None:
         self.emotion.wake()
         self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=4.0)
+
+    def _on_continuous_bare_wake(self) -> None:
+        self.emotion.wake()
+        self.emotion.set_emotion(Emotion.LISTENING, duration_seconds=8.0)
+        self._result_queue.put(
+            TurnResult(
+                user_text="[wake]",
+                reply="Yes, I'm listening.",
+                emotion=Emotion.LISTENING,
+                provider="wake",
+                route="wake_ready",
+            )
+        )
+        if (
+            self.speech_output.is_available()
+            and not self.speech_output.is_muted
+            and not self._shutdown_event.is_set()
+        ):
+            self.speech_output.speak("Yes?")
 
     def _on_continuous_transcript(self, text: str) -> None:
         if text.strip():
@@ -472,6 +571,7 @@ class RobotController:
                 is_echo_guarded=lambda: self.is_echo_guarded,
                 on_transcript=self._on_continuous_transcript,
                 on_wake=self._on_continuous_wake,
+                on_bare_wake=self._on_continuous_bare_wake,
                 sample_rate=self.config_manager.config.voice.stt_sample_rate,
             )
             if was_running or self.config_manager.config.voice.wake_word_enabled or self.config_manager.config.voice.continuous_mode:
@@ -647,6 +747,8 @@ class RobotController:
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
         self.emotion.wake()
         self.voice_fsm.on_start_listening()
+        if self._voice_listener is not None:
+            self._voice_listener.pause_for_ptt(timeout=0.5)
         self.voice_input.start()
         return "Listening... press F10 again (or /mic ptt) to stop."
 
@@ -683,6 +785,9 @@ class RobotController:
                     error=str(exc),
                 )
             )
+        finally:
+            if self._voice_listener is not None:
+                self._voice_listener.resume_from_ptt()
 
     def set_expression(self, emotion: Emotion | str, manual: bool = True) -> Emotion:
         emo = self.emotion.set_emotion(emotion, manual=manual)
@@ -716,9 +821,21 @@ class RobotController:
                 self._streaming_buffer = ""
                 self._active_cancel_event.clear()
 
+            stream_tts_active = (
+                not item.startswith("/")
+                and self.speech_output.is_available()
+                and not self.speech_output.is_muted
+                and not self._shutdown_event.is_set()
+                and self.speech_output.begin_stream(language=self.config_manager.config.voice.tts_language)
+            )
+            streamed_tok_count = [0]
+
             def _on_tok(tok: str) -> None:
                 with self._state_lock:
                     self._streaming_buffer += tok
+                if stream_tts_active and tok:
+                    streamed_tok_count[0] += 1
+                    self.speech_output.push_stream_text(tok)
 
             try:
                 result = self.handle_input_sync(
@@ -728,15 +845,24 @@ class RobotController:
                 )
                 with self._state_lock:
                     self._streaming_buffer = ""
-                if (
+                if result.cancelled:
+                    self.speech_output.stop()
+                elif (
                     result.reply
-                    and not result.cancelled
                     and not item.startswith("/")
                     and self.speech_output.is_available()
                     and not self.speech_output.is_muted
                     and not self._shutdown_event.is_set()
                 ):
-                    self.speech_output.speak(result.reply)
+                    if stream_tts_active and streamed_tok_count[0] > 0:
+                        self.speech_output.end_stream()
+                    else:
+                        if stream_tts_active:
+                            self.speech_output.end_stream()
+                        self.speech_output.speak(
+                            result.reply,
+                            language=self.config_manager.config.voice.tts_language,
+                        )
                 self._result_queue.put(result)
             except Exception as exc:
                 logger.exception("Unhandled error in AI worker loop")
@@ -940,25 +1066,37 @@ class RobotController:
             res = self.tasks.execute(TaskCommand(name=TaskName.DELETE_REMINDER, args={"id": arg}, source="user"))
             return _reply(res.message, Emotion.IDLE if res.ok else Emotion.THINKING)
 
+        if cmd == "/pc":
+            return _reply(self._handle_pc_command(arg))
+
         if cmd == "/confirm":
             if not arg:
                 return _reply("Usage: /confirm <id>", Emotion.THINKING)
+            pc_res = self.tool_registry.confirm_pc_action(arg)
+            if pc_res is not None:
+                return _reply(pc_res.message, Emotion.HAPPY if pc_res.ok else Emotion.CONCERNED)
             res = self.tasks.confirm_action(arg)
             return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.THINKING)
 
         if cmd == "/cancel":
             if not arg:
                 return _reply("Usage: /cancel <id>", Emotion.THINKING)
+            pc_res = self.tool_registry.cancel_pc_action(arg)
+            if pc_res is not None:
+                return _reply(pc_res.message, Emotion.IDLE)
             res = self.tasks.cancel_action(arg)
             return _reply(res.message, Emotion.IDLE)
 
         if cmd == "/pending":
             actions = self.tasks.list_pending_confirmations()
+            pc_actions = self.tool_registry.list_pc_pending()
             consents = self.privacy.list_pending()
             comms = self.comms.confirmations.list_pending()
             lines = []
             for a in actions:
                 lines.append(f"[Action {a.id}] {a.summary} (/confirm {a.id} | /cancel {a.id})")
+            for p in pc_actions:
+                lines.append(f"[PC {p.id}] {p.summary} (/confirm {p.id} | /cancel {p.id})")
             for c in consents:
                 lines.append(f"[Memory {c.id}] save '{c.key}' (/consent {c.id} | /deny {c.id})")
             for m in comms:
@@ -1177,12 +1315,20 @@ class RobotController:
             ok, msg = self.comms.cancel_active_draft()
             emo = Emotion.IDLE if ok else Emotion.THINKING
         elif intent == "todo_add":
-            rec = self.productivity.add_task(data["title"])
+            rec = self.productivity.add_task(data["title"].strip(" '\""))
             due = f" (due {rec.deadline[:16].replace('T', ' ')})" if rec.deadline else ""
             msg = f"Added task #{rec.id} [{rec.priority.upper()}]: {rec.title}{due}"
             ok, emo = True, Emotion.HAPPY
         elif intent == "todo_list":
             msg = self.productivity.format_tasks(include_done=False)
+            ok, emo = True, Emotion.IDLE
+        elif intent == "note_add":
+            rec, redacted = self.productivity.add_note(title="Note", content=data["content"])
+            msg = f"Saved note #{rec.id}: {rec.content}" + (" [secret redacted]" if redacted else "")
+            ok, emo = True, Emotion.HAPPY
+        elif intent == "note_list":
+            notes = self.productivity.list_notes()
+            msg = "Notes:\n" + "\n".join(f"  #{n.id} [{n.title}] {n.content}" for n in notes[:10]) if notes else "No saved notes yet."
             ok, emo = True, Emotion.IDLE
         elif intent == "daily_agenda":
             msg = self.productivity.daily_agenda()
@@ -1198,7 +1344,14 @@ class RobotController:
             emo = Emotion.IDLE if ok else Emotion.THINKING
 
         self.emotion.set_emotion(emo, duration_seconds=10.0)
-        return TurnResult(user_text=raw, reply=msg, emotion=emo, provider="intent", route="deterministic")
+        return TurnResult(
+            user_text=raw,
+            reply=msg,
+            emotion=emo,
+            task_results=[TaskResult(ok=ok, task=intent, message=msg)],
+            provider="intent",
+            route="deterministic",
+        )
 
     def _handle_contact_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["list"]
@@ -1337,6 +1490,79 @@ class RobotController:
             return self.productivity.study_timer.stop()
         return False, "Usage: /study [status | start <min> [label] | pause | resume | stop]"
 
+    def set_permission_profile(self, profile: PermissionProfile | str, persist: bool = True) -> str:
+        prof = profile if isinstance(profile, PermissionProfile) else PermissionProfile(profile.strip().lower())
+        self.tool_registry.permission_profile = prof
+        self.config_manager.config.agent.permission_profile = prof
+        if persist:
+            self.config_manager.save()
+        return f"PC permission profile set to {prof.value.upper()}."
+
+    def _handle_pc_command(self, arg: str) -> str:
+        tokens = arg.split(maxsplit=1) if arg else ["status"]
+        sub = tokens[0].lower()
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+        if sub == "status":
+            apps = self.app_catalog.list_apps()
+            approved = [a for a in apps if self.app_catalog.is_approved(a)]
+            return (
+                f"PC Access Profile: {self.tool_registry.permission_profile.value.upper()} | "
+                f"Discovered apps: {len(apps)} ({len(approved)} approved) | "
+                f"Disabled tools: {len(self.tool_registry.disabled_tools)} | "
+                f"Pending confirmations: {len(self.tool_registry.list_pc_pending())}"
+            )
+        if sub == "profile" and rest:
+            try:
+                return self.set_permission_profile(rest, persist=True)
+            except ValueError:
+                return "Usage: /pc profile <basic|standard|advanced>"
+        if sub == "apps":
+            res = self.tool_registry.execute_tool_call(
+                __import__("korusuke.models", fromlist=["ToolCallProposal"]).ToolCallProposal(
+                    tool="list_discovered_apps", args={"query": rest}
+                ),
+                source="user",
+            )
+            return res.message
+        if sub == "approve" and rest:
+            aid = rest.strip().lower()
+            self.app_catalog.approve_app(aid)
+            lst = self.config_manager.config.agent.approved_discovered_apps
+            if aid not in lst:
+                lst.append(aid)
+                self.config_manager.save()
+            return f"Approved application '{aid}' (persisted)."
+        if sub == "revoke" and rest:
+            aid = rest.strip().lower()
+            self.app_catalog.revoke_app(aid)
+            lst = self.config_manager.config.agent.approved_discovered_apps
+            if aid in lst:
+                lst.remove(aid)
+                self.config_manager.save()
+            return f"Revoked individual approval for '{aid}'."
+        if sub == "toggle" and rest:
+            tname = rest.strip().lower()
+            if tname in self.tool_registry.disabled_tools:
+                self.tool_registry.disabled_tools.discard(tname)
+                if tname in self.config_manager.config.agent.disabled_tools:
+                    self.config_manager.config.agent.disabled_tools.remove(tname)
+                self.config_manager.save()
+                return f"Enabled tool '{tname}'."
+            self.tool_registry.disabled_tools.add(tname)
+            if tname not in self.config_manager.config.agent.disabled_tools:
+                self.config_manager.config.agent.disabled_tools.append(tname)
+            self.config_manager.save()
+            return f"Disabled tool '{tname}'."
+        if sub == "windows":
+            wins = self.local_app_manager.list_all_active_windows()
+            return "Active windows:\n" + "\n".join(f"  - {w.title} ({w.process_name})" for w in wins[:18])
+        if sub == "history":
+            rows = self.memory.list_action_audit(limit=12)
+            if not rows:
+                return "No execution history yet."
+            return "Execution history:\n" + "\n".join(f"  #{r['id']} {r['action']} -> {r['status']}: {r['details'][:60]}" for r in rows)
+        return "Usage: /pc [status | profile <basic|standard|advanced> | apps [q] | approve <id> | revoke <id> | toggle <tool> | windows | history]"
+
     def _handle_agent_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["status"]
         sub = tokens[0].lower()
@@ -1357,13 +1583,19 @@ class RobotController:
             _, msg = self.stop_local_agent()
             return msg
         if sub in {"emergency-stop", "estop"}:
+            self._local_emergency_stopped = True
             resp = self.agent_client.emergency_stop()
             self.music_player.stop()
             self.voice_input.stop()
             self.speech_output.stop()
             self.dialogue.clear()
             self.voice_fsm.cancel()
-            return resp.message + " (Voice, mic, TTS, music, and dialogue cleared.)"
+            with self.tool_registry._lock:
+                self.tool_registry._pc_pending.clear()
+            return f"Emergency stop activated ({resp.message}; voice, mic, TTS, music, pending actions, and local agent halted)."
+        if sub == "resume":
+            self._local_emergency_stopped = False
+            return "Local emergency stop cleared."
         if sub == "apps":
             return self.agent_client.execute(AgentCommandName.LIST_RUNNING_APPS).message
         if sub == "find":
@@ -1423,9 +1655,15 @@ class RobotController:
         val = tokens[1].strip() if len(tokens) > 1 else ""
         vs = self.config_manager.config.voice
         if sub == "status":
+            listener_info = ""
+            if self._voice_listener is not None:
+                listener_info = (
+                    f" | listener={'running' if self._voice_listener.is_running else 'stopped'}"
+                    f" ({self._voice_listener.last_wake_state})"
+                )
             return (
                 f"Wake phrase='{self.wake_detector.wake_phrase}' | sensitivity={self.wake_detector.sensitivity:.2f} | "
-                f"enabled={vs.wake_word_enabled} | {self.wake_backend.status_message()}"
+                f"enabled={vs.wake_word_enabled}{listener_info} | {self.wake_backend.status_message()}"
             )
         if sub == "on":
             vs.wake_word_enabled = True
@@ -1435,14 +1673,17 @@ class RobotController:
             )
             self.config_manager.save()
             if self._voice_listener is not None:
+                self._voice_listener.set_wake_backend(self.wake_backend)
                 self._voice_listener.start()
             return f"Wake word enabled (persisted). {self.wake_backend.status_message()}"
         if sub == "off":
             vs.wake_word_enabled = False
             self.wake_backend = NullWakeWordBackend()
             self.config_manager.save()
-            if self._voice_listener is not None and not vs.continuous_mode:
-                self._voice_listener.stop()
+            if self._voice_listener is not None:
+                self._voice_listener.set_wake_backend(self.wake_backend)
+                if not vs.continuous_mode:
+                    self._voice_listener.stop()
             return "Wake word disabled (persisted). Push-to-talk (F10) remains active."
         if sub == "phrase" and val:
             vs.wake_phrase = val.lower()
@@ -1482,13 +1723,42 @@ class RobotController:
             return "TTS playback stopped."
         if sub == "voices":
             voices = self.speech_output.list_voices()
-            return ("Installed voices: " + ", ".join(voices)) if voices else "No TTS voices available."
+            if not voices:
+                return "No TTS voices available."
+            lines = [f"  - {self.speech_output.describe_voice(v)}" for v in voices[:16]]
+            extra = f"\n  (+{len(voices) - 16} more)" if len(voices) > 16 else ""
+            return "Available voices:\n" + "\n".join(lines) + extra
+        if sub == "preview":
+            ok = self.speech_output.preview_voice(val or None)
+            if ok and val:
+                vs.tts_voice = val
+                self.config_manager.save()
+            return f"Previewing voice '{self.speech_output.describe_voice()}'." if ok else "TTS muted or voice unavailable."
+        if sub == "lang":
+            lang_v = (val or "auto").lower()
+            if lang_v not in {"auto", "en", "hi", "hinglish"}:
+                return "Usage: /tts lang <auto|en|hi|hinglish>"
+            vs.tts_language = lang_v
+            self.speech_output.set_language(lang_v)
+            self.config_manager.save()
+            return f"TTS language preference set to '{lang_v}' (persisted)."
+        if sub == "engine":
+            eng = val.lower()
+            if eng not in {"auto", "kokoro", "piper", "windows_onecore", "windows_sapi", "null"}:
+                return "Usage: /tts engine <auto|kokoro|piper|windows_onecore|windows_sapi|null>"
+            vs.tts_backend = eng
+            self.speech_output.stop()
+            new_tts = create_tts_backend(vs)
+            new_tts.set_callbacks(on_start=self._on_speech_start, on_end=self._on_speech_end)
+            self.speech_output = new_tts
+            self.config_manager.save()
+            return f"TTS engine switched to '{new_tts.name}' (configured: {eng}, persisted)."
         if sub == "voice":
             ok = self.speech_output.set_voice(val or None)
             if ok:
-                vs.tts_voice = val or None
+                vs.tts_voice = self.speech_output.voice
                 self.config_manager.save()
-            return f"TTS voice set to '{val or 'default'}' (persisted)." if ok else f"Voice '{val}' not found."
+            return f"TTS voice set to '{self.speech_output.describe_voice()}' (persisted)." if ok else f"Voice '{val}' not found."
         if sub == "rate":
             try:
                 self.speech_output.set_rate(int(val))
@@ -1505,7 +1775,7 @@ class RobotController:
                 return f"TTS volume set to {self.speech_output.volume} (persisted)."
             except ValueError:
                 return "Usage: /tts vol <0..100>"
-        return "Usage: /tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]"
+        return "Usage: /tts [status|mute|unmute|stop|voices|voice <name>|preview [voice]|lang <auto|en|hi|hinglish>|engine <name>|rate <-10..10>|vol <0..100>]"
 
     def _handle_mic_command(self, arg: str) -> str:
         if not arg or arg == "status":
@@ -1533,6 +1803,9 @@ class RobotController:
             if ok:
                 self.config_manager.config.voice.stt_device_index = idx
                 self.config_manager.save()
+                if self._voice_listener is not None and self._voice_listener.is_running:
+                    self._voice_listener.stop()
+                    self._voice_listener.start()
             return f"Selected microphone #{idx}." if ok else f"Microphone #{idx} not found."
         if sub == "ptt":
             return self.toggle_ptt()

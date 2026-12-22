@@ -148,7 +148,7 @@ voice:
   vad_sensitivity: 0.6
   echo_guard_seconds: 0.55
   half_duplex_echo_guard: true
-  wake_word_enabled: false
+  wake_word_enabled: true
   wake_phrase: "hey korusuke"
   wake_sensitivity: 0.65
   wake_cooldown_seconds: 2.5
@@ -158,9 +158,10 @@ voice:
   cloud_audio_upload: false
   tts_backend: "auto"
   piper_model_path: ""
-  kokoro_model_path: ""
-  kokoro_voices_path: ""
-  tts_voice: null
+  kokoro_model_path: "models/kokoro/kokoro-v1.0.onnx"
+  kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
+  tts_voice: "af_heart"
+  tts_language: "auto"
   tts_rate: 0
   tts_volume: 85
   tts_muted: false

@@ -17,33 +17,45 @@ class AgentCommandName(str, Enum):
 
     HEALTH = "health"
     LAUNCH_APP = "launch_app"
+    DISCOVER_APPS = "discover_apps"
     OPEN_PROJECT = "open_project"
     OPEN_VSCODE = "open_vscode"
     LIST_RUNNING_APPS = "list_running_apps"
     SWITCH_WINDOW = "switch_window"
+    WINDOW_CONTROL = "window_control"
     FIND_FILES = "find_files"
     OPEN_FILE = "open_file"
     OPEN_FOLDER = "open_folder"
+    FILE_MANAGE = "file_manage"
+    RECENT_DOCUMENTS = "recent_documents"
     SYSTEM_STATUS = "system_status"
     SYSTEM_VOLUME = "system_volume"
+    SYSTEM_CONTROL = "system_control"
     MUSIC_CONTROL = "music_control"
+    UIA_ACTION = "uia_action"
     EMERGENCY_STOP = "emergency_stop"
 
 
 # Centralized permission classification for every Desktop Agent command.
 AGENT_COMMAND_PERMISSIONS: dict[AgentCommandName, PermissionLevel] = {
     AgentCommandName.HEALTH: PermissionLevel.READ_ONLY,
+    AgentCommandName.DISCOVER_APPS: PermissionLevel.READ_ONLY,
     AgentCommandName.LIST_RUNNING_APPS: PermissionLevel.READ_ONLY,
     AgentCommandName.FIND_FILES: PermissionLevel.READ_ONLY,
+    AgentCommandName.RECENT_DOCUMENTS: PermissionLevel.READ_ONLY,
     AgentCommandName.SYSTEM_STATUS: PermissionLevel.READ_ONLY,
     AgentCommandName.LAUNCH_APP: PermissionLevel.LOW_RISK,
     AgentCommandName.OPEN_PROJECT: PermissionLevel.LOW_RISK,
     AgentCommandName.OPEN_VSCODE: PermissionLevel.LOW_RISK,
     AgentCommandName.SWITCH_WINDOW: PermissionLevel.LOW_RISK,
+    AgentCommandName.WINDOW_CONTROL: PermissionLevel.LOW_RISK,
     AgentCommandName.OPEN_FILE: PermissionLevel.LOW_RISK,
     AgentCommandName.OPEN_FOLDER: PermissionLevel.LOW_RISK,
+    AgentCommandName.FILE_MANAGE: PermissionLevel.LOW_RISK,
     AgentCommandName.SYSTEM_VOLUME: PermissionLevel.LOW_RISK,
+    AgentCommandName.SYSTEM_CONTROL: PermissionLevel.LOW_RISK,
     AgentCommandName.MUSIC_CONTROL: PermissionLevel.LOW_RISK,
+    AgentCommandName.UIA_ACTION: PermissionLevel.LOW_RISK,
     AgentCommandName.EMERGENCY_STOP: PermissionLevel.LOW_RISK,
 }
 
@@ -78,7 +90,7 @@ class AgentHealthResponse(BaseModel):
     """Non-sensitive health snapshot returned by GET /health."""
 
     status: Literal["ok", "emergency_stopped"]
-    agent_version: str = "1.3.0"
+    agent_version: str = "2.1.0"
     uptime_seconds: float
     emergency_stopped: bool
     bind_host: str

@@ -250,7 +250,8 @@ class OllamaProvider(AIProvider):
             ],
             "stream": False,
             "keep_alive": self.keep_alive,
-            "options": {"temperature": 0.2, "num_predict": 140, "num_ctx": 2048},
+            # Match chat num_ctx so Ollama never evicts/reallocates the KV-cache context buffer.
+            "options": {"temperature": 0.2, "num_predict": 140, "num_ctx": self.num_ctx},
         }
         try:
             resp = self._client.post(f"{self.base_url}/api/chat", json=payload)

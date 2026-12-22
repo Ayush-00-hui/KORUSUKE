@@ -78,6 +78,10 @@ class PygameMixerBackend(AudioPlaybackBackend):
 
         if self._initialized:
             pygame.mixer.music.stop()
+            try:
+                pygame.mixer.music.unload()
+            except Exception:
+                pass
 
     def set_volume(self, volume: float) -> None:
         import pygame

@@ -10,6 +10,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from korusuke.agent.app_discovery import DEFAULT_TRUSTED_CATEGORIES
+from korusuke.agent.pc_policy import PermissionProfile
 from korusuke.hardware import PerformanceMode
 from korusuke.models import PersonalityMode
 
@@ -209,6 +211,7 @@ class VoiceSettings(BaseModel):
     kokoro_model_path: str = ""
     kokoro_voices_path: str = ""
     tts_voice: str | None = None
+    tts_language: str = "auto"  # auto | en | hi | hinglish
     tts_rate: int = Field(default=0, ge=-10, le=10)
     tts_volume: int = Field(default=85, ge=0, le=100)
     tts_muted: bool = False
@@ -225,6 +228,11 @@ class AgentSettings(BaseModel):
     auto_start_local: bool = False
     approved_dirs: list[str] = Field(default_factory=list)
     projects: dict[str, str] = Field(default_factory=dict)
+    permission_profile: PermissionProfile = PermissionProfile.STANDARD
+    approved_discovered_apps: list[str] = Field(default_factory=list)
+    trusted_categories: list[str] = Field(default_factory=lambda: list(DEFAULT_TRUSTED_CATEGORIES))
+    portable_apps: dict[str, str] = Field(default_factory=dict)
+    disabled_tools: list[str] = Field(default_factory=list)
     lan_enabled: bool = False
     tls_cert_path: str = ""
     tls_key_path: str = ""

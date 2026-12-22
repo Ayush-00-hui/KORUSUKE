@@ -115,9 +115,12 @@ class ConversationEngine:
         if total >= self._summarize_after:
             recent = self._memory.get_recent_messages(limit=total)
             older = recent[:-self._context_window] if len(recent) > self._context_window else []
-            if older and (older[-1].id or 0) > last_id:
+            unsummarized = [m for m in older if (m.id or 0) > last_id]
+            min_batch = 4 if last_id == 0 else max(8, self._summarize_after // 2)
+            if len(unsummarized) >= min_batch:
                 try:
-                    new_sum = active_provider.summarize_messages(older)
+                    to_summarize = unsummarized if summary_text == "" else unsummarized[-12:]
+                    new_sum = active_provider.summarize_messages(to_summarize)
                     if new_sum:
                         self._memory.save_summary(new_sum, up_to_message_id=int(older[-1].id or 0))
                         summary_text = new_sum
@@ -333,10 +336,20 @@ class ConversationEngine:
                 TaskName.LIST_REMINDERS.value,
                 TaskName.OPEN_APP.value,
                 "find_files",
+                "recent_documents",
                 "open_project",
+                "open_discovered_app",
+                "list_discovered_apps",
+                "window_control",
+                "file_manage",
+                "system_control",
+                "power_control",
+                "uia_action",
+                "browser_action",
                 "todo_list",
                 "daily_agenda",
                 "system_status",
+                "study_timer",
             } or not res.ok:
                 if res.message and res.message not in final_reply:
                     final_reply = f"{final_reply}\n{res.message}"

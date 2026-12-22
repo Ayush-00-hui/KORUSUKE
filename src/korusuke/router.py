@@ -144,7 +144,8 @@ class HybridIntelligenceRouter:
             )
 
         m_rem_fact = _REMEMBER_FACT_RE.search(cleaned) or _CORRECT_FACT_RE.search(cleaned)
-        if m_rem_fact:
+        _is_mem_question = "?" in cleaned or cleaned.lower().startswith(("remember what", "remember which", "remember who", "remember how", "remember when", "remember where"))
+        if m_rem_fact and not _is_mem_question:
             key = m_rem_fact.group(1).strip().lower().replace(" ", "_")
             val = m_rem_fact.group(2).strip(" .!?")
             res = self.tools.execute_tool_call(
@@ -181,9 +182,25 @@ class HybridIntelligenceRouter:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
                 return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CONFUSED, provider="intent", route="clarification")
 
+            if intent.intent == "pc_tool":
+                tool_name = intent.action_data.get("tool", "")
+                tool_args = {k: v for k, v in intent.action_data.items() if k != "tool"}
+                res = self.tools.execute_tool_call(ToolCallProposal(tool=tool_name, args=tool_args), source="user")
+                emo = Emotion.TASK_COMPLETE if res.ok else (Emotion.CONCERNED if res.confirmation_id else Emotion.CONFUSED)
+                self.emotion.set_emotion(emo, duration_seconds=10.0)
+                return TurnResult(
+                    user_text=cleaned,
+                    reply=res.message,
+                    emotion=emo,
+                    task_results=[res],
+                    provider="pc_tool",
+                    route="deterministic",
+                    pending_confirmations=[res.confirmation_id] if res.confirmation_id else [],
+                )
+
             if intent.intent in {
                 "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
-                "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
+                "todo_add", "todo_list", "note_add", "note_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
             }:
                 res = self._exec_phase1_4(cleaned, intent.intent, intent.action_data)
                 res.route = "deterministic"

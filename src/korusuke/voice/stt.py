@@ -298,7 +298,12 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
             )
 
         rms = pcm16_rms(pcm16_bytes)
-        if rms < self._silence_rms:
+        win_bytes = max(640, int(sample_rate * 2 * 0.16))
+        peak_win_rms = max(
+            (pcm16_rms(pcm16_bytes[i : i + win_bytes]) for i in range(0, len(pcm16_bytes), win_bytes)),
+            default=rms,
+        )
+        if rms < self._silence_rms and peak_win_rms < max(0.01, self._silence_rms * 1.4):
             return VoiceTranscript(
                 text="",
                 language=self.language,
