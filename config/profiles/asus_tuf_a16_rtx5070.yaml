@@ -1,0 +1,23 @@
+# Hardware Profile: ASUS TUF A16 (AMD Ryzen 9 8940HX + RTX 5070 Laptop 8 GB VRAM + 16 GB RAM)
+robot:
+  performance_mode: "balanced"
+  hardware_profile: "asus_tuf_a16_rtx5070"
+
+ai:
+  provider: "ollama"
+  timeout_seconds: 60.0
+  max_tokens: 512
+  temperature: 0.45
+  ollama:
+    base_url: "http://127.0.0.1:11434"
+    model: "qwen2.5:7b-instruct-q4_K_M"
+    num_ctx: 4096
+    keep_alive: "5m"
+
+voice:
+  stt_recognizer: "faster_whisper"
+  stt_model_size: "small"
+  stt_device: "cpu"       # Keeps RTX 5070 VRAM dedicated to 7B LLM (~6.5 GB used / 8 GB)
+  stt_compute_type: "int8"
+  stt_language: "auto"
+  tts_backend: "auto"

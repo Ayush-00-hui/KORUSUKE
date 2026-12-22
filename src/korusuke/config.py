@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
 
+from korusuke.hardware import PerformanceMode
 from korusuke.models import PersonalityMode
 
 
 class RobotSettings(BaseModel):
     name: str = "Korusuke"
-    default_language: Literal["auto", "en", "hinglish"] = "auto"
+    default_language: Literal["auto", "en", "hi", "hinglish"] = "auto"
     idle_sleep_seconds: float = Field(default=120.0, ge=5.0)
-    context_window: int = Field(default=10, ge=1, le=50)
+    context_window: int = Field(default=12, ge=1, le=60)
+    performance_mode: PerformanceMode = PerformanceMode.BALANCED
+    hardware_profile: str = "auto"
 
 
 class PersonalitySettings(BaseModel):
@@ -29,16 +33,27 @@ class EndpointSettings(BaseModel):
     api_key_env: str | None = None
 
 
+class OllamaSettings(BaseModel):
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen2.5:7b-instruct-q4_K_M"
+    num_ctx: int = Field(default=4096, ge=512, le=32768)
+    keep_alive: str = "5m"
+    stream: bool = True
+
+
 class AISettings(BaseModel):
-    provider: Literal["mock", "ollama", "remote", "dgx_spark", "cloud"] = "mock"
+    provider: Literal["mock", "ollama", "llamacpp", "remote", "dgx_spark", "cloud"] = "mock"
     fallback_to_mock: bool = True
-    timeout_seconds: float = Field(default=30.0, gt=0.0, le=300.0)
-    max_tokens: int = Field(default=256, ge=16, le=4096)
+    timeout_seconds: float = Field(default=45.0, gt=0.0, le=300.0)
+    max_tokens: int = Field(default=512, ge=16, le=4096)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-    ollama: EndpointSettings = Field(
+    stream: bool = True
+    summarize_after_messages: int = Field(default=16, ge=6, le=100)
+    ollama: OllamaSettings = Field(default_factory=OllamaSettings)
+    llamacpp: EndpointSettings = Field(
         default_factory=lambda: EndpointSettings(
-            base_url="http://127.0.0.1:11434",
-            model="qwen2.5:1.5b-instruct-q4_K_M",
+            base_url="http://127.0.0.1:8080/v1",
+            model="local-model",
         )
     )
     remote: EndpointSettings = Field(
@@ -64,9 +79,19 @@ class AISettings(BaseModel):
     )
 
 
+def default_external_db_path() -> Path:
+    """Default personal SQLite database location strictly OUTSIDE the Git repository."""
+    if sys.platform.startswith("win"):
+        base = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    return (base / "Korusuke" / "korusuke.db").resolve()
+
+
 class MemorySettings(BaseModel):
     db_path: str = "data/korusuke.db"
     max_history_loaded: int = Field(default=50, ge=5, le=500)
+    auto_summarize: bool = True
 
 
 class AppLaunchSpec(BaseModel):
@@ -110,12 +135,13 @@ class ThemeSettings(BaseModel):
 
 
 class UISettings(BaseModel):
-    width: int = Field(default=900, ge=480)
-    height: int = Field(default=640, ge=360)
+    width: int = Field(default=960, ge=480)
+    height: int = Field(default=660, ge=360)
     target_fps: int = Field(default=30, ge=10, le=60)
     show_chat_panel: bool = True
     show_status_bar: bool = True
-    window_title: str = "KORUSUKE — Virtual Companion (Phase 1)"
+    fullscreen_face_mode: bool = False
+    window_title: str = "KORUSUKE — Intelligent Companion (Phase 2.0)"
     theme: ThemeSettings = Field(default_factory=ThemeSettings)
 
 
@@ -127,6 +153,7 @@ class PrivacySettings(BaseModel):
         default_factory=lambda: {
             "mock": True,
             "ollama": True,
+            "llamacpp": True,
             "remote": False,
             "dgx_spark": False,
             "cloud": False,
@@ -140,21 +167,33 @@ class MusicSettings(BaseModel):
     volume: int = Field(default=70, ge=0, le=100)
 
 
+class WebSearchSettings(BaseModel):
+    enabled: bool = True
+    provider: Literal["duckduckgo", "none"] = "duckduckgo"
+    max_results: int = Field(default=5, ge=1, le=10)
+    timeout_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+    allow_open_url: bool = True
+
+
 class VoiceSettings(BaseModel):
     enabled: bool = True
-    stt_backend: str = "winmm_ptt"  # null | winmm_ptt | future: vosk | faster-whisper
-    stt_recognizer: str = "auto"  # auto | windows_speech | null
-    stt_language: str = "en-US"
+    stt_backend: str = "auto"  # auto | faster_whisper | winmm_ptt | null
+    stt_recognizer: str = "auto"  # auto | faster_whisper | windows_speech | null
+    stt_model_size: str = "small"  # tiny | base | small
+    stt_device: str = "auto"  # auto | cpu | cuda
+    stt_compute_type: str = "auto"  # auto | int8 | float16
+    stt_language: str = "auto"  # auto | en | hi | en-US
     stt_device_index: int | None = None
     stt_muted: bool = False
     stt_sample_rate: int = Field(default=16000, ge=8000, le=48000)
     stt_max_seconds: float = Field(default=12.0, ge=1.0, le=60.0)
     stt_silence_rms: float = Field(default=0.008, ge=0.0, le=0.5)
     stt_min_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
-    stt_end_silence_seconds: float = Field(default=1.1, ge=0.3, le=5.0)
+    stt_end_silence_seconds: float = Field(default=1.0, ge=0.3, le=5.0)
     vad_sensitivity: float = Field(default=0.6, ge=0.0, le=1.0)
-    echo_guard_seconds: float = Field(default=0.35, ge=0.0, le=3.0)
-    # Wake word & continuous conversation (opt-in)
+    echo_guard_seconds: float = Field(default=0.55, ge=0.0, le=3.0)
+    half_duplex_echo_guard: bool = True
+    # Wake word & continuous conversation
     wake_word_enabled: bool = False
     wake_phrase: str = "hey korusuke"
     wake_sensitivity: float = Field(default=0.65, ge=0.0, le=1.0)
@@ -165,8 +204,10 @@ class VoiceSettings(BaseModel):
     store_raw_audio: bool = False
     cloud_audio_upload: bool = False
     # TTS
-    tts_backend: str = "auto"  # auto | piper | windows_onecore | windows_sapi | null
-    piper_model_path: str = ""  # optional local .onnx path (never auto-downloaded)
+    tts_backend: str = "auto"  # auto | kokoro | piper | windows_onecore | windows_sapi | null
+    piper_model_path: str = ""
+    kokoro_model_path: str = ""
+    kokoro_voices_path: str = ""
     tts_voice: str | None = None
     tts_rate: int = Field(default=0, ge=-10, le=10)
     tts_volume: int = Field(default=85, ge=0, le=100)
@@ -177,14 +218,13 @@ class AgentSettings(BaseModel):
     enabled: bool = True
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1024, le=65535)
-    token_file: str = ""  # empty = OS local user config dir outside Git
+    token_file: str = ""
     timeout_seconds: float = Field(default=5.0, gt=0.5, le=60.0)
     max_skew_seconds: float = Field(default=60.0, ge=5.0, le=300.0)
     rate_limit_per_min: int = Field(default=60, ge=5, le=600)
-    auto_start_local: bool = False  # explicit opt-in; never runs hidden background persistence
-    approved_dirs: list[str] = Field(default_factory=list)  # empty = ~/Documents, ~/Desktop, ~/Music
-    projects: dict[str, str] = Field(default_factory=dict)  # e.g. {"indra": "C:/path/to/INDRA"}
-    # Prepared future Raspberry Pi LAN TLS settings (strictly disabled in Phase 1.3)
+    auto_start_local: bool = False
+    approved_dirs: list[str] = Field(default_factory=list)
+    projects: dict[str, str] = Field(default_factory=dict)
     lan_enabled: bool = False
     tls_cert_path: str = ""
     tls_key_path: str = ""
@@ -193,8 +233,8 @@ class AgentSettings(BaseModel):
 class CommsSettings(BaseModel):
     email_provider: Literal["offline_draft", "gmail_oauth"] = "offline_draft"
     whatsapp_provider: Literal["click_to_chat", "official_cloud_api"] = "click_to_chat"
-    real_email_send_enabled: bool = False  # strictly disabled by default
-    gmail_token_path: str = ""  # external path outside Git
+    real_email_send_enabled: bool = False
+    gmail_token_path: str = ""
     confirmation_ttl_seconds: float = Field(default=180.0, ge=30.0, le=900.0)
 
 
@@ -220,6 +260,7 @@ class AppConfig(BaseModel):
     privacy: PrivacySettings = Field(default_factory=PrivacySettings)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     music: MusicSettings = Field(default_factory=MusicSettings)
+    web: WebSearchSettings = Field(default_factory=WebSearchSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     comms: CommsSettings = Field(default_factory=CommsSettings)
     productivity: ProductivitySettings = Field(default_factory=ProductivitySettings)
@@ -273,13 +314,18 @@ class ConfigManager:
 
     def _apply_env_overrides(self, cfg: AppConfig) -> AppConfig:
         provider = os.getenv("KORUSUKE_AI_PROVIDER")
-        if provider in {"mock", "ollama", "remote", "dgx_spark", "cloud"}:
+        if provider in {"mock", "ollama", "llamacpp", "remote", "dgx_spark", "cloud"}:
             cfg.ai.provider = provider  # type: ignore[assignment]
 
         if os.getenv("OLLAMA_BASE_URL"):
             cfg.ai.ollama.base_url = os.environ["OLLAMA_BASE_URL"]
         if os.getenv("OLLAMA_MODEL"):
             cfg.ai.ollama.model = os.environ["OLLAMA_MODEL"]
+
+        if os.getenv("LLAMACPP_BASE_URL"):
+            cfg.ai.llamacpp.base_url = os.environ["LLAMACPP_BASE_URL"]
+        if os.getenv("LLAMACPP_MODEL"):
+            cfg.ai.llamacpp.model = os.environ["LLAMACPP_MODEL"]
 
         if os.getenv("REMOTE_AI_BASE_URL"):
             cfg.ai.remote.base_url = os.environ["REMOTE_AI_BASE_URL"]
@@ -312,7 +358,7 @@ class ConfigManager:
             self.save()
 
     def update_provider(self, provider: str, persist: bool = False) -> None:
-        if provider not in {"mock", "ollama", "remote", "dgx_spark", "cloud"}:
+        if provider not in {"mock", "ollama", "llamacpp", "remote", "dgx_spark", "cloud"}:
             raise ValueError(f"Unsupported AI provider: {provider}")
         self._config.ai.provider = provider  # type: ignore[assignment]
         if persist:

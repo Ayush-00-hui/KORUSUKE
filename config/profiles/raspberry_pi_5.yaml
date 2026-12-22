@@ -1,0 +1,26 @@
+# Hardware Profile: Raspberry Pi 5 (ARM64 thin robot client -> LAN/local intelligence)
+robot:
+  performance_mode: "eco"
+  hardware_profile: "raspberry_pi_5"
+  context_window: 8
+
+ai:
+  provider: "remote"
+  fallback_to_mock: true
+  max_tokens: 256
+  remote:
+    base_url: "http://192.168.1.50:8000/v1"
+    model: "qwen2.5:7b-instruct-q4_K_M"
+
+ui:
+  fullscreen_face_mode: true
+  show_chat_panel: false
+  show_status_bar: false
+  target_fps: 30
+
+voice:
+  stt_recognizer: "faster_whisper"
+  stt_model_size: "tiny"
+  stt_device: "cpu"
+  stt_compute_type: "int8"
+  tts_backend: "piper"

@@ -1,4 +1,4 @@
-"""Top-level RobotController with hardened concurrency, policy, privacy, and live voice sync."""
+"""Top-level RobotController with Phase 2.0 hybrid router, tools, streaming, voice loop, and security."""
 
 from __future__ import annotations
 
@@ -9,17 +9,24 @@ import time
 from pathlib import Path
 
 from korusuke.agent.client import DesktopAgentClient
+from korusuke.agent.file_assistant import ScopedFileAssistant
 from korusuke.agent.schemas import AgentCommandName
 from korusuke.agent.server import DesktopAgentServer, build_agent_from_config
 from korusuke.ai.factory import create_provider
 from korusuke.ai.ollama_provider import RECOMMENDED_MODELS
 from korusuke.animation.engine import AnimationEngine, FaceState
 from korusuke.comms.engine import CommunicationEngine
-from korusuke.comms.providers import ClickToChatWhatsAppProvider, GmailOAuthProviderInterface, OfflineEmailDraftProvider
+from korusuke.comms.providers import (
+    ClickToChatWhatsAppProvider,
+    GmailOAuthProviderInterface,
+    LLMDraftComposer,
+    OfflineEmailDraftProvider,
+)
 from korusuke.config import ConfigManager
 from korusuke.conversation import ConversationEngine
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
+from korusuke.hardware import PerformanceMode, detect_hardware, resolve_performance_budget
 from korusuke.intents import OfflineIntentEngine
 from korusuke.memory import MemoryManager
 from korusuke.models import (
@@ -34,13 +41,18 @@ from korusuke.personality import PersonalityEngine
 from korusuke.privacy import PrivacyGuard
 from korusuke.productivity import ProductivityEngine
 from korusuke.reminders import ReminderScheduler
+from korusuke.router import HybridIntelligenceRouter
 from korusuke.skills.music_player import LocalMusicPlayer, MusicSkill
 from korusuke.skills.system_monitor import SystemMonitorSkill
+from korusuke.skills.volume import SystemVolumeSkill
+from korusuke.skills.web_search import DuckDuckGoSearchBackend, OpenUrlSkill, WebSearchSkill
 from korusuke.tasks import TaskExecutionEngine
+from korusuke.tools import ToolRegistry
 from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
+from korusuke.voice.listener import ContinuousVoiceListener
 from korusuke.voice.null_voice import detect_optional_voice_backends
 from korusuke.voice.state_machine import VoiceInteractionFSM, VoiceState
-from korusuke.voice.stt import create_stt_backend
+from korusuke.voice.stt import PushToTalkVoiceInput, create_stt_backend
 from korusuke.voice.tts import create_tts_backend
 from korusuke.voice.vad import VoiceActivityDetector
 from korusuke.voice.wakeword import (
@@ -72,11 +84,18 @@ class RobotController:
         self._state_lock = threading.RLock()
         self._shutdown_event = threading.Event()
         self._closed = False
+        self._active_cancel_event = threading.Event()
+        self._streaming_buffer = ""
+        self._fullscreen_requested = False
 
         db_path: Path | str = (
             ":memory:" if cfg.memory.db_path == ":memory:" else config_manager.resolve_path(cfg.memory.db_path)
         )
         self.memory = MemoryManager(db_path)
+        # Seed configured projects into memory cleanly if not already stored.
+        for pname, ppath in cfg.agent.projects.items():
+            self.memory.save_project(pname, path=ppath)
+
         self.privacy = PrivacyGuard(cfg.privacy)
         self.personality = PersonalityEngine(config_manager=config_manager)
         self.emotion = EmotionEngine(idle_sleep_seconds=cfg.robot.idle_sleep_seconds)
@@ -86,27 +105,34 @@ class RobotController:
             personality_engine=self.personality,
             approved_apps=cfg.tasks.approved_apps,
         )
-        # Register modular offline skills under the centralized PermissionPolicy.
         self.system_monitor = SystemMonitorSkill()
         self.music_player = LocalMusicPlayer(
             music_dir=cfg.music.directory or None,
             volume=cfg.music.volume,
         )
         self.music_skill = MusicSkill(self.music_player)
+        self.web_search = WebSearchSkill(
+            backend=DuckDuckGoSearchBackend(timeout_seconds=cfg.web.timeout_seconds),
+            enabled=cfg.web.enabled and cfg.web.provider != "none",
+            max_results=cfg.web.max_results,
+        )
+        self.open_url = OpenUrlSkill(enabled=cfg.web.enabled and cfg.web.allow_open_url)
         self.tasks.skill_registry.register(self.system_monitor)
+        self.tasks.skill_registry.register(self.web_search)
+        self.tasks.skill_registry.register(self.open_url)
         if cfg.music.enabled:
             self.tasks.skill_registry.register(self.music_skill)
 
+        known_projects = sorted(set(cfg.agent.projects.keys()) | {p["name"] for p in self.memory.list_projects()})
         self.intents = OfflineIntentEngine(
             approved_apps=self.tasks.approved_app_names,
-            projects=list(cfg.agent.projects.keys()),
+            projects=known_projects,
         )
         self.reminder_scheduler = ReminderScheduler(self.memory)
         self._last_reminder_check = 0.0
         self._echo_guard_seconds = cfg.voice.echo_guard_seconds
         self._echo_guard_until = 0.0
 
-        # Desktop Agent client (localhost only; server starts only when explicitly requested).
         token_path = Path(cfg.agent.token_file).expanduser() if cfg.agent.token_file else None
         self._local_agent_server: DesktopAgentServer | None = None
         self.agent_client = DesktopAgentClient(
@@ -123,7 +149,6 @@ class RobotController:
             agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
         )
 
-        # Phase 1.4 Communication Engine (draft-first, explicit bound confirmation).
         email_provider = (
             GmailOAuthProviderInterface(
                 token_path=cfg.comms.gmail_token_path,
@@ -132,10 +157,12 @@ class RobotController:
             if cfg.comms.email_provider == "gmail_oauth"
             else OfflineEmailDraftProvider(real_send_enabled=cfg.comms.real_email_send_enabled)
         )
+        provider = create_provider(cfg.ai)
         self.comms = CommunicationEngine(
             memory=self.memory,
             email_provider=email_provider,
             whatsapp_provider=ClickToChatWhatsAppProvider(),
+            composer=LLMDraftComposer(lambda: self.conversation.provider),
             confirmation_ttl_seconds=cfg.comms.confirmation_ttl_seconds,
             emergency_check=lambda: self.agent_client.status_label() == "stop",
         )
@@ -143,7 +170,21 @@ class RobotController:
             memory=self.memory,
             default_study_minutes=cfg.productivity.default_study_minutes,
         )
-        provider = create_provider(cfg.ai)
+
+        self.tool_registry = ToolRegistry(
+            tasks=self.tasks,
+            memory=self.memory,
+            privacy=self.privacy,
+            comms=self.comms,
+            productivity=self.productivity,
+            web_search=self.web_search,
+            open_url=self.open_url,
+            agent_executor=lambda cmd, args, src: self.agent_client.execute(cmd, args=args, source=src),
+            local_file_assistant=ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None),
+            volume_skill=SystemVolumeSkill(),
+            projects_getter=lambda: self.config_manager.config.agent.projects,
+        )
+
         self.conversation = ConversationEngine(
             provider=provider,
             memory=self.memory,
@@ -153,8 +194,13 @@ class RobotController:
             robot_name=cfg.robot.name,
             default_language=cfg.robot.default_language,
             context_window=cfg.robot.context_window,
+            num_ctx=cfg.ai.ollama.num_ctx,
+            stream=cfg.ai.stream,
+            auto_summarize=cfg.memory.auto_summarize,
+            summarize_after_messages=cfg.ai.summarize_after_messages,
             fallback_to_mock=cfg.ai.fallback_to_mock,
             privacy_guard=self.privacy,
+            tool_registry=self.tool_registry,
         )
         self.animation = AnimationEngine(initial_emotion=self.emotion.current)
         self.voice_input: VoiceInputInterface = voice_input or create_stt_backend(cfg.voice)
@@ -164,7 +210,6 @@ class RobotController:
             on_end=self._on_speech_end,
         )
 
-        # Phase 1.5 Voice interaction FSM, VAD, wake word, and multi-turn dialogue.
         self.voice_fsm = VoiceInteractionFSM(
             initial=VoiceState.IDLE,
             conversation_timeout_seconds=cfg.voice.conversation_timeout_seconds,
@@ -191,6 +236,34 @@ class RobotController:
             else NullWakeWordBackend()
         )
         self.dialogue = MultiTurnDialogueManager(ttl_seconds=120.0)
+        self.router = HybridIntelligenceRouter(
+            intents=self.intents,
+            conversation=self.conversation,
+            tools=self.tool_registry,
+            memory=self.memory,
+            privacy=self.privacy,
+            emotion=self.emotion,
+            workflows=self.workflows,
+            dialogue=self.dialogue,
+            on_phase1_4_intent=self._execute_phase1_4_intent,
+            on_slash=self._handle_slash_command,
+        )
+
+        self._voice_listener: ContinuousVoiceListener | None = None
+        if start_worker and isinstance(self.voice_input, PushToTalkVoiceInput):
+            self._voice_listener = ContinuousVoiceListener(
+                voice_input=self.voice_input,
+                vad=self.vad,
+                voice_fsm=self.voice_fsm,
+                wake_detector=self.wake_detector,
+                wake_backend=self.wake_backend,
+                is_echo_guarded=lambda: self.is_echo_guarded,
+                on_transcript=self._on_continuous_transcript,
+                on_wake=self._on_continuous_wake,
+                sample_rate=cfg.voice.stt_sample_rate,
+            )
+            if (cfg.voice.wake_word_enabled or cfg.voice.continuous_mode) and not cfg.voice.stt_muted:
+                self._voice_listener.start()
 
         self._request_queue: queue.Queue[str | None] = queue.Queue(maxsize=self.MAX_PENDING_REQUESTS)
         self._result_queue: queue.Queue[TurnResult] = queue.Queue()
@@ -213,8 +286,29 @@ class RobotController:
         with self._state_lock:
             return self._closed
 
+    @property
+    def streaming_preview(self) -> str:
+        with self._state_lock:
+            return self._streaming_buffer
+
+    @property
+    def live_mic_level(self) -> float:
+        lvl = self.voice_input.audio_level
+        if self._voice_listener is not None:
+            lvl = max(lvl, self._voice_listener.live_level)
+        return lvl
+
+    def request_fullscreen_toggle(self) -> None:
+        with self._state_lock:
+            self._fullscreen_requested = True
+
+    def consume_fullscreen_toggle(self) -> bool:
+        with self._state_lock:
+            val = self._fullscreen_requested
+            self._fullscreen_requested = False
+            return val
+
     def resolve_display_emotion(self) -> Emotion:
-        """Map REAL application & voice FSM lifecycle events directly to facial expressions."""
         if self.voice_input.is_listening:
             return Emotion.LISTENING
         if self.voice_input.is_processing or self.is_busy:
@@ -246,6 +340,8 @@ class RobotController:
             mic_label = "proc"
         elif self.is_echo_guarded:
             mic_label = "guard"
+        elif self._voice_listener is not None and self._voice_listener.is_running:
+            mic_label = "watch"
         elif self.voice_input.capture_available():
             mic_label = "ready"
         else:
@@ -261,6 +357,7 @@ class RobotController:
             "emotion": self.resolve_display_emotion().value,
             "personality": self.personality.mode.value,
             "provider": self.conversation.provider_name,
+            "perf": self.config_manager.config.robot.performance_mode.value,
             "tts": tts_label,
             "mic": mic_label,
             "agent": self.agent_client.status_label(),
@@ -293,13 +390,11 @@ class RobotController:
 
     @property
     def is_echo_guarded(self) -> bool:
-        """True while speaker is playing or inside brief post-TTS echo cooldown."""
         return self.speech_output.is_speaking or (time.monotonic() < self._echo_guard_until)
 
     def _on_speech_start(self) -> None:
         self.emotion.touch()
         self.voice_fsm.on_start_speaking()
-        # Prevent self-hearing: cancel any active mic capture immediately when robot speaks.
         if self.voice_input.is_listening:
             self.voice_input.stop()
 
@@ -308,13 +403,79 @@ class RobotController:
         self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
         self.voice_fsm.on_finished_speaking()
 
+    def _on_continuous_wake(self) -> None:
+        self.emotion.wake()
+        self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=4.0)
+
+    def _on_continuous_transcript(self, text: str) -> None:
+        if text.strip():
+            self._result_queue.put(
+                TurnResult(user_text="[voice]", reply=f"Heard: {text}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+            )
+            self.submit_input(text)
+
     def interrupt_speech(self) -> bool:
-        """Interrupt active TTS playback cleanly (barge-in support)."""
         was_speaking = self.speech_output.is_speaking
         self.speech_output.stop()
         if was_speaking:
             self.voice_fsm.interrupt()
         return was_speaking
+
+    def cancel_active_turn(self) -> str:
+        """Cancel any in-flight LLM generation, speech playback, or capture cleanly."""
+        self._active_cancel_event.set()
+        self.conversation.cancel_active()
+        self.interrupt_speech()
+        self.voice_input.stop()
+        self.dialogue.clear()
+        with self._state_lock:
+            self._streaming_buffer = ""
+        self.emotion.set_emotion(Emotion.IDLE, duration_seconds=4.0)
+        return "Cancelled active request and stopped audio."
+
+    def set_performance_mode(self, mode: PerformanceMode | str, persist: bool = True) -> str:
+        pm = mode if isinstance(mode, PerformanceMode) else PerformanceMode(mode.strip().lower())
+        budget = resolve_performance_budget(pm)
+        cfg = self.config_manager.config
+        cfg.robot.performance_mode = pm
+        cfg.ai.ollama.num_ctx = budget.llm_num_ctx
+        cfg.ai.max_tokens = budget.llm_max_tokens
+        cfg.voice.stt_model_size = budget.stt_model_size
+        cfg.voice.stt_device = budget.stt_device
+        cfg.voice.stt_compute_type = budget.stt_compute_type
+        self.conversation._num_ctx = budget.llm_num_ctx
+        if hasattr(self.conversation.provider, "num_ctx"):
+            self.conversation.provider.num_ctx = budget.llm_num_ctx  # type: ignore[attr-defined]
+        if hasattr(self.conversation.provider, "max_tokens"):
+            self.conversation.provider.max_tokens = budget.llm_max_tokens  # type: ignore[attr-defined]
+        self.reload_stt_backend()
+        if persist:
+            self.config_manager.save()
+        return (
+            f"Performance mode -> {pm.value.upper()} "
+            f"(STT={budget.stt_model_size}/{budget.stt_device}, num_ctx={budget.llm_num_ctx})."
+        )
+
+    def reload_stt_backend(self) -> None:
+        was_running = self._voice_listener is not None and self._voice_listener.is_running
+        if self._voice_listener is not None:
+            self._voice_listener.stop()
+        self.voice_input.stop()
+        self.voice_input = create_stt_backend(self.config_manager.config.voice)
+        if isinstance(self.voice_input, PushToTalkVoiceInput):
+            self._voice_listener = ContinuousVoiceListener(
+                voice_input=self.voice_input,
+                vad=self.vad,
+                voice_fsm=self.voice_fsm,
+                wake_detector=self.wake_detector,
+                wake_backend=self.wake_backend,
+                is_echo_guarded=lambda: self.is_echo_guarded,
+                on_transcript=self._on_continuous_transcript,
+                on_wake=self._on_continuous_wake,
+                sample_rate=self.config_manager.config.voice.stt_sample_rate,
+            )
+            if was_running or self.config_manager.config.voice.wake_word_enabled or self.config_manager.config.voice.continuous_mode:
+                self._voice_listener.start()
 
     def get_initial_history(self) -> list[ChatMessage]:
         limit = self.config_manager.config.memory.max_history_loaded
@@ -323,7 +484,6 @@ class RobotController:
     # --- Asynchronous request pipeline ---
 
     def submit_input(self, text: str) -> bool:
-        """Queue user input for asynchronous background processing (non-blocking)."""
         cleaned = text.strip()
         if not cleaned:
             return False
@@ -346,87 +506,31 @@ class RobotController:
                 )
                 return False
 
-    def handle_input_sync(self, text: str) -> TurnResult:
-        """Process slash commands, wake phrases, multi-turn follow-ups, offline intents, or AI."""
+    def handle_input_sync(
+        self,
+        text: str,
+        on_token=None,
+        cancel_event: threading.Event | None = None,
+    ) -> TurnResult:
+        """Process slash commands, wake phrases, multi-turn follow-ups, or HybridIntelligenceRouter."""
         cleaned = text.strip()
         if cleaned.startswith("/"):
             return self._handle_slash_command(cleaned)
 
-        # Strip optional leading wake phrase ("Hey Korusuke, ...").
         wake = self.wake_detector.match_text(cleaned)
         if wake.detected:
             self.voice_fsm.on_wake_detected()
             if not wake.remainder:
                 self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=6.0)
-                return TurnResult(user_text=cleaned, reply="Yes, I'm listening! How can I help?", emotion=Emotion.HAPPY, provider="wake")
+                return TurnResult(user_text=cleaned, reply="Yes, I'm listening! How can I help?", emotion=Emotion.HAPPY, provider="wake", route="wake")
             cleaned = wake.remainder
 
-        # Multi-turn follow-up resolution (preserves all permissions & confirmations!).
         pending_dlg = self.dialogue.current()
         if pending_dlg is not None:
             return self._handle_dialogue_followup(cleaned, pending_dlg)
 
         self.voice_fsm.on_speech_captured()
-        # Deterministic offline intent layer runs before invoking any LLM.
-        intent = self.intents.match(cleaned)
-        if intent is not None:
-            if intent.intent == "compose_email_need_topic":
-                self.dialogue.start("email_topic", recipient=intent.action_data["recipient"])
-                self.emotion.set_emotion(Emotion.THINKING, duration_seconds=12.0)
-                self.voice_fsm.transition(VoiceState.IDLE)
-                return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.THINKING, provider="dialogue")
-            if intent.clarification:
-                self.emotion.set_emotion(Emotion.THINKING, duration_seconds=8.0)
-                self.voice_fsm.transition(VoiceState.IDLE)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=intent.reply,
-                    emotion=Emotion.THINKING,
-                    provider="intent",
-                )
-            self.voice_fsm.on_start_acting()
-            if intent.intent in {
-                "compose_email", "compose_whatsapp", "rewrite_draft", "read_draft", "cancel_draft",
-                "todo_add", "todo_list", "daily_agenda", "daily_briefing", "study_start", "study_stop",
-            }:
-                res = self._execute_phase1_4_intent(cleaned, intent.intent, intent.action_data)
-                self.voice_fsm.transition(VoiceState.IDLE)
-                return res
-            if intent.workflow_steps:
-                wf = self.workflows.run(intent.intent, intent.workflow_steps)
-                emo = Emotion.HAPPY if wf.all_ok else Emotion.THINKING
-                self.emotion.set_emotion(emo, duration_seconds=10.0)
-                msg = wf.format_summary() if len(wf.steps) > 1 else wf.steps[0].message
-                self.voice_fsm.transition(VoiceState.IDLE)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=msg,
-                    emotion=emo,
-                    provider="workflow" if len(wf.steps) > 1 else "agent",
-                    pending_confirmations=wf.pending_confirmations,
-                )
-            results = [self.tasks.execute(cmd, user_confirmed=False) for cmd in intent.commands]
-            parts = [intent.reply] if intent.reply else []
-            for r in results:
-                if r.message and r.message not in parts:
-                    parts.append(r.message)
-            pending_ids = [r.confirmation_id for r in results if r.confirmation_id]
-            emo = self.emotion.current if any(c.name == TaskName.SET_EXPRESSION for c in intent.commands) else (
-                Emotion.HAPPY if all(r.ok for r in results) else Emotion.THINKING
-            )
-            if not any(c.name == TaskName.SET_EXPRESSION for c in intent.commands):
-                self.emotion.set_emotion(emo, duration_seconds=10.0)
-            self.voice_fsm.transition(VoiceState.IDLE)
-            return TurnResult(
-                user_text=cleaned,
-                reply="\n".join(parts).strip() or "Done.",
-                emotion=emo,
-                task_results=results,
-                provider="intent",
-                pending_confirmations=pending_ids,
-            )
-
-        res = self.conversation.process_turn(cleaned)
+        res = self.router.route(cleaned, on_token=on_token, cancel_event=cancel_event)
         self.voice_fsm.transition(VoiceState.IDLE)
         return res
 
@@ -434,7 +538,7 @@ class RobotController:
         if self.dialogue.is_cancel(text):
             self.dialogue.clear()
             self.emotion.set_emotion(Emotion.IDLE)
-            return TurnResult(user_text=text, reply="Okay, cancelled that.", emotion=Emotion.IDLE, provider="dialogue")
+            return TurnResult(user_text=text, reply="Okay, cancelled that.", emotion=Emotion.IDLE, provider="dialogue", route="dialogue")
 
         if pending_dlg.kind == "email_topic":
             recipient = pending_dlg.slots["recipient"]
@@ -448,9 +552,10 @@ class RobotController:
                     reply="Your draft is ready. Would you like to review it?",
                     emotion=Emotion.HAPPY,
                     provider="dialogue",
+                    route="dialogue",
                 )
             self.emotion.set_emotion(Emotion.THINKING, duration_seconds=10.0)
-            return TurnResult(user_text=text, reply=msg, emotion=Emotion.THINKING, provider="dialogue")
+            return TurnResult(user_text=text, reply=msg, emotion=Emotion.THINKING, provider="dialogue", route="dialogue")
 
         if pending_dlg.kind == "email_review":
             self.dialogue.clear()
@@ -462,17 +567,16 @@ class RobotController:
                         reply=f"{draft.preview_text()}\n\nUse '/draft open' to request confirmation before opening.",
                         emotion=Emotion.IDLE,
                         provider="dialogue",
+                        route="dialogue",
                     )
             if self.dialogue.is_negative(text):
-                return TurnResult(user_text=text, reply="Okay, draft saved locally whenever you're ready.", emotion=Emotion.IDLE, provider="dialogue")
-            # Treat anything else as a normal fresh command.
+                return TurnResult(user_text=text, reply="Okay, draft saved locally whenever you're ready.", emotion=Emotion.IDLE, provider="dialogue", route="dialogue")
             return self.handle_input_sync(text)
 
         self.dialogue.clear()
         return self.handle_input_sync(text)
 
     def poll_results(self) -> list[TurnResult]:
-        """Drain completed TurnResults ready for the UI thread."""
         results: list[TurnResult] = []
         while True:
             try:
@@ -482,7 +586,6 @@ class RobotController:
         return results
 
     def step_frame(self, dt: float) -> FaceState:
-        """Advance emotion timers, gently check due reminders & study timer (every 2s), and sync animation."""
         now = time.monotonic()
         if (now - self._last_reminder_check) >= 2.0:
             self._last_reminder_check = now
@@ -490,9 +593,9 @@ class RobotController:
             done_study = self.productivity.study_timer.check_completed()
             if done_study:
                 self.emotion.wake()
-                self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=12.0)
+                self.emotion.set_emotion(Emotion.TASK_COMPLETE, duration_seconds=12.0)
                 self._result_queue.put(
-                    TurnResult(user_text="[study]", reply=done_study, emotion=Emotion.HAPPY, provider="study")
+                    TurnResult(user_text="[study]", reply=done_study, emotion=Emotion.TASK_COMPLETE, provider="study", route="timer")
                 )
                 if self.speech_output.is_available() and not self.speech_output.is_muted and not self._shutdown_event.is_set():
                     self.speech_output.speak(done_study)
@@ -501,10 +604,9 @@ class RobotController:
             self.emotion.update()
         target_emotion = self.resolve_display_emotion()
         self.animation.set_emotion(target_emotion)
-        return self.animation.step(dt, mic_level=self.voice_input.audio_level)
+        return self.animation.step(dt, mic_level=self.live_mic_level)
 
     def check_due_reminders(self) -> list[str]:
-        """Claim and emit any due or missed persistent reminders once (no duplicates)."""
         alerts = self.reminder_scheduler.check_due()
         messages: list[str] = []
         for alert in alerts:
@@ -516,6 +618,7 @@ class RobotController:
                     reply=alert.message,
                     emotion=Emotion.HAPPY,
                     provider="reminder",
+                    route="reminder",
                 )
             )
             if (
@@ -529,11 +632,9 @@ class RobotController:
     # --- Push-to-talk & audio controls ---
 
     def toggle_ptt(self) -> str:
-        """Toggle push-to-talk capture cleanly without blocking the UI thread."""
         if self.voice_input.is_muted:
             return "Microphone is muted. Unmute first (F11 or /mic unmute)."
         if self.voice_input.is_listening:
-            # Stop & transcribe on a short-lived worker thread so UI stays responsive.
             t = threading.Thread(target=self._finish_ptt_worker, name="korusuke-stt-transcribe", daemon=True)
             with self._state_lock:
                 self._ptt_thread = t
@@ -541,7 +642,6 @@ class RobotController:
             return "Processing captured audio..."
         if not self.voice_input.capture_available():
             return self.voice_input.status_message()
-        # Cancel speech playback when user intentionally presses push-to-talk.
         if self.speech_output.is_speaking:
             self.interrupt_speech()
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
@@ -556,14 +656,18 @@ class RobotController:
             if transcript is None:
                 return
             if transcript.text.strip():
+                self._result_queue.put(
+                    TurnResult(user_text="[voice]", reply=f"Heard: {transcript.text.strip()}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+                )
                 self.submit_input(transcript.text.strip())
             elif transcript.error:
                 self._result_queue.put(
                     TurnResult(
                         user_text="/mic ptt",
                         reply=transcript.error,
-                        emotion=Emotion.THINKING,
+                        emotion=Emotion.CONCERNED,
                         provider="stt",
+                        route="stt_error",
                         error=transcript.error,
                     )
                 )
@@ -573,8 +677,9 @@ class RobotController:
                 TurnResult(
                     user_text="/mic ptt",
                     reply=f"Microphone capture failed: {exc}",
-                    emotion=Emotion.SAD,
+                    emotion=Emotion.ERROR,
                     provider="stt",
+                    route="stt_error",
                     error=str(exc),
                 )
             )
@@ -588,7 +693,6 @@ class RobotController:
         return self.personality.set_mode(mode, persist=persist).mode
 
     def switch_provider(self, provider_name: str, persist: bool = False) -> tuple[bool, str]:
-        """Thread-safely swap the active AI provider without disrupting in-flight calls."""
         name = provider_name.strip().lower()
         self.config_manager.update_provider(name, persist=persist)
         new_prov = create_provider(self.config_manager.config.ai, name_override=name)
@@ -609,11 +713,24 @@ class RobotController:
 
             with self._state_lock:
                 self._in_flight += 1
+                self._streaming_buffer = ""
+                self._active_cancel_event.clear()
+
+            def _on_tok(tok: str) -> None:
+                with self._state_lock:
+                    self._streaming_buffer += tok
+
             try:
-                result = self.handle_input_sync(item)
-                # Speak non-command conversation replies asynchronously if TTS is ready and unmuted.
+                result = self.handle_input_sync(
+                    item,
+                    on_token=_on_tok,
+                    cancel_event=self._active_cancel_event,
+                )
+                with self._state_lock:
+                    self._streaming_buffer = ""
                 if (
                     result.reply
+                    and not result.cancelled
                     and not item.startswith("/")
                     and self.speech_output.is_available()
                     and not self.speech_output.is_muted
@@ -623,12 +740,15 @@ class RobotController:
                 self._result_queue.put(result)
             except Exception as exc:
                 logger.exception("Unhandled error in AI worker loop")
+                with self._state_lock:
+                    self._streaming_buffer = ""
                 self._result_queue.put(
                     TurnResult(
                         user_text=item,
                         reply=f"Oops, something went wrong: {exc}",
-                        emotion=Emotion.SAD,
+                        emotion=Emotion.ERROR,
                         provider=self.conversation.provider_name,
+                        route="error",
                         error=str(exc),
                     )
                 )
@@ -645,29 +765,112 @@ class RobotController:
 
         def _reply(text: str, emotion: Emotion | None = None) -> TurnResult:
             emo = emotion or self.emotion.current
-            return TurnResult(user_text=raw, reply=text, emotion=emo, provider="system")
+            return TurnResult(user_text=raw, reply=text, emotion=emo, provider="system", route="slash")
 
         if cmd == "/help":
             return _reply(
                 "Commands:\n"
-                "  /mode <friendly|funny|serious|sarcastic>\n"
-                "  /face <idle|happy|sad|angry|thinking|listening|speaking|sleeping>\n"
+                "  /mode <friendly|funny|serious|sarcastic>  |  /face <emotion>\n"
                 "  /time  |  /remind <text>  |  /reminders  |  /done <id>  |  /cancelremind <id>  |  /delremind <id>\n"
-                "  /status  |  /skills  |  /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|vol <up|down|mute>]\n"
+                "  /status  |  /hw  |  /perf [eco|balanced|performance]  |  /skills  |  /search <query>\n"
+                "  /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|vol <up|down|mute|set N>]\n"
                 "  /music [play|pause|resume|next|prev|stop|vol <0..100>|list|status]\n"
                 "  /contact [add|list|del]  |  /email <to> | <topic>  |  /whatsapp <to> | <msg>\n"
                 "  /draft [show|tone <t>|open|send|cancel|history]  |  /confirmmsg <id>  |  /cancelmsg <id>\n"
                 "  /todo [add|list|done|del]  |  /note [add|list|del]  |  /agenda  |  /briefing  |  /study [start|pause|resume|stop|status]\n"
-                "  /confirm <id>  |  /cancel <id>  |  /pending\n"
-                "  /open <app>  — approved: " + ", ".join(self.tasks.approved_app_names) + "\n"
-                "  /remember <key>=<value>  |  /recall  |  /forget <key>\n"
-                "  /consent <id>  |  /deny <id>  |  /privacy [subcommand]\n"
-                "  /memory  |  /clear  |  /reset\n"
-                "  /tts [status|mute|unmute|stop|voices|voice <name>|rate <-10..10>|vol <0..100>]\n"
-                "  /mic [status|mute|unmute|list|select <idx>|ptt]  |  /wakeword [status|on|off|phrase <text>|sens <0..1>]\n"
-                "  /continuous [on|off]  |  /provider [mock|ollama|remote|dgx_spark|cloud]  |  /models\n"
-                "  /sleep  |  /wake  |  /help"
+                "  /project [list|main <name>|add <name> <path>]  |  /routine [list|add <name> | <s1>;<s2>|del <name>]\n"
+                "  /remember <key>=<value>  |  /recall  |  /forget <key>  |  /audit  |  /cancelreq\n"
+                "  /provider [mock|ollama|llamacpp|remote|dgx_spark|cloud]  |  /model [list|<name>]  |  /models\n"
+                "  /tts [...]  |  /mic [status|mute|unmute|list|select <idx>|ptt|diag]  |  /wakeword [...]  |  /continuous [on|off]\n"
+                "  /fullscreen  |  /sleep  |  /wake  |  /confirm <id>  |  /cancel <id>  |  /pending"
             )
+
+        if cmd in {"/hw", "/hardware"}:
+            return _reply(detect_hardware().format_summary(), Emotion.HAPPY)
+
+        if cmd == "/perf":
+            if not arg:
+                return _reply(f"Performance mode: {self.config_manager.config.robot.performance_mode.value.upper()} (eco | balanced | performance)")
+            try:
+                return _reply(self.set_performance_mode(arg, persist=True), Emotion.HAPPY)
+            except ValueError:
+                return _reply("Usage: /perf <eco|balanced|performance>", Emotion.CONFUSED)
+
+        if cmd == "/search":
+            if not arg:
+                return _reply("Usage: /search <query>", Emotion.CURIOUS)
+            res = self.web_search.execute({"query": arg, "max_results": 5})
+            return _reply(res.message, Emotion.CURIOUS if res.ok else Emotion.CONCERNED)
+
+        if cmd == "/cancelreq":
+            return _reply(self.cancel_active_turn(), Emotion.IDLE)
+
+        if cmd == "/fullscreen":
+            self.request_fullscreen_toggle()
+            return _reply("Toggling fullscreen robot face mode.", Emotion.HAPPY)
+
+        if cmd == "/audit":
+            rows = self.memory.list_action_audit(limit=15)
+            if not rows:
+                return _reply("No action audit records yet.")
+            lines = ["Recent Action Audit:"] + [
+                f"  #{r['id']} [{r['created_at']}] {r['action']} ({r['source']}) -> {r['status']}: {r['details'][:60]}"
+                for r in rows
+            ]
+            return _reply("\n".join(lines))
+
+        if cmd == "/project":
+            tokens = arg.split(maxsplit=2) if arg else ["list"]
+            sub = tokens[0].lower()
+            if sub == "list":
+                projs = self.memory.list_projects()
+                if not projs:
+                    return _reply("No projects saved yet.")
+                return _reply("Projects:\n" + "\n".join(f"  - {p['name']}{' [MAIN]' if p['is_main'] else ''}: {p['path'] or '(no path)'}" for p in projs))
+            if sub == "main" and len(tokens) >= 2:
+                name = tokens[1].strip().lower()
+                path = self.config_manager.config.agent.projects.get(name, "")
+                self.memory.save_project(name, path=path, is_main=True)
+                return _reply(f"Main project set to '{name}'.", Emotion.HAPPY)
+            if sub == "add" and len(tokens) >= 3:
+                name, path = tokens[1].strip().lower(), tokens[2].strip()
+                self.memory.save_project(name, path=path)
+                self.config_manager.config.agent.projects[name] = path
+                self.config_manager.save()
+                return _reply(f"Saved project '{name}' -> {path}", Emotion.HAPPY)
+            return _reply("Usage: /project [list | main <name> | add <name> <path>]")
+
+        if cmd == "/routine":
+            tokens = arg.split(maxsplit=1) if arg else ["list"]
+            sub = tokens[0].lower()
+            rest = tokens[1].strip() if len(tokens) > 1 else ""
+            if sub == "list":
+                rs = self.memory.list_routines()
+                if not rs:
+                    return _reply("No routines saved yet.")
+                return _reply("Routines:\n" + "\n".join(f"  - {r['name']}: {' ; '.join(r['steps'])}" for r in rs))
+            if sub == "add" and "|" in rest:
+                rname, steps_raw = rest.split("|", 1)
+                steps = [s.strip() for s in steps_raw.split(";") if s.strip()]
+                if rname.strip() and steps:
+                    self.memory.save_routine(rname.strip(), steps, trigger_phrase=rname.strip())
+                    return _reply(f"Saved routine '{rname.strip()}' ({len(steps)} steps).", Emotion.HAPPY)
+            if sub == "del" and rest:
+                ok = self.memory.delete_routine(rest)
+                return _reply(f"Deleted routine '{rest}'." if ok else f"Routine '{rest}' not found.")
+            return _reply("Usage: /routine [list | add <name> | <step1>;<step2> | del <name>]")
+
+        if cmd == "/model":
+            prov = self.conversation.provider
+            if not arg or arg.lower() == "list":
+                models = prov.list_models()
+                cur = getattr(prov, "model", "n/a")
+                return _reply(f"Active model: {cur} | Available: {', '.join(models) or 'none listed'}")
+            ok, msg = prov.switch_model(arg)
+            if prov.name == "ollama":
+                self.config_manager.config.ai.ollama.model = arg
+                self.config_manager.save()
+            return _reply(msg, Emotion.HAPPY if ok else Emotion.CONCERNED)
 
         if cmd == "/mode":
             if not arg:
@@ -856,24 +1059,28 @@ class RobotController:
         if cmd == "/recall":
             info = self.memory.get_all_info()
             prefs = self.memory.get_all_preferences()
+            projs = self.memory.list_projects()
             lines = []
             if info:
                 lines.append("Saved facts:\n" + "\n".join(f"  - {k}: {v}" for k, v in info.items()))
             if prefs:
                 lines.append("Preferences:\n" + "\n".join(f"  - {k}: {v}" for k, v in prefs.items()))
+            if projs:
+                lines.append("Projects:\n" + "\n".join(f"  - {p['name']}{' [MAIN]' if p['is_main'] else ''}: {p['path']}" for p in projs))
             return _reply("\n".join(lines) if lines else "Nothing saved yet.", Emotion.THINKING)
 
         if cmd == "/forget":
             if not arg:
                 return _reply("Usage: /forget <key>", Emotion.THINKING)
-            removed = self.memory.delete_info(arg) or self.memory.delete_preference(arg)
+            removed = self.memory.delete_info(arg) or self.memory.delete_preference(arg) or self.memory.delete_project(arg)
             return _reply(f"Forgot '{arg}'." if removed else f"No entry found for '{arg}'.", Emotion.IDLE)
 
         if cmd == "/memory":
-            stats = self.memory.summary()
+            stats = self.memory.extended_summary()
             return _reply(
-                f"Memory: {stats['conversations']} messages, {stats['saved_info']} facts, "
-                f"{stats['preferences']} prefs, {stats['active_reminders']} active reminders."
+                f"Memory: {stats['conversations']} msgs, {stats['saved_info']} facts, "
+                f"{stats['preferences']} prefs, {stats['projects']} projects, "
+                f"{stats['routines']} routines, {stats['active_reminders']} reminders, {stats['pending_tasks']} tasks."
             )
 
         if cmd == "/clear":
@@ -881,7 +1088,6 @@ class RobotController:
             return _reply(f"Cleared {count} conversation messages.", Emotion.IDLE)
 
         if cmd == "/reset":
-            # Always routed through PermissionPolicy -> CONFIRMATION_REQUIRED.
             res = self.tasks.execute(TaskCommand(name=TaskName.RESET_MEMORY, source="user"))
             return _reply(res.message, Emotion.THINKING if not res.ok else Emotion.IDLE)
 
@@ -913,6 +1119,11 @@ class RobotController:
                 self.voice_fsm.continuous_mode = enabled
                 self.config_manager.config.voice.continuous_mode = enabled
                 self.config_manager.save()
+                if self._voice_listener is not None:
+                    if enabled or self.config_manager.config.voice.wake_word_enabled:
+                        self._voice_listener.start()
+                    else:
+                        self._voice_listener.stop()
                 return _reply(f"Continuous conversation mode set to {arg.lower()} (persisted).")
             return _reply(f"Continuous conversation mode: {'on' if self.voice_fsm.continuous_mode else 'off'}")
 
@@ -930,7 +1141,7 @@ class RobotController:
                 return _reply(str(exc), Emotion.THINKING)
 
         if cmd == "/models":
-            lines = ["Recommended small Ollama models (1-3B quantized, not downloaded):"]
+            lines = ["Recommended Ollama models:"]
             for name, size, note in RECOMMENDED_MODELS:
                 lines.append(f"  - {name} ({size}): {note}")
             return _reply("\n".join(lines))
@@ -945,7 +1156,7 @@ class RobotController:
             self.animation.set_emotion(self.resolve_display_emotion())
             return _reply("I'm awake!", Emotion.HAPPY)
 
-        return _reply(f"Unknown command '{cmd}'. Type /help to see available commands.", Emotion.THINKING)
+        return _reply(f"Unknown command '{cmd}'. Type /help to see available commands.", Emotion.CONFUSED)
 
     def _execute_phase1_4_intent(self, raw: str, intent: str, data: dict[str, str]) -> TurnResult:
         if intent == "compose_email":
@@ -982,12 +1193,12 @@ class RobotController:
         elif intent == "study_start":
             msg = self.productivity.study_timer.start(float(data["minutes"]), data.get("label", "Study session"))
             ok, emo = True, Emotion.HAPPY
-        else:  # study_stop
+        else:
             ok, msg = self.productivity.study_timer.stop()
             emo = Emotion.IDLE if ok else Emotion.THINKING
 
         self.emotion.set_emotion(emo, duration_seconds=10.0)
-        return TurnResult(user_text=raw, reply=msg, emotion=emo, provider="intent")
+        return TurnResult(user_text=raw, reply=msg, emotion=emo, provider="intent", route="deterministic")
 
     def _handle_contact_command(self, arg: str) -> str:
         tokens = arg.split(maxsplit=1) if arg else ["list"]
@@ -1168,8 +1379,14 @@ class RobotController:
                 return "Usage: /agent openfile <path>"
             return self.agent_client.execute(AgentCommandName.OPEN_FILE, {"path": rest}).message
         if sub == "vol":
+            v_tokens = rest.split()
+            if len(v_tokens) == 2 and v_tokens[0].lower() == "set":
+                try:
+                    return self.agent_client.execute(AgentCommandName.SYSTEM_VOLUME, {"action": "set", "percent": int(v_tokens[1])}).message
+                except ValueError:
+                    return "Usage: /agent vol set <0..100>"
             return self.agent_client.execute(AgentCommandName.SYSTEM_VOLUME, {"action": rest or "mute"}).message
-        return "Usage: /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|openfile <path>|vol <up|down|mute>]"
+        return "Usage: /agent [status|start|stop|emergency-stop|apps|find <q>|project <name>|openfile <path>|vol <up|down|mute|set N>]"
 
     def _handle_privacy_command(self, arg: str) -> str:
         ps = self.privacy.settings
@@ -1194,7 +1411,7 @@ class RobotController:
             return f"Secret redaction set to {tokens[1].lower()}."
         if sub == "share" and len(tokens) == 3 and tokens[2].lower() in {"on", "off"}:
             prov = tokens[1].lower()
-            if prov not in {"mock", "ollama", "remote", "dgx_spark", "cloud"}:
+            if prov not in {"mock", "ollama", "llamacpp", "remote", "dgx_spark", "cloud"}:
                 return f"Unknown provider '{prov}'."
             ps.provider_memory_sharing[prov] = tokens[2].lower() == "on"
             return f"Memory sharing for provider '{prov}' set to {tokens[2].lower()}."
@@ -1217,11 +1434,15 @@ class RobotController:
                 cooldown_seconds=vs.wake_cooldown_seconds, silence_rms=vs.stt_silence_rms,
             )
             self.config_manager.save()
+            if self._voice_listener is not None:
+                self._voice_listener.start()
             return f"Wake word enabled (persisted). {self.wake_backend.status_message()}"
         if sub == "off":
             vs.wake_word_enabled = False
             self.wake_backend = NullWakeWordBackend()
             self.config_manager.save()
+            if self._voice_listener is not None and not vs.continuous_mode:
+                self._voice_listener.stop()
             return "Wake word disabled (persisted). Push-to-talk (F10) remains active."
         if sub == "phrase" and val:
             vs.wake_phrase = val.lower()
@@ -1302,13 +1523,16 @@ class RobotController:
             devices = self.voice_input.list_devices()
             if not devices:
                 return "No microphone input devices detected."
-            return "Microphones:\n" + "\n".join(f"  [{d.index}] {d.name} ({d.channels}ch)" for d in devices)
+            return "Microphones:\n" + "\n".join(f"  [{d.index}] {d.name} ({d.channels}ch)" for d in devices[:15])
         if sub == "select":
             try:
                 idx = None if val.lower() in {"default", "none", ""} else int(val)
             except ValueError:
                 return "Usage: /mic select <index|default>"
             ok = self.voice_input.select_device(idx)
+            if ok:
+                self.config_manager.config.voice.stt_device_index = idx
+                self.config_manager.save()
             return f"Selected microphone #{idx}." if ok else f"Microphone #{idx} not found."
         if sub == "ptt":
             return self.toggle_ptt()
@@ -1322,14 +1546,18 @@ class RobotController:
     # --- Graceful idempotent shutdown ---
 
     def close(self) -> None:
-        """Cancel audio, stop background worker, close provider & SQLite cleanly (idempotent)."""
         with self._state_lock:
             if self._closed:
                 return
             self._closed = True
             self._shutdown_event.set()
+            self._active_cancel_event.set()
 
-        # Cancel active audio & music immediately so nothing lingers after window close.
+        if self._voice_listener is not None:
+            try:
+                self._voice_listener.stop()
+            except Exception:
+                logger.exception("Error stopping continuous voice listener")
         try:
             self.voice_input.stop()
         except Exception:
@@ -1343,7 +1571,6 @@ class RobotController:
         except Exception:
             logger.exception("Error stopping music player")
 
-        # Drain queued requests and send sentinel to wake worker immediately.
         while True:
             try:
                 self._request_queue.get_nowait()

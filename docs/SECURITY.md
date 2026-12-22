@@ -1,38 +1,27 @@
-# Korusuke Phase 1.3 — Security Architecture
+# Korusuke Phase 2.0 — Security Architecture
 
 ## Trust Boundaries
-1. **Untrusted Inputs**: Speech transcripts, text chat, and LLM outputs (`source="ai"`). None of these can approve destructive actions or bypass allowlists.
-2. **Robot Core (`src/korusuke/`)**: Routes commands through `PermissionPolicy`, `PrivacyGuard`, and `WorkflowRunner`.
+1. **Untrusted Inputs**: Speech transcripts, text chat, LLM JSON outputs (`source="ai"`), and live web search snippets (`[UNTRUSTED LIVE WEB DATA]`). None of these can self-approve actions, bypass allowlists, or override security policies.
+2. **Robot Core (`src/korusuke/`)**: Routes every command and LLM `tool_calls` entry through `ToolRegistry`, `PermissionPolicy`, `PrivacyGuard`, and `WorkflowRunner`.
 3. **Desktop Agent (`src/korusuke/agent/`)**: Separate localhost-only HTTP service (`127.0.0.1:8765` by default). Refuses non-loopback binds while `agent.lan_enabled: false`.
 
-## Authentication & Replay Defense
-- **Secret Token Storage**: 32-byte random hex token stored strictly **outside Git**:
-  - Windows: `%LOCALAPPDATA%\Korusuke\agent_token`
-  - Linux: `~/.config/korusuke/agent_token` (`chmod 600`)
-- **Request Signing**: Every `POST /v1/command` and `POST /v1/emergency-stop` request is signed with **HMAC-SHA256** over `request_id|nonce|timestamp|command|canonical_json_args` and verified via constant-time `hmac.compare_digest`.
-- **Expiry Window**: Requests older/newer than `agent.max_skew_seconds` (default `60s`) are rejected.
-- **Replay Protection**: Unique `request_id` and `nonce` tracked in a TTL cache; duplicates are rejected with HTTP `401`.
-- **Rate Limiting**: Sliding 60-second window (default `60 req/min`); excess requests return HTTP `429`.
+## Tool & LLM Safety
+- **No Unrestricted Shell**: `PROHIBITED_COMMAND_NAMES` blocks `run_shell`, `shell`, `exec`, `eval`, `bash`, `powershell`, `cmd`, `subprocess`, `delete_file`, `write_file`, `modify_file`, `send_email`, `send_whatsapp`, `remote_desktop`, etc.
+- **Typed Argument Validation**: `PermissionPolicy` and `ToolRegistry` validate every parameter before execution and strip any AI-emitted approval flags (`confirmed`, `approved`, `bypass_policy`).
+- **Bounded Multi-Step Workflows**: `WorkflowRunner` (`MAX_STEPS = 6`) and `ToolRegistry` (`MAX_MULTI_STEP = 4`) cap execution depth, validate every step independently, and record actions to `action_audit`.
 
-## Authorization & Sandboxing
-- **Centralized Permission Tiers** (`PermissionPolicy`): `READ_ONLY`, `LOW_RISK`, `CONFIRMATION_REQUIRED`, `PROHIBITED`.
-- **Application Allowlist**: Only configured apps (`notepad`, `calculator`, `explorer`, `vscode`) and configured project folders (`agent.projects`) can launch. No arbitrary paths or `shell=True`.
-- **Scoped File Assistant**:
-  - Strictly read-only / open-only (zero delete, zero write/modify).
-  - Confined to `agent.approved_dirs` (rejects filesystem root, home root, `.ssh`, `.aws`, `.gnupg`, `AppData`, browser profiles, `.env`, `*.pem`, `*.key`, `agent_token`).
-  - Blocks `..` traversal and symlinks resolving outside approved directories.
-- **Multi-Step Workflows**: Every step in `WorkflowRunner` is validated individually and reports completed/failed steps separately.
+## Web Search & URL Guard (`src/korusuke/skills/web_search.py`)
+- Web snippets are stripped of control characters and prompt-injection strings via `sanitize_untrusted_web_text()` before reaching the LLM.
+- `OpenUrlSkill` (`is_safe_public_url`) permits only public `http://` and `https://` URLs and rejects `file://`, `javascript:`, `localhost`, `.local`, and private/loopback IP ranges.
+- No hidden background browsing or personal data uploads.
 
-## Audit Logging & Emergency Stop
-- Every command request (accepted, rejected, malformed, replayed, or failed) is logged to `logs/desktop_agent_audit.jsonl` (gitignored) with automatic secret redaction via `redact_secrets`.
-- **Emergency Stop**: `POST /v1/emergency-stop` (or `/agent emergency-stop`) immediately stops music playback and blocks all agent actions except `health` and `emergency_stop` (HTTP `423`).
+## Desktop Agent Authentication & Replay Defense
+- **Secret Token Storage**: 32-byte random hex token stored strictly **outside Git** (`%LOCALAPPDATA%\Korusuke\agent_token` on Windows, `~/.config/korusuke/agent_token` on Linux).
+- **HMAC-SHA256 Signing & Replay Protection**: Every request is signed over `request_id|nonce|timestamp|command|canonical_json_args`, checked against a timestamp skew window (`60s`), deduplicated via nonce/ID TTL cache, and rate-limited (`60 req/min`).
+- **Scoped File Assistant**: Strictly read-only/open-only within `agent.approved_dirs`; rejects `..` traversal, escaping symlinks, `.ssh`, `.aws`, `.gnupg`, `.env`, `*.pem`, `*.key`, browser profiles, and `agent_token`.
 
-## Communication & Productivity Security (Phase 1.4)
-- **Explicit Content-Bound Confirmation**: Email (`mailto:`) and WhatsApp click-to-chat (`wa.me`) drafts require explicit single-use `/confirmmsg <id>` approval bound to the **SHA-256 hash** of `(channel, recipient_address, subject, body)`.
-- **Tamper & Replay Defense**: Editing a draft resets it to `draft` status, invalidating prior confirmations; duplicate delivery of the same `(draft_id, hash, action)` is blocked; confirmations expire after `comms.confirmation_ttl_seconds` (default `180s`).
-- **Safe Defaults**: Real email sending is disabled (`comms.real_email_send_enabled: false`). WhatsApp uses official click-to-chat only — no unofficial automation, session extraction, or automated clicking.
-- **Contact & Content Privacy**: Logs never print raw email addresses or phone numbers; secret-like strings are redacted via `redact_secrets`. Emergency stop blocks all communication confirmations.
-
-## Future Raspberry Pi LAN Transport (Disabled in Phase 1.3)
-- `agent.lan_enabled` defaults to `false`.
-- Phase 1.4/2 will add mutual TLS (`tls_cert_path` / `tls_key_path`) with device pairing before permitting authenticated LAN traffic from a Raspberry Pi.
+## Privacy, Personal Memory & Communication Safety
+- **Secret Redaction**: `PrivacyGuard.sanitize_text` redacts API keys, GitHub/AWS/Bearer tokens, private keys, password assignments, and card-like numbers before logging or saving to SQLite.
+- **Sensitive Memory Consent**: Personal identifiers (email, phone, Aadhaar/PAN, address, financial/health keys) require explicit `/consent <id>` before storage.
+- **Draft-First Communications**: Email (`mailto:`) and WhatsApp (`wa.me`) drafts require single-use SHA-256 content-bound `/confirmmsg <id>` approval; direct auto-sending remains disabled by default (`comms.real_email_send_enabled: false`).
+- **Emergency Stop**: `/agent emergency-stop` or `E-STOP` in Settings immediately halts Desktop Agent commands (`423`), music playback, mic capture, TTS playback, and pending confirmations.

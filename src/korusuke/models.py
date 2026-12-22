@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 
 class Emotion(str, Enum):
-    """Supported facial expressions / robot states."""
+    """Supported facial expressions / robot states (Phase 1 + Phase 2.0)."""
 
     IDLE = "idle"
     HAPPY = "happy"
@@ -20,6 +20,12 @@ class Emotion(str, Enum):
     LISTENING = "listening"
     SPEAKING = "speaking"
     SLEEPING = "sleeping"
+    CURIOUS = "curious"
+    CONFUSED = "confused"
+    CONCERNED = "concerned"
+    EXCITED = "excited"
+    ERROR = "error"
+    TASK_COMPLETE = "task_complete"
 
 
 class PersonalityMode(str, Enum):
@@ -46,6 +52,8 @@ class TaskName(str, Enum):
     RESET_MEMORY = "reset_memory"
     SYSTEM_STATUS = "system_status"
     MUSIC_CONTROL = "music_control"
+    WEB_SEARCH = "web_search"
+    OPEN_URL = "open_url"
 
 
 class PermissionLevel(str, Enum):
@@ -63,6 +71,13 @@ class TaskCommand(BaseModel):
     name: TaskName
     args: dict[str, Any] = Field(default_factory=dict)
     source: Literal["user", "ai", "system"] = "user"
+
+
+class ToolCallProposal(BaseModel):
+    """Structured tool-call proposal emitted by the LLM for validated execution."""
+
+    tool: str = Field(min_length=1, max_length=64)
+    args: dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskResult(BaseModel):
@@ -87,13 +102,19 @@ class MemoryUpdate(BaseModel):
 class AIResponse(BaseModel):
     """Validated structured response returned by any AI provider."""
 
-    reply: str = Field(min_length=1, max_length=2000)
+    reply: str = Field(min_length=1, max_length=4000)
     emotion: Emotion = Emotion.IDLE
     commands: list[TaskCommand] = Field(default_factory=list)
+    tool_calls: list[ToolCallProposal] = Field(default_factory=list)
     memory_updates: list[MemoryUpdate] = Field(default_factory=list)
-    language: Literal["en", "hinglish", "auto"] = "auto"
+    language: Literal["en", "hinglish", "hi", "auto"] = "auto"
     provider: str = "unknown"
+    model_used: str = ""
     latency_ms: float = 0.0
+    ttft_ms: float = 0.0
+    tokens_per_second: float = 0.0
+    eval_count: int = 0
+    cancelled: bool = False
     raw_fallback: bool = False
 
 
@@ -127,7 +148,12 @@ class TurnResult(BaseModel):
     emotion: Emotion
     task_results: list[TaskResult] = Field(default_factory=list)
     provider: str = "mock"
+    route: str = "deterministic"
     latency_ms: float = 0.0
+    ttft_ms: float = 0.0
+    tokens_per_second: float = 0.0
+    cancelled: bool = False
     error: str | None = None
     pending_confirmations: list[str] = Field(default_factory=list)
     pending_consents: list[str] = Field(default_factory=list)
+    sources: list[dict[str, str]] = Field(default_factory=list)

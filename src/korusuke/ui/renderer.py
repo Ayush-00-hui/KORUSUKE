@@ -22,7 +22,7 @@ def hex_to_rgb(value: str, fallback: tuple[int, int, int] = (0, 229, 255)) -> tu
 
 
 class RobotFaceRenderer:
-    """Draws expressive glowing cyan eyes on a minimal black canvas without GPU shaders."""
+    """Draws expressive glowing cyan eyes on a minimal black canvas without heavy shaders."""
 
     def __init__(self, theme: ThemeSettings) -> None:
         self.bg = hex_to_rgb(theme.background, (4, 6, 8))
@@ -44,19 +44,18 @@ class RobotFaceRenderer:
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
         cx, cy = w // 2, h // 2
         max_r = int(min(w, h) * 0.56)
-        # Lightweight concentric soft glow rendered once per window resize.
         steps = 8
         for i in range(steps, 0, -1):
             frac = i / steps
             rx = int(max_r * 1.45 * frac)
             ry = int(max_r * 0.92 * frac)
-            alpha = int(14 * (1.0 - frac * 0.78))
+            alpha = int(12 * (1.0 - frac * 0.78))
             rect = pygame.Rect(cx - rx, cy - ry, rx * 2, ry * 2)
             pygame.draw.ellipse(surf, (*self.cyan, alpha), rect)
         self._ambient_cache = (size, surf)
         return surf
 
-    def draw(self, surface: pygame.Surface, rect: pygame.Rect, state: FaceState) -> None:
+    def draw(self, surface: pygame.Surface, rect: pygame.Rect, state: FaceState, privacy_mic_active: bool = False) -> None:
         """Render the robot face inside `rect`."""
         surface.fill(self.bg, rect)
         if rect.width < 60 or rect.height < 60:
@@ -69,15 +68,13 @@ class RobotFaceRenderer:
         cx = rect.centerx
         cy = rect.centery + int(state.breath * rect.height * 0.012)
 
-        # Subtle ambient cyan backdrop glow.
         ambient = self._get_ambient_glow((rect.width, rect.height))
         surface.blit(ambient, rect.topleft)
 
-        # Scale reference so face stays balanced across aspect ratios.
         face_w = min(rect.width * 0.86, rect.height * 1.65)
         face_h = min(rect.height * 0.78, face_w * 0.62)
 
-        # Listening pulse rings (react gently to real microphone RMS level).
+        # Listening pulse rings (react to live microphone RMS level).
         if state.emotion == Emotion.LISTENING:
             mic_boost = min(0.18, state.listening_level * 0.45)
             for idx in range(2):
@@ -97,7 +94,6 @@ class RobotFaceRenderer:
 
         eye_w = max(24, int(face_w * pose.width))
         base_eye_h = max(10, int(face_h * pose.height))
-        # Apply blink compression smoothly.
         blink_scale = max(0.08, 1.0 - state.blink_factor * 0.94)
         eye_h = max(6, int(base_eye_h * blink_scale))
 
@@ -110,31 +106,56 @@ class RobotFaceRenderer:
         if state.emotion == Emotion.LISTENING:
             glow_intensity = min(1.1, glow_intensity + 0.12 * state.pulse)
 
-        for side in (-1, 1):  # -1 = left eye, +1 = right eye
+        eye_tint = self.cyan
+        if state.emotion == Emotion.ERROR:
+            eye_tint = (255, 92, 92)
+        elif state.emotion == Emotion.CONCERNED:
+            eye_tint = (255, 195, 77)
+
+        for side in (-1, 1):
             ex = cx + side * gap_px + gaze_ox
             ey = cy + offset_y_px + gaze_oy
+            # Subtle asymmetric curiosity/confusion expression on right eye.
+            h_mod = eye_h
+            tilt_mod = pose.tilt_deg * side
+            if state.emotion == Emotion.CURIOUS and side == 1:
+                h_mod = int(eye_h * 1.12)
+            elif state.emotion == Emotion.CONFUSED and side == 1:
+                tilt_mod = -pose.tilt_deg
             self._draw_eye(
                 surface=surface,
                 center=(ex, ey),
                 width=eye_w,
-                height=eye_h,
+                height=h_mod,
                 corner_ratio=pose.corner_radius,
                 top_lid=pose.top_lid,
                 bottom_lid=pose.bottom_lid,
-                tilt_deg=pose.tilt_deg * side,
+                tilt_deg=tilt_mod,
                 curve_arch=pose.curve_arch,
                 glow_intensity=glow_intensity,
                 blink_factor=state.blink_factor,
+                eye_color=eye_tint,
             )
 
-        # Expression-specific minimal accents below the eyes.
         accent_y = cy + int(face_h * 0.36)
         if state.emotion == Emotion.SPEAKING:
             self._draw_speaking_bar(surface, cx, accent_y, int(face_w * 0.24), state.speaking_level)
         elif state.emotion == Emotion.THINKING:
             self._draw_thinking_dots(surface, cx, accent_y, int(face_w * 0.045), state.thinking_phase)
+        elif state.emotion == Emotion.CONFUSED:
+            font = self._get_z_font(18)
+            q_surf = font.render("?", True, self.cyan)
+            surface.blit(q_surf, (cx + gap_px + eye_w // 2 + 8, cy - int(face_h * 0.24)))
+        elif state.emotion == Emotion.TASK_COMPLETE:
+            self._draw_complete_arc(surface, cx, accent_y, int(face_w * 0.08))
         elif state.emotion == Emotion.SLEEPING:
             self._draw_sleep_zs(surface, cx + gap_px + int(eye_w * 0.65), cy - int(face_h * 0.18), state.sleep_phase)
+
+        # Privacy microphone hardware/active indicator dot (top-right of face viewport)
+        ind_x = rect.right - 16
+        ind_y = rect.top + 14
+        ind_col = self.cyan if privacy_mic_active else (40, 62, 70)
+        pygame.draw.circle(surface, ind_col, (ind_x, ind_y), 4)
 
         surface.set_clip(prev_clip)
 
@@ -151,7 +172,9 @@ class RobotFaceRenderer:
         curve_arch: float,
         glow_intensity: float,
         blink_factor: float,
+        eye_color: tuple[int, int, int] | None = None,
     ) -> None:
+        base_col = eye_color or self.cyan
         pad = int(max(width, height) * 0.55) + 12
         surf_w = width + pad * 2
         surf_h = height + pad * 2
@@ -161,26 +184,23 @@ class RobotFaceRenderer:
         ey = pad
         radius = max(3, int(min(width, height) * max(0.08, min(0.5, corner_ratio))))
 
-        # 1. Silky multi-step outer neon glow (smooth falloff without hard banding).
         glow_surf = pygame.Surface((surf_w, surf_h), pygame.SRCALPHA)
         for step in range(9, 0, -1):
             frac = step / 9.0
-            grow = int(2 + frac * 24)
-            alpha = max(1, int((1.0 - frac) ** 1.9 * 56 * glow_intensity))
+            grow = int(2 + frac * 22)
+            alpha = max(1, int((1.0 - frac) ** 1.9 * 50 * glow_intensity))
             g_rect = pygame.Rect(ex - grow, ey - grow, width + grow * 2, height + grow * 2)
-            pygame.draw.rect(glow_surf, (*self.cyan, alpha), g_rect, border_radius=radius + grow)
+            pygame.draw.rect(glow_surf, (*base_col, alpha), g_rect, border_radius=radius + grow)
 
-        # 2. Core luminous eye shape.
         core_color = (
-            min(255, int(self.cyan[0] * (0.85 + 0.15 * glow_intensity))),
-            min(255, int(self.cyan[1] * (0.85 + 0.15 * glow_intensity))),
-            min(255, int(self.cyan[2] * (0.85 + 0.15 * glow_intensity))),
+            min(255, int(base_col[0] * (0.85 + 0.15 * glow_intensity))),
+            min(255, int(base_col[1] * (0.85 + 0.15 * glow_intensity))),
+            min(255, int(base_col[2] * (0.85 + 0.15 * glow_intensity))),
             255,
         )
         core_rect = pygame.Rect(ex, ey, width, height)
         pygame.draw.rect(eye_surf, core_color, core_rect, border_radius=radius)
 
-        # 3. Crisp pre-blended specular sheen near top-left (no RGBA alpha punch-through!).
         if height > 20 and blink_factor < 0.55:
             sheen_w = max(10, int(width * 0.34))
             sheen_h = max(4, int(height * 0.13))
@@ -198,10 +218,8 @@ class RobotFaceRenderer:
             )
             pygame.draw.rect(eye_surf, sheen_color, sheen_rect, border_radius=sheen_h // 2)
 
-        # 4. Expressive eyelid / smile-arch cutouts (erase to true transparency on BOTH glow and core).
         mask_clear = (0, 0, 0, 0)
         if bottom_lid > 0.04 and height > 10:
-            # Smooth upward smiling arch cutout for Happy eyes.
             cut_w = int(width * 1.32)
             cut_h = int(height * (0.85 + 0.55 * bottom_lid))
             arch_shift = int(height * (1.06 - bottom_lid * 0.65))
@@ -227,19 +245,11 @@ class RobotFaceRenderer:
             pygame.draw.polygon(eye_surf, mask_clear, poly)
             pygame.draw.polygon(glow_surf, mask_clear, poly)
 
-        # Composite soft glow first, then crisp eye core.
         dest = (center[0] - surf_w // 2, center[1] - surf_h // 2)
         surface.blit(glow_surf, dest)
         surface.blit(eye_surf, dest)
 
-    def _draw_speaking_bar(
-        self,
-        surface: pygame.Surface,
-        cx: int,
-        cy: int,
-        total_w: int,
-        level: float,
-    ) -> None:
+    def _draw_speaking_bar(self, surface: pygame.Surface, cx: int, cy: int, total_w: int, level: float) -> None:
         bars = 7
         bar_w = max(4, total_w // (bars * 2))
         spacing = max(6, total_w // bars)
@@ -253,14 +263,7 @@ class RobotFaceRenderer:
             rect = pygame.Rect(x, y, bar_w, h)
             pygame.draw.rect(surface, self.cyan, rect, border_radius=bar_w // 2)
 
-    def _draw_thinking_dots(
-        self,
-        surface: pygame.Surface,
-        cx: int,
-        cy: int,
-        spacing: int,
-        phase: float,
-    ) -> None:
+    def _draw_thinking_dots(self, surface: pygame.Surface, cx: int, cy: int, spacing: int, phase: float) -> None:
         spacing = max(14, spacing)
         for i in range(3):
             wave = 0.5 + 0.5 * math.sin(phase * 4.6 - i * 0.9)
@@ -271,6 +274,11 @@ class RobotFaceRenderer:
             x = cx + (i - 1) * spacing - r - 1
             y = cy - int(wave * 5) - r - 1
             surface.blit(dot_surf, (x, y))
+
+    def _draw_complete_arc(self, surface: pygame.Surface, cx: int, cy: int, size: int) -> None:
+        r = max(8, size)
+        pts = [(cx - r // 2, cy), (cx - r // 8, cy + r // 3), (cx + r // 2, cy - r // 3)]
+        pygame.draw.lines(surface, self.cyan, False, pts, 3)
 
     def _draw_sleep_zs(self, surface: pygame.Surface, base_x: int, base_y: int, phase: float) -> None:
         for i in range(3):

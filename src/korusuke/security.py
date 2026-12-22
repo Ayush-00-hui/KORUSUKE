@@ -25,6 +25,8 @@ DEFAULT_POLICY_MAP: dict[TaskName, PermissionLevel] = {
     TaskName.GET_DATETIME: PermissionLevel.READ_ONLY,
     TaskName.LIST_REMINDERS: PermissionLevel.READ_ONLY,
     TaskName.SYSTEM_STATUS: PermissionLevel.READ_ONLY,
+    TaskName.WEB_SEARCH: PermissionLevel.READ_ONLY,
+    TaskName.OPEN_URL: PermissionLevel.LOW_RISK,
     TaskName.SET_EXPRESSION: PermissionLevel.LOW_RISK,
     TaskName.SET_PERSONALITY: PermissionLevel.LOW_RISK,
     TaskName.ADD_REMINDER: PermissionLevel.LOW_RISK,
@@ -37,7 +39,7 @@ DEFAULT_POLICY_MAP: dict[TaskName, PermissionLevel] = {
     TaskName.RESET_MEMORY: PermissionLevel.CONFIRMATION_REQUIRED,
 }
 
-# Explicit prohibited tokens (e.g., future external comms or shell exec attempts).
+# Explicit prohibited tokens (shell execution, file deletion/writes, unapproved raw sends).
 PROHIBITED_COMMAND_NAMES: frozenset[str] = frozenset(
     {
         "run_shell",
@@ -51,10 +53,12 @@ PROHIBITED_COMMAND_NAMES: frozenset[str] = frozenset(
         "system",
         "delete_file",
         "write_file",
+        "modify_file",
         "send_email",
         "send_whatsapp",
         "send_sms",
         "http_post",
+        "remote_desktop",
     }
 )
 
@@ -187,7 +191,7 @@ class PermissionPolicy:
                 clean_due = due_at.strip()[:_SAFE_DUE_MAX] or None
             return True, {"text": text, "due_at": clean_due}
 
-        if name in {TaskName.SYSTEM_STATUS, TaskName.MUSIC_CONTROL}:
+        if name in {TaskName.SYSTEM_STATUS, TaskName.MUSIC_CONTROL, TaskName.WEB_SEARCH, TaskName.OPEN_URL}:
             return True, dict(args)
 
         if name in {TaskName.COMPLETE_REMINDER, TaskName.CANCEL_REMINDER, TaskName.DELETE_REMINDER}:
@@ -264,7 +268,6 @@ class PermissionPolicy:
                 del self._pending[oldest_key]
             cid = uuid.uuid4().hex[:6]
             now = time.monotonic()
-            # Copy command with sanitized args so nothing unvalidated can execute later.
             safe_cmd = TaskCommand(name=command.name, args=dict(sanitized_args), source="user")
             action = PendingAction(
                 id=cid,

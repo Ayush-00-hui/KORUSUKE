@@ -1,4 +1,4 @@
-"""Lightweight system volume control skill (Windows user32 media keys; honest percent note)."""
+"""System volume control skill (Windows pycaw exact % + media key fallback)."""
 
 from __future__ import annotations
 
@@ -24,9 +24,12 @@ class SystemVolumeBackend(ABC):
     @abstractmethod
     def step_down(self, steps: int = 2) -> bool: ...
 
+    def set_percent(self, percent: int) -> bool:
+        return False
+
 
 class WindowsMediaKeyVolumeBackend(SystemVolumeBackend):
-    """Zero-dependency Windows volume control via documented user32.keybd_event."""
+    """Windows volume control using pycaw COM endpoint when installed, else user32 media keys."""
 
     VK_VOLUME_MUTE = 0xAD
     VK_VOLUME_DOWN = 0xAE
@@ -57,14 +60,32 @@ class WindowsMediaKeyVolumeBackend(SystemVolumeBackend):
     def step_down(self, steps: int = 2) -> bool:
         return self._tap(self.VK_VOLUME_DOWN, steps)
 
+    def set_percent(self, percent: int) -> bool:
+        if not self.is_available():
+            return False
+        try:
+            import comtypes
+            from pycaw.pycaw import AudioUtilities
+
+            comtypes.CoInitialize()
+            try:
+                device = AudioUtilities.GetSpeakers()
+                ep = device.EndpointVolume
+                ep.SetMasterVolumeLevelScalar(max(0.0, min(1.0, percent / 100.0)), None)
+                return True
+            finally:
+                comtypes.CoUninitialize()
+        except Exception:
+            return False
+
 
 class SystemVolumeSkill(Skill):
-    """Policy-gated system volume control reusing lightweight OS APIs."""
+    """Policy-gated system volume control supporting mute, steps, and exact percentage."""
 
     _SPEC = SkillSpec(
         name="system_volume",
-        task_name=TaskName.MUSIC_CONTROL,  # fallback identifier; executed directly via agent registry
-        description="Control system mute/unmute and volume steps (exact % supported for Korusuke music).",
+        task_name=TaskName.MUSIC_CONTROL,
+        description="Control system mute/unmute, volume steps, and exact percentage.",
         arguments={"action": "mute|unmute|toggle|up|down|set", "steps": "1..15", "percent": "0..100"},
         permission=PermissionLevel.LOW_RISK,
     )
@@ -128,13 +149,20 @@ class SystemVolumeSkill(Skill):
                 task="system_volume",
                 message=f"Decreased system volume ({args['steps']} steps)." if ok else "Failed decreasing volume.",
             )
-        # Exact percentage requires optional pycaw/COM endpoint API.
+        pct = args["percent"]
+        if self._backend.set_percent(pct):
+            return TaskResult(
+                ok=True,
+                task="system_volume",
+                message=f"Set system volume to {pct}%.",
+                data={"percent": pct},
+            )
         return TaskResult(
             ok=False,
             task="system_volume",
             status="failed",
             message=(
-                f"Exact system volume ({args['percent']}%) requires optional 'pycaw' on Windows; "
-                "use '/agent vol up|down|mute' for system steps, or '/music vol <pct>' for exact Korusuke music volume."
+                f"Could not set exact system volume ({pct}%); "
+                "use '/agent vol up|down|mute' for media-key steps, or '/music vol <pct>' for Korusuke music."
             ),
         )

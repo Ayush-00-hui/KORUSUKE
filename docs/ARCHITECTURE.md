@@ -1,32 +1,30 @@
-# Korusuke Architecture (Phase 1.5)
+# Korusuke Phase 2.0 Architecture
 
-## Voice Interaction State Machine
+## Service Separation (Raspberry Pi & Multi-Device Ready)
+`src/korusuke/services.py` separates Korusuke into three clean boundaries so the UI/audio front-end can run on a Raspberry Pi 5 while heavy inference runs on a workstation or DGX Spark:
+1. **Robot Client (`RobotClientAdapter`)**: Microphone capture, speaker TTS playback, animated face display (`RobotFaceRenderer`), live device state, and future GPIO/sensor hooks.
+2. **Intelligence Service (`IntelligenceService` + optional FastAPI `create_intelligence_api`)**: Hybrid intelligence router, local/remote LLM streaming, `faster-whisper` STT, personal memory retrieval, and hardware telemetry.
+3. **Desktop Execution Agent (`DesktopExecutionService` / `src/korusuke/agent/`)**: Authenticated, localhost-only HTTP service executing strictly allowlisted desktop operations.
+
+## Hybrid Intelligence Router (`src/korusuke/router.py`)
 ```mermaid
-stateDiagram-v2
-    [*] --> SLEEPING
-    SLEEPING --> WAKE_DETECTED: Wake word / Push-to-talk
-    WAKE_DETECTED --> LISTENING: Ready (or immediate remainder)
-    LISTENING --> PROCESSING: VAD endpoint / PTT stop
-    PROCESSING --> ACTING: Offline intent / Workflow / Skill
-    ACTING --> SPEAKING: TTS playback starts
-    SPEAKING --> LISTENING: Continuous mode (after echo guard)
-    SPEAKING --> IDLE: Single-turn complete
-    SPEAKING --> LISTENING: Barge-in interrupt
-    LISTENING --> IDLE: Timeout / Cancel / Mic mute / Error
-    IDLE --> SLEEPING: Inactivity timeout
+flowchart LR
+    U[User Voice / Text] --> W[Wake Phrase & Dialogue Manager]
+    W --> R{Routine Match?}
+    R -- Yes --> RE[Run User Routine]
+    R -- No --> M{Memory Command?}
+    M -- Yes --> ME[Memory Save / Open Main Project / Forget]
+    M -- No --> D{Deterministic Intent?}
+    D -- Yes --> DE[OfflineIntentEngine -> 0 LLM calls]
+    D -- No --> WB{Web Search / Browser?}
+    WB -- Yes --> WS[DuckDuckGo Untrusted Snippet Sanitizer -> LLM Synthesis]
+    WB -- No --> LLM[ConversationEngine -> Streaming Ollama / llama.cpp / Remote -> ToolRegistry]
+    LLM -- Offline / Error --> FB[MockAIProvider / Offline Fallback]
 ```
 
-## Module Responsibilities
-- **Voice Layer (`src/korusuke/voice/`)**:
-  - `vad.py`: Bounded in-memory `AudioRingBuffer` (no disk writes) + adaptive RMS `VoiceActivityDetector` (endpoint detection & noise-burst rejection).
-  - `wakeword.py`: `TranscriptWakeWordDetector` (exact/fuzzy match, false-trigger guard, cooldown), optional `WindowsGrammarWakeWordBackend` (`en-US` SAPI grammar, zero downloads), and honest `NullWakeWordBackend`.
-  - `state_machine.py`: Thread-safe `VoiceInteractionFSM` synchronized directly to animated expressions and exposing a future physical GPIO `hardware_muted` switch.
-  - `stt.py` / `tts.py`: Windows offline `System.Speech` adapters isolated behind platform-agnostic ABCs for future Linux/Raspberry Pi swap-in.
-- **Dialogue & Intents**:
-  - `intents.py`: Hindi/Hinglish phrase normalizer (`normalize_hinglish`), intent confidence scores, ambiguity detection, and offline routing.
-  - `dialogue.py`: Short-lived TTL slot-filling `MultiTurnDialogueManager` (e.g. email recipient → topic → review) preserving all `PermissionPolicy` and `CommConfirmationStore` checks.
-- **Productivity & Communication**:
-  - `comms/`: Draft-first Email (`mailto:` / optional Gmail OAuth stub) and WhatsApp (`wa.me` click-to-chat / optional official API stub) with SHA-256 content-bound single-use confirmations.
-  - `productivity.py`: Persistent to-dos, priorities, deadlines, notes, daily briefing (reuses reminders), and non-blocking study timer.
-- **Security & Privacy**:
-  - `security.py`, `privacy.py`, `agent/`: Centralized permission tiers, secret redaction, explicit sensitive-memory consent, localhost-only HMAC-authenticated Desktop Agent with replay protection, rate limit, scoped file assistant, JSONL audit logs, and emergency stop.
+## Voice Pipeline (`src/korusuke/voice/`)
+- **Capture**: `SoundDeviceAudioCapture` (PortAudio, cross-platform) with `WinmmAudioCapture` zero-dep Windows fallback.
+- **Signal Conditioning**: DC-offset removal + speech-gated peak normalization (`remove_dc_and_normalize_pcm16` skips amplification below room noise peak threshold to prevent silence hallucinations).
+- **STT**: `FasterWhisperRecognitionBackend` (`small`/`base`/`tiny`, auto/CPU `int8`/CUDA `float16` fallback, English/Hindi/Hinglish/auto-detect, Silero VAD filter, partial segment streaming) + `WindowsSpeechRecognitionBackend` fallback.
+- **Continuous Loop**: `ContinuousVoiceListener` wires capture -> `AudioRingBuffer` -> `VoiceActivityDetector` -> `TranscriptWakeWordDetector` / `WindowsGrammarWakeWordBackend` -> `VoiceInteractionFSM` with **honest half-duplex speaker echo guard** (pauses/drops mic capture while speaking + cooldown).
+- **TTS**: `KokoroTTS` (`kokoro-onnx` when local weights present) -> `PiperTTS` (`piper-tts` / CLI when local `.onnx` present) -> `WindowsOneCoreTTS` (sentence-level streaming queue) -> `WindowsSapiTTS` -> `NullSpeechOutput`.

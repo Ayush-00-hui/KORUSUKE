@@ -194,6 +194,7 @@ class ChatPanel:
         dt: float,
         busy: bool = False,
         listening: bool = False,
+        streaming_text: str = "",
     ) -> None:
         self._cursor_timer += dt
         surface.fill(self.panel_bg, rect)
@@ -216,7 +217,7 @@ class ChatPanel:
             rect.width - pad_x * 2,
             max(10, input_rect.top - rect.top - 18),
         )
-        self._draw_messages(surface, hist_rect, busy, listening)
+        self._draw_messages(surface, hist_rect, busy, listening, streaming_text)
 
         # Input field.
         border_color = self.cyan if self.input_focused else self.border
@@ -251,7 +252,14 @@ class ChatPanel:
 
         surface.set_clip(prev_clip)
 
-    def _draw_messages(self, surface: pygame.Surface, rect: pygame.Rect, busy: bool, listening: bool = False) -> None:
+    def _draw_messages(
+        self,
+        surface: pygame.Surface,
+        rect: pygame.Rect,
+        busy: bool,
+        listening: bool = False,
+        streaming_text: str = "",
+    ) -> None:
         line_h = self.font.get_linesize()
         max_bubble_w = int(rect.width * 0.78)
         pad_x = 11
@@ -263,6 +271,8 @@ class ChatPanel:
         items = list(self.entries)
         if listening:
             items.append(ChatEntry(role="assistant", text="Listening... (press F10 to stop)", emotion="listening"))
+        elif streaming_text:
+            items.append(ChatEntry(role="assistant", text=streaming_text + " ...", emotion="thinking"))
         elif busy:
             items.append(ChatEntry(role="assistant", text="Thinking...", emotion="thinking"))
 

@@ -1,4 +1,4 @@
-"""Top-level GUI and headless CLI runners for Korusuke Phase 1."""
+"""Top-level GUI and headless CLI runners for Korusuke Phase 2.0."""
 
 from __future__ import annotations
 
@@ -16,15 +16,18 @@ logger = logging.getLogger(__name__)
 
 
 def _default_project_root() -> Path:
-    # src/korusuke/app.py -> project root
     return Path(__file__).resolve().parents[2]
 
 
 def run_cli(controller: RobotController) -> int:
     """Headless text conversation mode (ideal for SSH, testing, and Raspberry Pi)."""
     name = controller.config_manager.config.robot.name
-    print(f"{name} Phase 1 (CLI mode) — type /help for commands, /quit to exit.")
-    print(f"Active provider: {controller.conversation.provider.name} | personality: {controller.personality.mode.value}")
+    print(f"{name} Phase 2.0 (CLI mode) — type /help for commands, /quit to exit.")
+    print(
+        f"Provider: {controller.conversation.provider.name} | "
+        f"perf={controller.config_manager.config.robot.performance_mode.value} | "
+        f"personality={controller.personality.mode.value}"
+    )
     while True:
         try:
             user_input = input("\nYou > ").strip()
@@ -37,11 +40,11 @@ def run_cli(controller: RobotController) -> int:
             print(f"{name} > Bye! See you soon.")
             return 0
         result = controller.handle_input_sync(user_input)
-        print(f"{name} [{result.emotion.value}] > {result.reply}")
+        print(f"{name} [{result.emotion.value} | {result.route}] > {result.reply}")
 
 
 def run_gui(controller: RobotController) -> int:
-    """Launch the lightweight Pygame virtual robot face + docked chat UI."""
+    """Launch the minimal black-and-cyan Pygame robot face + chat + settings UI."""
     import pygame
 
     from korusuke.ui.chat_panel import ChatPanel
@@ -52,8 +55,14 @@ def run_gui(controller: RobotController) -> int:
     pygame.init()
     try:
         pygame.key.set_repeat(380, 38)
-        flags = pygame.RESIZABLE
-        screen = pygame.display.set_mode((cfg.ui.width, cfg.ui.height), flags)
+        fullscreen_face = cfg.ui.fullscreen_face_mode
+
+        def _create_screen(full: bool) -> pygame.Surface:
+            if full:
+                return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            return pygame.display.set_mode((cfg.ui.width, cfg.ui.height), pygame.RESIZABLE)
+
+        screen = _create_screen(fullscreen_face)
         pygame.display.set_caption(cfg.ui.window_title)
 
         clock = pygame.time.Clock()
@@ -61,15 +70,14 @@ def run_gui(controller: RobotController) -> int:
         chat = ChatPanel(cfg.ui.theme, robot_name=cfg.robot.name)
         settings_panel = AudioSettingsPanel(cfg.ui.theme, controller)
 
-        # Load recent history into chat drawer.
         for msg in controller.get_initial_history()[-16:]:
             chat.add_entry(msg.role, msg.content, msg.emotion.value if msg.emotion else None)
 
         if not chat.entries:
             chat.add_entry(
                 "assistant",
-                f"Hey! I'm {cfg.robot.name}. Running in '{cfg.ai.provider}' mode "
-                f"({cfg.personality.mode.value}). Say hi in English or Hinglish, or type /help!",
+                f"Hey! I'm {cfg.robot.name} (Phase 2.0). Running '{cfg.ai.provider}' "
+                f"[{cfg.robot.performance_mode.value}]. Say hi in English or Hinglish, press F10 to talk, or Ctrl+, for Settings!",
                 emotion="happy",
             )
 
@@ -90,6 +98,10 @@ def run_gui(controller: RobotController) -> int:
         while running:
             dt = clock.tick(cfg.ui.target_fps) / 1000.0
 
+            if controller.consume_fullscreen_toggle():
+                fullscreen_face = not fullscreen_face
+                screen = _create_screen(fullscreen_face)
+
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
@@ -99,10 +111,24 @@ def run_gui(controller: RobotController) -> int:
                         if settings_panel.visible:
                             settings_panel.toggle()
                             continue
+                        if fullscreen_face:
+                            fullscreen_face = False
+                            screen = _create_screen(False)
+                            continue
                         running = False
                         break
+                    if (event.key == pygame.K_f and (event.mod & pygame.KMOD_CTRL)) or (
+                        event.key in {pygame.K_RETURN, pygame.K_KP_ENTER} and (event.mod & pygame.KMOD_ALT)
+                    ):
+                        fullscreen_face = not fullscreen_face
+                        screen = _create_screen(fullscreen_face)
+                        continue
                     if event.key == pygame.K_COMMA and (event.mod & pygame.KMOD_CTRL):
                         settings_panel.toggle()
+                        continue
+                    if event.key == pygame.K_c and (event.mod & pygame.KMOD_CTRL) and controller.is_busy:
+                        msg = controller.cancel_active_turn()
+                        chat.add_entry("assistant", msg, emotion="idle")
                         continue
                     if event.key == pygame.K_F9:
                         show_chat = not show_chat
@@ -118,8 +144,8 @@ def run_gui(controller: RobotController) -> int:
                         continue
                     if event.key == pygame.K_F12:
                         if controller.speech_output.is_speaking:
-                            controller.speech_output.stop()
-                            chat.add_entry("assistant", "Speech playback stopped.")
+                            controller.interrupt_speech()
+                            chat.add_entry("assistant", "Speech playback interrupted.")
                         else:
                             muted = not controller.speech_output.is_muted
                             controller.speech_output.set_muted(muted)
@@ -132,7 +158,7 @@ def run_gui(controller: RobotController) -> int:
                 if settings_panel.handle_event(event):
                     continue
 
-                if show_chat:
+                if show_chat and not fullscreen_face:
                     submitted = chat.handle_event(event)
                     if submitted:
                         if submitted.lower() in {"/quit", "/exit"}:
@@ -143,37 +169,51 @@ def run_gui(controller: RobotController) -> int:
                         if controller.submit_input(submitted):
                             chat.add_entry("user", submitted)
 
-            # Drain completed background AI / command turns.
             for res in controller.poll_results():
                 chat.add_entry("assistant", res.reply, res.emotion.value)
 
-            # Compute animation frame.
             face_state = controller.step_frame(dt)
-
             w, h = screen.get_size()
-            status_h = 34 if show_status else 0
-            chat_h = max(180, int(h * 0.40)) if show_chat else 0
-            face_h = max(120, h - status_h - chat_h)
 
-            if show_status:
-                status_rect = pygame.Rect(0, 0, w, status_h)
-                chat.draw_status_bar(screen, status_rect, controller.status_snapshot, clock.get_fps())
-
-            face_rect = pygame.Rect(0, status_h, w, face_h)
-            renderer.draw(screen, face_rect, face_state)
-
-            if show_chat:
-                chat_rect = pygame.Rect(0, status_h + face_h, w, h - status_h - face_h)
-                chat.draw(
+            if fullscreen_face:
+                renderer.draw(
                     screen,
-                    chat_rect,
-                    dt,
-                    busy=controller.is_busy,
-                    listening=controller.voice_input.is_listening,
+                    pygame.Rect(0, 0, w, h),
+                    face_state,
+                    privacy_mic_active=(not controller.voice_input.is_muted and (controller.voice_input.is_listening or controller.live_mic_level > 0.0)),
+                )
+                if settings_panel.visible:
+                    settings_panel.draw(screen, pygame.Rect(0, 0, w, h))
+            else:
+                status_h = 34 if show_status else 0
+                chat_h = max(180, int(h * 0.40)) if show_chat else 0
+                face_h = max(120, h - status_h - chat_h)
+
+                if show_status:
+                    status_rect = pygame.Rect(0, 0, w, status_h)
+                    chat.draw_status_bar(screen, status_rect, controller.status_snapshot, clock.get_fps())
+
+                face_rect = pygame.Rect(0, status_h, w, face_h)
+                renderer.draw(
+                    screen,
+                    face_rect,
+                    face_state,
+                    privacy_mic_active=(not controller.voice_input.is_muted and (controller.voice_input.is_listening or controller.live_mic_level > 0.0)),
                 )
 
-            if settings_panel.visible:
-                settings_panel.draw(screen, pygame.Rect(0, status_h, w, h - status_h))
+                if show_chat:
+                    chat_rect = pygame.Rect(0, status_h + face_h, w, h - status_h - face_h)
+                    chat.draw(
+                        screen,
+                        chat_rect,
+                        dt,
+                        busy=controller.is_busy,
+                        listening=controller.voice_input.is_listening,
+                        streaming_text=controller.streaming_preview,
+                    )
+
+                if settings_panel.visible:
+                    settings_panel.draw(screen, pygame.Rect(0, status_h, w, h - status_h))
 
             pygame.display.flip()
     finally:
@@ -182,15 +222,16 @@ def run_gui(controller: RobotController) -> int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Korusuke Phase 1 — Virtual AI Companion Robot")
+    parser = argparse.ArgumentParser(description="Korusuke Phase 2.0 — Intelligent Personal AI Companion")
     parser.add_argument("--cli", action="store_true", help="Run in headless terminal chat mode")
     parser.add_argument("--config", type=Path, default=None, help="Path to YAML settings file")
     parser.add_argument(
         "--provider",
-        choices=["mock", "ollama", "remote", "dgx_spark", "cloud"],
+        choices=["mock", "ollama", "llamacpp", "remote", "dgx_spark", "cloud"],
         default=None,
         help="Override AI provider for this session",
     )
+    parser.add_argument("--fullscreen-face", action="store_true", help="Start in dedicated fullscreen robot-face mode")
     parser.add_argument("--smoke-test", action="store_true", help="Initialize app, step briefly, and exit cleanly")
     return parser
 
@@ -203,12 +244,15 @@ def main(argv: list[str] | None = None) -> int:
     config_manager = ConfigManager(config_path=args.config, project_root=project_root)
     if args.provider:
         config_manager.update_provider(args.provider, persist=False)
+    if args.fullscreen_face:
+        config_manager.config.ui.fullscreen_face_mode = True
 
     setup_logging(config_manager.config.logging, project_root=project_root)
     logger.info(
-        "Starting Korusuke Phase 1 | provider=%s | mode=%s | cli=%s",
+        "Starting Korusuke Phase 2.0 | provider=%s | mode=%s | perf=%s | cli=%s",
         config_manager.config.ai.provider,
         config_manager.config.personality.mode.value,
+        config_manager.config.robot.performance_mode.value,
         args.cli,
     )
 

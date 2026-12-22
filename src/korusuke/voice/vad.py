@@ -1,4 +1,4 @@
-"""Lightweight pure-Python VAD, noise-floor tracking, endpoint detection, and ring buffer."""
+"""Pure-Python & numpy-accelerated VAD, DC-offset removal, noise-floor tracking, and ring buffer."""
 
 from __future__ import annotations
 
@@ -41,8 +41,13 @@ def pcm16_stats(data: bytes) -> dict[str, float]:
     return {"raw_rms": raw_rms, "ac_rms": ac_rms, "dc_offset": mean, "ac_peak": ac_peak}
 
 
-def remove_dc_and_normalize_pcm16(data: bytes, target_peak: float = 0.72, max_gain: float = 8.0) -> bytes:
-    """Strip DC offset (fixes Realtek mic bias) and gently peak-normalize quiet speech."""
+def remove_dc_and_normalize_pcm16(
+    data: bytes,
+    target_peak: float = 0.72,
+    max_gain: float = 6.0,
+    min_speech_peak: int = 750,
+) -> bytes:
+    """Strip DC offset and peak-normalize real speech without amplifying room silence/hiss."""
     if len(data) < 2:
         return data
     usable = data[: len(data) - (len(data) % 2)]
@@ -54,9 +59,9 @@ def remove_dc_and_normalize_pcm16(data: bytes, target_peak: float = 0.72, max_ga
     mean = sum(samples) / n
     peak = max(abs(s - mean) for s in samples)
     gain = 1.0
-    if peak > 64.0:
+    # Only boost when peak exceeds room noise floor (~2.3% FS), preventing silence hallucinations.
+    if peak >= min_speech_peak:
         desired = (target_peak * 32767.0) / peak
-        # Only boost quiet signals (or attenuate clipping); cap gain to avoid amplifying hiss.
         gain = max(0.5, min(max_gain, desired))
     out = array.array(
         "h",
@@ -102,6 +107,15 @@ class AudioRingBuffer:
             self._size = 0
             return data
 
+    def peek_recent(self, seconds: float = 2.0) -> bytes:
+        """Return up to the last `seconds` of buffered audio without draining."""
+        want = max(320, int(self.sample_rate * 2 * max(0.1, seconds)))
+        with self._lock:
+            if not self._chunks:
+                return b""
+            joined = b"".join(self._chunks)
+            return joined[-want:]
+
     def clear(self) -> None:
         with self._lock:
             self._chunks.clear()
@@ -114,7 +128,7 @@ class VoiceActivityDetector:
     def __init__(
         self,
         sensitivity: float = 0.6,
-        end_silence_seconds: float = 1.1,
+        end_silence_seconds: float = 1.0,
         min_speech_seconds: float = 0.18,
         max_utterance_seconds: float = 12.0,
         base_noise_floor: float = 0.008,
@@ -145,8 +159,11 @@ class VoiceActivityDetector:
         return self._noise_floor
 
     @property
+    def is_speech_active(self) -> bool:
+        return self._speech_active
+
+    @property
     def speech_threshold(self) -> float:
-        # Higher sensitivity -> smaller multiplier over noise floor.
         margin = 0.006 + (1.0 - self._sensitivity) * 0.045
         return max(0.008, self._noise_floor * (1.8 + (1.0 - self._sensitivity) * 2.2) + margin)
 
@@ -176,18 +193,19 @@ class VoiceActivityDetector:
             self._last_voice_at = now
             return "speech"
 
-        # Slowly adapt noise floor only during non-speech chunks (prevents drift during loud talking).
         if not self._speech_active:
             self._noise_floor = max(0.002, min(0.08, self._noise_floor * 0.92 + rms * 0.08))
             return "silence"
 
-        # Trailing silence after active speech -> check endpoint vs. short noise burst.
-        speech_dur = (self._last_voice_at - self._speech_started_at) if (self._last_voice_at and self._speech_started_at) else 0.0
+        speech_dur = (
+            (self._last_voice_at - self._speech_started_at)
+            if (self._last_voice_at and self._speech_started_at)
+            else 0.0
+        )
         silent_for = (now - self._last_voice_at) if self._last_voice_at else 0.0
         if silent_for >= self.end_silence_seconds:
             if speech_dur >= self.min_speech_seconds:
                 return "endpoint"
-            # Reject brief noise click/cough and keep waiting cleanly.
             self._speech_active = False
             self._speech_started_at = None
             self._last_voice_at = None
