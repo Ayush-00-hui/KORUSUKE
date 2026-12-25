@@ -77,7 +77,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         tdir = Path(td)
-        cfg_p = Path("config/settings.yaml")
+        cfg_p = tdir / "settings.yaml"
+        cfg_p.write_text(Path("config/settings.yaml").read_text(encoding="utf-8"), encoding="utf-8")
         db_p = tdir / "stability.db"
 
         # 1. Repeated application restart tests (5 full init -> query -> save memory -> close cycles)

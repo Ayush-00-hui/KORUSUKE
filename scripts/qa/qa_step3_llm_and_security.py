@@ -26,7 +26,9 @@ def _run_suite() -> int:
         proj_dir = tdir / "INDRA"
         proj_dir.mkdir()
 
-        cm = ConfigManager(config_path=Path("config/settings.yaml"))
+        cfg_copy = tdir / "settings.yaml"
+        cfg_copy.write_text(Path("config/settings.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        cm = ConfigManager(config_path=cfg_copy)
         cm.config.memory.db_path = str(tdir / "qa_llm.db")
         cm.config.ai.provider = "ollama"
         cm.config.agent.approved_dirs = [str(approved)]
