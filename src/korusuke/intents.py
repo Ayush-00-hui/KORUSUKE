@@ -346,7 +346,8 @@ class OfflineIntentEngine:
 
         # 6. Local file search ("Find my DBMS notes", "DBMS notes dhundo")
         m_find = _FIND_EN_RE.search(cleaned) or _FIND_HI_RE.search(cleaned)
-        if m_find and not low.startswith("what") and not _is_compound:
+        _is_web_target = bool(re.search(r"\b(?:the\s+web|web\s+for|online|google|internet|youtube)\b", low))
+        if m_find and not low.startswith("what") and not _is_compound and not _is_web_target:
             query = m_find.group(1).strip(" ?.!\"'")
             query = re.sub(r"^(?:my|mera|meri|mere|the|approved\s+(?:files|folders|directories)\s+for)\s+", "", query, flags=re.IGNORECASE).strip(" ?.!\"'")
             if not query:
