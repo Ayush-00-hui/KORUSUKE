@@ -236,9 +236,12 @@ def test_voice_silence_fix_tts_splitting_and_half_duplex_echo_guard() -> None:
     assert len(sents) == 3
 
     # Kokoro and Piper report unavailable honestly when local models aren't configured.
+    import importlib.util
+
     assert KokoroTTS().is_available() is False
     assert PiperTTS().is_available() is False
-    assert FasterWhisperRecognitionBackend(model_size="tiny").is_available() is True
+    has_fw = importlib.util.find_spec("faster_whisper") is not None
+    assert FasterWhisperRecognitionBackend(model_size="tiny").is_available() is has_fw
 
     # Half-duplex echo guard drops chunks while speaking.
     class _StubCap:

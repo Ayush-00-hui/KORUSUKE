@@ -193,7 +193,7 @@ def test_desktop_agent_server_auth_malformed_replay_estop_and_offline(tmp_path: 
     auth = AgentAuthManager(secret_token=token)
     launched: list[list[str]] = []
     mgr = DesktopAppManager(
-        approved_apps={"calculator": AppLaunchSpec(windows=["calc.exe"])},
+        approved_apps={"calculator": AppLaunchSpec(windows=["calc.exe"], linux=["sh"])},
         launcher=lambda argv: launched.append(argv),
         window_backend=FakeWindowBackend(),
     )
