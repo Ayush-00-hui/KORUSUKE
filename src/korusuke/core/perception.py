@@ -1,0 +1,279 @@
+"""PerceptionManager: STT, TTS streaming/interruption, VAD, wake-word, PTT, and echo guard."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable
+
+from korusuke.config import ConfigManager
+from korusuke.core.event_bus import EventBus, EventTopics
+from korusuke.emotion import EmotionEngine
+from korusuke.models import Emotion, TurnResult
+from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
+from korusuke.voice.listener import ContinuousVoiceListener
+from korusuke.voice.state_machine import VoiceInteractionFSM
+from korusuke.voice.stt import PushToTalkVoiceInput, create_stt_backend
+from korusuke.voice.tts import create_tts_backend
+from korusuke.voice.vad import VoiceActivityDetector
+from korusuke.voice.wakeword import (
+    NullWakeWordBackend,
+    TranscriptWakeWordDetector,
+    WakeWordBackend,
+    WindowsGrammarWakeWordBackend,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PerceptionManager:
+    """Owns audio capture, STT, TTS, wake detection, PTT handoff, and half-duplex echo guard."""
+
+    def __init__(
+        self,
+        config_manager: ConfigManager,
+        emotion: EmotionEngine,
+        on_transcript: Callable[[str], None],
+        on_result: Callable[[TurnResult], None],
+        shutdown_event: threading.Event,
+        voice_input: VoiceInputInterface | None = None,
+        speech_output: SpeechOutputInterface | None = None,
+        event_bus: EventBus | None = None,
+        start_listener: bool = True,
+    ) -> None:
+        self._cfg_mgr = config_manager
+        self._emotion = emotion
+        self._on_transcript_cb = on_transcript
+        self._on_result = on_result
+        self._shutdown_event = shutdown_event
+        self._bus = event_bus
+
+        cfg = config_manager.config
+        self._echo_guard_seconds = float(cfg.voice.echo_guard_seconds)
+        self._echo_guard_until = 0.0
+        self._state_lock = threading.RLock()
+        self._ptt_thread: threading.Thread | None = None
+
+        self.voice_input: VoiceInputInterface = voice_input or create_stt_backend(cfg.voice)
+        self.speech_output: SpeechOutputInterface = speech_output or create_tts_backend(cfg.voice)
+        self.speech_output.set_callbacks(
+            on_start=self._on_speech_start,
+            on_end=self._on_speech_end,
+        )
+
+        self.voice_fsm = VoiceInteractionFSM(
+            conversation_timeout_seconds=cfg.voice.conversation_timeout_seconds,
+            continuous_mode=cfg.voice.continuous_mode,
+        )
+        self.vad = VoiceActivityDetector(
+            sensitivity=cfg.voice.vad_sensitivity,
+            end_silence_seconds=cfg.voice.stt_end_silence_seconds,
+            max_utterance_seconds=cfg.voice.stt_max_seconds,
+        )
+        self.wake_detector = TranscriptWakeWordDetector(
+            wake_phrase=cfg.voice.wake_phrase,
+            sensitivity=cfg.voice.wake_sensitivity,
+            cooldown_seconds=cfg.voice.wake_cooldown_seconds,
+        )
+        self.wake_backend: WakeWordBackend = (
+            WindowsGrammarWakeWordBackend(
+                wake_phrase=cfg.voice.wake_phrase,
+                sensitivity=cfg.voice.wake_sensitivity,
+                cooldown_seconds=cfg.voice.wake_cooldown_seconds,
+                silence_rms=cfg.voice.stt_silence_rms,
+            )
+            if cfg.voice.wake_word_enabled
+            else NullWakeWordBackend()
+        )
+
+        self.voice_listener: ContinuousVoiceListener | None = None
+        if start_listener and isinstance(self.voice_input, PushToTalkVoiceInput):
+            self.voice_listener = self._build_listener()
+            if (cfg.voice.wake_word_enabled or cfg.voice.continuous_mode) and not cfg.voice.stt_muted:
+                self.voice_listener.start()
+
+    def _build_listener(self) -> ContinuousVoiceListener:
+        assert isinstance(self.voice_input, PushToTalkVoiceInput)
+        return ContinuousVoiceListener(
+            voice_input=self.voice_input,
+            vad=self.vad,
+            voice_fsm=self.voice_fsm,
+            wake_detector=self.wake_detector,
+            wake_backend=self.wake_backend,
+            is_echo_guarded=lambda: self.is_echo_guarded,
+            on_transcript=self._on_continuous_transcript,
+            on_wake=self._on_continuous_wake,
+            on_bare_wake=self._on_continuous_bare_wake,
+            sample_rate=self._cfg_mgr.config.voice.stt_sample_rate,
+        )
+
+    @property
+    def live_mic_level(self) -> float:
+        lvl = self.voice_input.audio_level
+        if self.voice_listener is not None:
+            lvl = max(lvl, self.voice_listener.live_level)
+        return lvl
+
+    @property
+    def is_echo_guarded(self) -> bool:
+        return self.speech_output.is_speaking or (time.monotonic() < self._echo_guard_until)
+
+    def _on_speech_start(self) -> None:
+        self._emotion.touch()
+        self.voice_fsm.on_start_speaking()
+        if self.voice_input.is_listening:
+            self.voice_input.stop()
+        if self._bus:
+            self._bus.publish(EventTopics.SPEECH_STARTED, {}, source="perception")
+
+    def _on_speech_end(self) -> None:
+        self._emotion.touch()
+        self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
+        self.voice_fsm.on_finished_speaking()
+        if self._bus:
+            self._bus.publish(EventTopics.SPEECH_ENDED, {}, source="perception")
+
+    def _on_continuous_wake(self) -> None:
+        self._emotion.wake()
+        self._emotion.set_emotion(Emotion.HAPPY, duration_seconds=4.0)
+        if self._bus:
+            self._bus.publish(EventTopics.WAKE_DETECTED, {}, source="perception")
+
+    def _on_continuous_bare_wake(self) -> None:
+        self._emotion.wake()
+        self._emotion.set_emotion(Emotion.LISTENING, duration_seconds=8.0)
+        self._on_result(
+            TurnResult(
+                user_text="[wake]",
+                reply="Yes, I'm listening.",
+                emotion=Emotion.LISTENING,
+                provider="wake",
+                route="wake_ready",
+            )
+        )
+        if self._bus:
+            self._bus.publish(EventTopics.WAKE_BARE, {}, source="perception")
+        if self.speech_output.is_available() and not self.speech_output.is_muted and not self._shutdown_event.is_set():
+            self.speech_output.speak("Yes?")
+
+    def _on_continuous_transcript(self, text: str) -> None:
+        if text.strip():
+            self._on_result(
+                TurnResult(user_text="[voice]", reply=f"Heard: {text}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+            )
+            if self._bus:
+                self._bus.publish(EventTopics.TRANSCRIPT_RECEIVED, {"text": text}, source="perception")
+            self._on_transcript_cb(text)
+
+    def interrupt_speech(self) -> bool:
+        was_speaking = self.speech_output.is_speaking
+        self.speech_output.stop()
+        if was_speaking:
+            self.voice_fsm.interrupt()
+        return was_speaking
+
+    def speak(self, text: str) -> bool:
+        if not text or not self.speech_output.is_available() or self.speech_output.is_muted or self._shutdown_event.is_set():
+            return False
+        return self.speech_output.speak(text, language=self._cfg_mgr.config.voice.tts_language)
+
+    def reload_stt_backend(self) -> None:
+        was_running = self.voice_listener is not None and self.voice_listener.is_running
+        if self.voice_listener is not None:
+            self.voice_listener.stop()
+        self.voice_input.stop()
+        self.voice_input = create_stt_backend(self._cfg_mgr.config.voice)
+        if isinstance(self.voice_input, PushToTalkVoiceInput):
+            self.voice_listener = self._build_listener()
+            if was_running or self._cfg_mgr.config.voice.wake_word_enabled or self._cfg_mgr.config.voice.continuous_mode:
+                self.voice_listener.start()
+
+    def switch_tts_backend(self, engine_name: str) -> SpeechOutputInterface:
+        vs = self._cfg_mgr.config.voice
+        vs.tts_backend = engine_name
+        self.speech_output.stop()
+        new_tts = create_tts_backend(vs)
+        new_tts.set_callbacks(on_start=self._on_speech_start, on_end=self._on_speech_end)
+        self.speech_output = new_tts
+        return new_tts
+
+    def toggle_ptt(self) -> str:
+        if self.voice_input.is_muted:
+            return "Microphone is muted. Unmute first (F11 or /mic unmute)."
+        if self.voice_input.is_listening:
+            t = threading.Thread(target=self._finish_ptt_worker, name="korusuke-stt-transcribe", daemon=True)
+            with self._state_lock:
+                self._ptt_thread = t
+            t.start()
+            return "Processing captured audio..."
+        if not self.voice_input.capture_available():
+            return self.voice_input.status_message()
+        if self.speech_output.is_speaking:
+            self.interrupt_speech()
+            self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
+        self._emotion.wake()
+        self.voice_fsm.on_start_listening()
+        if self.voice_listener is not None:
+            self.voice_listener.pause_for_ptt(timeout=0.5)
+        self.voice_input.start()
+        return "Listening... press F10 again (or /mic ptt) to stop."
+
+    def _finish_ptt_worker(self) -> None:
+        try:
+            transcript = self.voice_input.stop_and_transcribe()
+            if transcript is None:
+                return
+            if transcript.text.strip():
+                cleaned = transcript.text.strip()
+                self._on_result(
+                    TurnResult(user_text="[voice]", reply=f"Heard: {cleaned}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+                )
+                if self._bus:
+                    self._bus.publish(EventTopics.TRANSCRIPT_RECEIVED, {"text": cleaned}, source="ptt")
+                self._on_transcript_cb(cleaned)
+            elif transcript.error:
+                self._on_result(
+                    TurnResult(
+                        user_text="/mic ptt",
+                        reply=transcript.error,
+                        emotion=Emotion.CONCERNED,
+                        provider="stt",
+                        route="stt_error",
+                        error=transcript.error,
+                    )
+                )
+        except Exception as exc:
+            logger.exception("PTT transcription failed")
+            self._on_result(
+                TurnResult(
+                    user_text="/mic ptt",
+                    reply=f"Microphone capture failed: {exc}",
+                    emotion=Emotion.ERROR,
+                    provider="stt",
+                    route="stt_error",
+                    error=str(exc),
+                )
+            )
+        finally:
+            if self.voice_listener is not None:
+                self.voice_listener.resume_from_ptt()
+
+    def close(self) -> None:
+        if self.voice_listener is not None:
+            try:
+                self.voice_listener.stop()
+            except Exception:
+                logger.exception("Error stopping continuous voice listener")
+        try:
+            self.voice_input.stop()
+        except Exception:
+            logger.exception("Error stopping STT backend")
+        try:
+            self.speech_output.stop()
+        except Exception:
+            logger.exception("Error stopping TTS backend")
+        with self._state_lock:
+            ptt = self._ptt_thread
+        if ptt is not None and ptt.is_alive():
+            ptt.join(timeout=1.5)
