@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import shutil
 import subprocess
 import sys
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -239,6 +241,9 @@ _APP_TITLE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "chrome": ("google chrome", "chrome"),
     "brave": ("brave",),
     "edge": ("microsoft edge", "edge"),
+    "firefox": ("firefox", "mozilla firefox"),
+    "spotify": ("spotify",),
+    "youtube": ("youtube",),
     "discord": ("discord",),
     "whatsapp": ("whatsapp",),
     "steam": ("steam",),
@@ -384,6 +389,74 @@ class DesktopAppManager:
             if any(kw in hay for kw in kws):
                 return w
         return None
+
+    def find_window(self, query: str) -> RunningWindow | None:
+        """Public helper checking if an application window is currently active."""
+        return self._find_window(query)
+
+    def wait_for_window_ready(
+        self,
+        app_query: str,
+        *,
+        timeout_seconds: float = 8.0,
+        poll_interval: float = 0.25,
+    ) -> RunningWindow | None:
+        """Poll active windows until a window matching `app_query` appears or timeout expires."""
+        deadline = time.monotonic() + max(0.2, float(timeout_seconds))
+        step = max(0.05, float(poll_interval))
+        while True:
+            win = self._find_window(app_query)
+            if win is not None:
+                return win
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(step)
+
+    def verify_window_title(
+        self,
+        app_query: str,
+        expected_text: str,
+        *,
+        timeout_seconds: float = 4.0,
+    ) -> tuple[bool, RunningWindow | None]:
+        """Verify that a target app window exists and optionally displays `expected_text` in its title."""
+        needle = (expected_text or "").strip().lower()
+        deadline = time.monotonic() + max(0.2, float(timeout_seconds))
+        last_win: RunningWindow | None = None
+        while True:
+            win = self._find_window(app_query)
+            if win is not None:
+                last_win = win
+                if not needle or needle in win.title.lower():
+                    return True, win
+            if time.monotonic() >= deadline:
+                return False, last_win
+            time.sleep(0.2)
+
+    def resolve_browser_executable(self, browser_name: str) -> str | None:
+        """Resolve an approved installed browser executable path cleanly via DynamicAppCatalog."""
+        q = (browser_name or "").strip().lower()
+        if not q or q in {"default", "browser", "web"}:
+            return None
+        hits = self.catalog.search(q, limit=4)
+        for h in hits:
+            if h.app.launch_kind == "exe" and self.catalog.is_approved(h.app):
+                if os.path.isfile(h.app.target) or shutil.which(h.app.target):
+                    return h.app.target
+        return None
+
+    def launch_url_in_browser(self, browser_name: str, url: str, *, same_tab: bool = False) -> tuple[bool, str, str]:
+        """Open a validated public URL inside a specific browser when requested."""
+        bname = (browser_name or "").strip().lower()
+        exe = self.resolve_browser_executable(bname)
+        if not exe:
+            return False, f"Could not resolve approved browser '{browser_name}'.", ""
+        try:
+            argv = [exe, url] if same_tab else [exe, "--new-tab", url]
+            self._launcher(argv)
+            return True, f"Opened URL in {bname}: {url}", bname
+        except Exception as exc:
+            return False, f"Failed opening URL in {bname}: {exc}", bname
 
     def switch_window(self, app: str) -> tuple[bool, str]:
         target = app.strip().lower()

@@ -24,6 +24,7 @@ from korusuke.models import PermissionLevel, TaskCommand, TaskName, TaskResult, 
 from korusuke.privacy import PrivacyGuard
 from korusuke.productivity import ProductivityEngine
 from korusuke.security import PROHIBITED_COMMAND_NAMES
+from korusuke.skills.spotify import SpotifyControlSkill
 from korusuke.skills.system_controls import WindowsSystemControls
 from korusuke.skills.volume import SystemVolumeSkill
 from korusuke.skills.web_search import OpenUrlSkill, WebSearchSkill
@@ -92,6 +93,7 @@ class ToolRegistry:
         self._agent_exec = agent_executor
         self._local_files = local_file_assistant or ScopedFileAssistant()
         self._local_apps = local_app_manager or DesktopAppManager()
+        self._spotify = SpotifyControlSkill(self._local_apps, memory=self.memory)
         self._uia = uia_controller or WindowsUIAController()
         self._volume = volume_skill or SystemVolumeSkill()
         self._projects_getter = projects_getter or (lambda: {})
@@ -110,11 +112,14 @@ class ToolRegistry:
             ToolSpec("system_status", "Read CPU, RAM, GPU, battery, storage stats", '{"metric":"all|cpu|ram|gpu|disk|battery"}', PermissionLevel.READ_ONLY),
             ToolSpec("web_search", "Search live web for current info", '{"query":"...","max_results":5}', PermissionLevel.READ_ONLY),
             ToolSpec("open_url", "Open public http/https URL in browser", '{"url":"https://..."}', PermissionLevel.LOW_RISK),
-            ToolSpec("browser_action", "Open browser, search Google, or open YouTube", '{"action":"search|youtube|open_site","query":"..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("browser_action", "Open specific browser (brave/chrome/edge), search Google, YouTube, or open site", '{"action":"search|youtube|open_site","query":"...","browser":"brave|chrome|edge|default","same_tab":false}', PermissionLevel.LOW_RISK),
             ToolSpec("open_app", f"Open configured app ({apps})", '{"app":"calculator|notepad|explorer"}', PermissionLevel.LOW_RISK),
-            ToolSpec("open_discovered_app", "Open any discovered approved Windows/Store app", '{"app":"discord|chrome|steam|whatsapp|..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("open_discovered_app", "Open any discovered approved Windows/Store app", '{"app":"discord|chrome|brave|spotify|whatsapp|steam|..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("wait_for_app", "Wait until an application window becomes ready", '{"app":"brave|spotify|chrome|...","timeout_seconds":6.0}', PermissionLevel.READ_ONLY),
+            ToolSpec("verify_window", "Verify active window and optional title text", '{"app":"brave|spotify|...","expected_text":"...","timeout_seconds":4.0}', PermissionLevel.READ_ONLY),
             ToolSpec("list_discovered_apps", "Search installed Windows applications", '{"query":"..."}', PermissionLevel.READ_ONLY),
             ToolSpec("window_control", "Manage windows (list/focus/minimize/maximize/tile/close)", '{"action":"list|focus|minimize|maximize|tile|close","app":"...","left":"...","right":"..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("spotify_control", "Control Spotify app playback (launch/play/pause/resume/next/prev/stop/close)", '{"action":"launch|play|pause|resume|next|prev|stop|close","query":"song or artist"}', PermissionLevel.LOW_RISK),
             ToolSpec("open_project", "Open configured/remembered project in VS Code or Explorer", '{"project":"indra","vscode":true}', PermissionLevel.LOW_RISK),
             ToolSpec("find_files", "Search approved folders for files", '{"query":"DBMS notes","limit":8}', PermissionLevel.READ_ONLY),
             ToolSpec("recent_documents", "List recent files inside approved directories", '{"limit":10}', PermissionLevel.READ_ONLY),
@@ -315,6 +320,9 @@ class ToolRegistry:
             "uia_type": lambda a, s, c: self._exec_uia_action({**a, "action": "type"}, s, user_confirmed=c),
             "uia_scroll": lambda a, s, c: self._exec_uia_action({**a, "action": "scroll"}, s, user_confirmed=c),
             "browser_action": lambda a, s, c: self._exec_browser_action(a),
+            "spotify_control": lambda a, s, c: self._spotify.execute(a),
+            "wait_for_app": lambda a, s, c: self._exec_wait_for_app(a),
+            "verify_window": lambda a, s, c: self._exec_verify_window(a),
             "todo_add": lambda a, s, c: self._exec_todo_add(a, s),
             "todo_list": lambda a, s, c: self._exec_todo_list(a, s),
             "todo_complete": lambda a, s, c: self._exec_todo_complete(a, s),
@@ -359,22 +367,123 @@ class ToolRegistry:
         act = str(args.get("action") or "search").strip().lower()
         query = str(args.get("query") or "").strip()
         url = str(args.get("url") or "").strip()
+        browser = str(args.get("browser") or "").strip().lower()
+        same_tab = bool(args.get("same_tab", False))
+
         if act == "youtube":
             target = (
                 f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
                 if query
                 else "https://www.youtube.com"
             )
-            return self._exec_open_url({"url": target})
-        if act == "search":
-            if not query:
-                return self._exec_open_url({"url": "https://www.google.com"})
-            return self._exec_open_url({"url": f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"})
-        if act == "open_site" and url:
+            expected = query or "YouTube"
+        elif act == "search":
+            target = (
+                f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}"
+                if query
+                else "https://www.google.com"
+            )
+            expected = query or "Google"
+        elif act == "open_site" and url:
             if not url.startswith(("http://", "https://")):
                 url = "https://" + url
-            return self._exec_open_url({"url": url})
-        return self._exec_open_url({"url": "https://www.google.com"})
+            target = url
+            expected = urllib.parse.urlparse(url).hostname or ""
+        else:
+            target = "https://www.google.com"
+            expected = "Google"
+
+        if browser and browser not in {"default", "browser", "web"}:
+            ok_u, clean_or_err = self.open_url.validate_args({"url": target})
+            if not ok_u:
+                return TaskResult(ok=False, task="browser_action", status="rejected", permission=PermissionLevel.LOW_RISK, message=str(clean_or_err))
+            clean_url = clean_or_err["url"]  # type: ignore[index]
+            ok_b, msg_b, resolved_browser = self._local_apps.launch_url_in_browser(browser, clean_url, same_tab=same_tab)
+            if not ok_b:
+                return TaskResult(ok=False, task="browser_action", status="failed", message=msg_b, data={"browser": browser, "url": clean_url})
+            win = self._local_apps.wait_for_window_ready(resolved_browser or browser, timeout_seconds=5.0, poll_interval=0.2)
+            title_ok, win_title_match = (
+                self._local_apps.verify_window_title(resolved_browser or browser, expected, timeout_seconds=2.5)
+                if win is not None
+                else (False, None)
+            )
+            wtitle = (win_title_match or win).title if (win_title_match or win) else ""
+            note = (
+                f"Verified window '{wtitle}' opened in {browser}."
+                if title_ok
+                else (f"Opened URL in {browser} (window '{wtitle}' detected; page title '{expected}' unconfirmed)." if win else f"Dispatched URL to {browser}, but browser window readiness could not be confirmed.")
+            )
+            return TaskResult(
+                ok=True,
+                task="browser_action",
+                status="executed",
+                message=f"{msg_b}. {note}",
+                data={
+                    "app": resolved_browser or browser,
+                    "browser": resolved_browser or browser,
+                    "url": clean_url,
+                    "query": query,
+                    "window_verified": bool(win),
+                    "title_verified": bool(title_ok),
+                    "window_title": wtitle,
+                },
+            )
+
+        res = self._exec_open_url({"url": target})
+        if res.data is None:
+            res.data = {}
+        res.data.update({"browser": "default", "url": target, "query": query})
+        return res
+
+    def _exec_wait_for_app(self, args: dict[str, Any]) -> TaskResult:
+        app = str(args.get("app") or "").strip()
+        if not app:
+            return TaskResult(ok=False, task="wait_for_app", status="rejected", message="App name is required.")
+        timeout = max(0.5, min(15.0, float(args.get("timeout_seconds", 6.0))))
+        win = self._local_apps.wait_for_window_ready(app, timeout_seconds=timeout, poll_interval=0.2)
+        if win is None:
+            return TaskResult(
+                ok=False,
+                task="wait_for_app",
+                status="failed",
+                message=f"Timed out after {timeout:.1f}s waiting for '{app}' window to appear.",
+                data={"app": app, "window_verified": False},
+            )
+        return TaskResult(
+            ok=True,
+            task="wait_for_app",
+            permission=PermissionLevel.READ_ONLY,
+            status="executed",
+            message=f"Confirmed '{app}' window is ready: '{win.title}'.",
+            data={"app": app, "window_verified": True, "window_title": win.title, "pid": win.pid},
+        )
+
+    def _exec_verify_window(self, args: dict[str, Any]) -> TaskResult:
+        app = str(args.get("app") or "").strip()
+        expected = str(args.get("expected_text") or "").strip()
+        timeout = max(0.5, min(10.0, float(args.get("timeout_seconds", 3.5))))
+        if not app:
+            return TaskResult(ok=False, task="verify_window", status="rejected", message="App name is required.")
+        matched, win = self._local_apps.verify_window_title(app, expected, timeout_seconds=timeout)
+        if win is None:
+            return TaskResult(ok=False, task="verify_window", status="failed", permission=PermissionLevel.READ_ONLY, message=f"No open window found for '{app}'.", data={"app": app, "window_verified": False})
+        if expected and not matched:
+            return TaskResult(
+                ok=True,
+                task="verify_window",
+                permission=PermissionLevel.READ_ONLY,
+                status="executed",
+                message=f"Window '{win.title}' is open, though expected text '{expected}' was not confirmed in the title.",
+                data={"app": app, "window_verified": True, "title_verified": False, "window_title": win.title},
+            )
+        return TaskResult(
+            ok=True,
+            task="verify_window",
+            permission=PermissionLevel.READ_ONLY,
+            status="executed",
+            message=f"Verified window '{win.title}'" + (f" matches '{expected}'." if expected else "."),
+            data={"app": app, "window_verified": True, "title_verified": True, "window_title": win.title},
+        )
 
     def _exec_open_discovered_app(self, args: dict[str, Any], source: str) -> TaskResult:
         app = str(args.get("app") or "").strip()
@@ -383,9 +492,18 @@ class ToolRegistry:
         if self._agent_exec is not None:
             resp = self._agent_exec(AgentCommandName.LAUNCH_APP, {"app": app}, source)
             if resp.ok or resp.error != "AGENT_OFFLINE":
-                return TaskResult(ok=resp.ok, task="open_discovered_app", status="executed" if resp.ok else "failed", message=resp.message, data=resp.data)
+                d = dict(resp.data or {})
+                d.setdefault("app", app)
+                return TaskResult(ok=resp.ok, task="open_discovered_app", status="executed" if resp.ok else "failed", message=resp.message, data=d)
         ok, msg = self._local_apps.launch_app(app)
-        return TaskResult(ok=ok, task="open_discovered_app", status="executed" if ok else "failed", message=msg)
+        data: dict[str, Any] = {"app": app}
+        if ok and args.get("wait_ready"):
+            win = self._local_apps.wait_for_window_ready(app, timeout_seconds=float(args.get("timeout_seconds", 5.0)))
+            data["window_verified"] = bool(win)
+            if win:
+                data["window_title"] = win.title
+                msg = f"{msg} Window ready: '{win.title}'."
+        return TaskResult(ok=ok, task="open_discovered_app", status="executed" if ok else "failed", message=msg, data=data)
 
     def _exec_list_discovered_apps(self, args: dict[str, Any]) -> TaskResult:
         q = str(args.get("query") or "").strip()
@@ -416,18 +534,18 @@ class ToolRegistry:
             return TaskResult(ok=True, task="window_control", permission=PermissionLevel.READ_ONLY, message="\n".join(lines))
         if action == "focus":
             ok, msg = self._local_apps.switch_window(app)
-            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg, data={"app": app})
         if action == "minimize":
             ok, msg = self._local_apps.minimize_window(app)
-            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg, data={"app": app})
         if action == "maximize":
             ok, msg = self._local_apps.maximize_window(app)
-            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg, data={"app": app})
         if action == "tile":
             left = str(args.get("left") or app).strip()
             right = str(args.get("right") or "").strip()
             ok, msg = self._local_apps.tile_side_by_side(left, right)
-            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg, data={"app": left})
         if action == "close":
             ok, msg, needs_conf = self._local_apps.close_window(app, confirmed=user_confirmed)
             if needs_conf:
@@ -439,8 +557,9 @@ class ToolRegistry:
                     permission=PermissionLevel.CONFIRMATION_REQUIRED,
                     confirmation_id=pending.id,
                     message=f"{msg} Run '/confirm {pending.id}' to close or '/cancel {pending.id}' to keep open.",
+                    data={"app": app},
                 )
-            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg)
+            return TaskResult(ok=ok, task="window_control", status="executed" if ok else "failed", message=msg, data={"app": app})
         return TaskResult(ok=False, task="window_control", status="rejected", message=f"Unknown window_control action '{action}'.")
 
     def _exec_recent_documents(self, args: dict[str, Any], source: str) -> TaskResult:

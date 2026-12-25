@@ -272,6 +272,25 @@ class OllamaProvider(AIProvider):
                     validated.tool_calls.append(nc)
         return validated
 
+    def generate_json_raw(self, system_prompt: str, user_text: str) -> str:
+        """Request low-temperature structured JSON directly from Ollama without AIResponse stripping."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            "stream": False,
+            "format": "json",
+            "keep_alive": self.keep_alive,
+            "options": {"temperature": 0.1, "num_predict": 512, "num_ctx": max(2048, self.num_ctx)},
+        }
+        with self._concurrency_sem:
+            resp = self._client.post(f"{self.base_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            return str((data.get("message") or {}).get("content") or "")
+
     def generate_stream(
         self,
         context: AIContext,
@@ -390,6 +409,25 @@ class OllamaProvider(AIProvider):
         if cb is not None and not cancelled and not extractor.emitted_any and validated.reply:
             cb(validated.reply)
         return validated
+
+    def generate_json_raw(self, system_prompt: str, user_text: str) -> str:
+        """Request low-temperature structured JSON directly from Ollama without AIResponse stripping."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_text},
+            ],
+            "stream": False,
+            "format": "json",
+            "keep_alive": self.keep_alive,
+            "options": {"temperature": 0.1, "num_predict": 512, "num_ctx": max(2048, self.num_ctx)},
+        }
+        with self._concurrency_sem:
+            resp = self._client.post(f"{self.base_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            return str((data.get("message") or {}).get("content") or "")
 
     def summarize_messages(self, messages: list[ChatMessage]) -> str:
         if not messages:

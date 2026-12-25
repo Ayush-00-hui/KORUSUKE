@@ -33,6 +33,12 @@ _HINGLISH_ALIASES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bmusic\s+(?:chalao|bajao)\b", re.IGNORECASE), "play music"),
     (re.compile(r"\bagla\s+(?:gaana|gana)\b", re.IGNORECASE), "next song"),
     (re.compile(r"\bpichla\s+(?:gaana|gana)\b", re.IGNORECASE), "previous song"),
+    ("गाना बंद करो", "stop music"),
+    ("गाना रोको", "pause music"),
+    ("गाना चलाओ", "play music"),
+    ("गाना बजाओ", "play music"),
+    ("अगला गाना", "next song"),
+    ("पिछला गाना", "previous song"),
     (re.compile(r"\bawaaz\s+band\s+karo\b", re.IGNORECASE), "mute volume"),
     (re.compile(r"\bawaaz\b", re.IGNORECASE), "volume"),
     (re.compile(r"\b(?:samay|waqt)\s+(?:kya\s+hua(?:\s+hai)?|batao)\b", re.IGNORECASE), "what is the time"),
@@ -50,15 +56,20 @@ def normalize_hinglish(text: str) -> tuple[str, bool]:
     out = text.strip()
     changed = False
     for pattern, repl in _HINGLISH_ALIASES:
-        new_out, count = pattern.subn(repl, out)
-        if count > 0:
-            changed = True
-            out = new_out
+        if isinstance(pattern, str):
+            if pattern in out:
+                out = out.replace(pattern, repl)
+                changed = True
+        else:
+            new_out, count = pattern.subn(repl, out)
+            if count > 0:
+                changed = True
+                out = new_out
     return out, changed
 
 
 _TIME_RE = re.compile(
-    r"\b(what(?:'s| is)? the time|current time|time kya hua|kya time|samay|waqt|kitne baje|today'?s date|aaj ki date|what date)\b",
+    r"\b(what(?:'s| is)? (?:the )?(?:current )?time|what time is it|current time|time kya hua|kya time|samay|waqt|kitne baje|what is today'?s date|today'?s date|aaj ki date|what date)\b",
     re.IGNORECASE,
 )
 _PC_STATUS_RE = re.compile(
@@ -80,7 +91,7 @@ _MUSIC_PLAY_RE = re.compile(r"\b(?:play music|play song|gaana chalao|music bajao
 
 _ESTOP_RE = re.compile(r"\b(emergency stop|agent stop|halt agent)\b", re.IGNORECASE)
 _RUNNING_APPS_RE = re.compile(r"\b(running apps|open windows|running windows|kaunse apps khule)\b", re.IGNORECASE)
-_SWITCH_WIN_RE = re.compile(r"\bswitch to\s+([a-zA-Z0-9_-]+)\b", re.IGNORECASE)
+_SWITCH_WIN_RE = re.compile(r"\b(?:switch\s+to|focus)\s+([a-zA-Z0-9_-]+)\b", re.IGNORECASE)
 
 # Multi-step workflow: "open my INDRA project and play music"
 _WORKFLOW_PROJ_MUSIC_RE = re.compile(
@@ -112,20 +123,20 @@ _SETTINGS_OPEN_RE = re.compile(r"\bopen\s+(wifi|wi-fi|bluetooth|display|sound|ba
 _POWER_RE = re.compile(r"^\s*(?:please\s+)?(lock(?:\s+my)?\s+(?:pc|screen|laptop)|sleep(?:\s+my)?\s+(?:pc|laptop)|restart(?:\s+my)?\s+(?:pc|laptop)|shutdown(?:\s+my)?\s+(?:pc|laptop))\s*$", re.IGNORECASE)
 _YOUTUBE_RE = re.compile(r"^\s*(?:please\s+)?open\s+youtube(?:\s+(?:and\s+search(?:\s+for)?|for)\s+(.+))?\s*$", re.IGNORECASE)
 _GOOGLE_SEARCH_RE = re.compile(r"\b(?:search\s+google\s+(?:for\s+)?|open\s+google\s+and\s+search\s+(?:for\s+)?)(.+)", re.IGNORECASE)
-_DELETE_AMBIG_RE = re.compile(r"^\s*(?:delete|remove|hatao)\s*(?:reminder)?\s*$", re.IGNORECASE)
+_DELETE_AMBIG_RE = re.compile(r"^\s*(?:delete|remove|hatao)\s*(?:(?:that|the|this|my)\s+)?(?:reminder)?\s*$", re.IGNORECASE)
 _MODE_RE = re.compile(r"\b(?:be|switch to|set personality(?: to)?)\s+(friendly|funny|serious|sarcastic)\b", re.IGNORECASE)
 _MUTE_SYS_RE = re.compile(r"\b(mute volume|volume mute|mute audio|mute pc|awaaz band karo|unmute volume|volume unmute|unmute pc)\b", re.IGNORECASE)
 
 # Phase 1.4 Communication & Productivity patterns (English + Hinglish)
 _EMAIL_COMPOSE_RE = re.compile(
-    r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?(.+?)\s+(?:about|regarding|for)\s+(.+)",
+    r"\b(?:prepare|compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?(.+?)\s+(?:about|regarding|for)\s+(.+)",
     re.IGNORECASE,
 )
 _EMAIL_COMPOSE_NO_TOPIC_RE = re.compile(
-    r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?([a-zA-Z0-9._@ -]+?)\s*[.?!]*$",
+    r"\b(?:prepare|compose|write|draft)\s+(?:an?\s+)?email\s+to\s+(?:my\s+)?([a-zA-Z0-9._@ -]+?)\s*[.?!]*$",
     re.IGNORECASE,
 )
-_EMAIL_COMPOSE_SIMPLE_RE = re.compile(r"\b(?:compose|write|draft)\s+(?:an?\s+)?email\b", re.IGNORECASE)
+_EMAIL_COMPOSE_SIMPLE_RE = re.compile(r"\b(?:prepare|compose|write|draft)\s+(?:an?\s+)?email\b", re.IGNORECASE)
 _WA_HI_RE = re.compile(
     r"\b([a-zA-Z][a-zA-Z0-9_ -]{0,28}?)\s+ko\s+(?:whatsapp\s+)?message\s+(?:likho|bhejo|draft karo)\s+(?:ki\s+)?(.+)",
     re.IGNORECASE,
@@ -150,6 +161,48 @@ _STUDY_START_RE = re.compile(
 _STUDY_STOP_RE = re.compile(r"\b(stop|end)\s+(?:my\s+)?(?:study|focus)\s+(?:session|timer)\b", re.IGNORECASE)
 
 
+def _is_multi_action_or_contextual(cleaned: str) -> bool:
+    """Return True when input contains compound multi-step clauses, corrections, or contextual references."""
+    low = cleaned.lower().strip()
+    if not low:
+        return False
+    # Single-website shortcuts handled deterministically in Section 10.5
+    if re.match(r"^\s*(?:please\s+)?open\s+(?:google|youtube)\s+and\s+search\b", low):
+        return False
+    # Contextual pronouns / corrections routed through WorkingMemory & Multi-Step Planner
+    if re.search(
+        r"\b(?:the\s+(?:browser|app|window|song|track|tab)\s+(?:you\s+just|i\s+just|that\s+was)|"
+        r"same\s+tab|same\s+browser|next\s+one|previous\s+one|nahi\b|nope\b|actually\b|instead\b)\b",
+        low,
+    ):
+        return True
+    # Explicit Hinglish/English multi-step transitions
+    if re.search(r"\b(?:and\s+then|after\s+that|aur\s+phir|uske\s+baad|band\s+karke|close\s+karke|khol\s+ke)\b|;", low):
+        return True
+    if " and " in low or " aur " in low or " then " in low or " phir " in low or "," in low:
+        # Count distinct action verbs across clauses while keeping titles like 'Tom and Jerry' intact.
+        clauses = re.split(r"\b(?:and|aur|then|phir)\b|,", low)
+        action_verb_re = re.compile(
+            r"\b(?:open|launch|close|minimize|maximize|search|find|look\s+up|google|play|pause|resume|stop|start|create|draft|write|send|compose|remind|set|switch|check|show|list|go\s+to|navigate|visit|mute|unmute|tile|delete|remove|shut\s*down|shutdown|restart|reboot|buy|purchase|kholo|chalao|band|roko|bhejo|likho|dhundo|karo|bajao)\b",
+            re.IGNORECASE,
+        )
+        if sum(1 for c in clauses if action_verb_re.search(c)) >= 2:
+            return True
+        # Handle concise multi-app open commands like "Open Calculator and Notepad"
+        if re.match(r"^\s*(?:open|launch|close|minimize|maximize)\s+[a-z0-9_.-]+\s+(?:and|aur)\s+[a-z0-9_.-]+\s*$", low):
+            return True
+    return False
+
+
+is_multi_action_or_contextual = _is_multi_action_or_contextual
+
+
+_OPEN_DISALLOWED_CAPTURE_RE = re.compile(
+    r"\b(?:and|then|aur|phir|karke|search|play|for|the\s+browser|you\s+just\s+opened|same\s+tab|same\s+browser)\b",
+    re.IGNORECASE,
+)
+
+
 class OfflineIntentEngine:
     """Deterministic zero-LLM intent parser supporting English, Hinglish, agent actions, and workflows."""
 
@@ -168,6 +221,10 @@ class OfflineIntentEngine:
         cleaned, was_normalized = normalize_hinglish(raw)
         conf_base = 0.86 if was_normalized else 0.94
         low = cleaned.lower().strip("?!. ")
+
+        # Skip deterministic single-action matching for compound, multi-step, or contextual prompts
+        # (unless explicit fast workflows below like emergency stop or project+music apply).
+        _multi_step = _is_multi_action_or_contextual(cleaned)
 
         # 0. Emergency stop
         if _ESTOP_RE.search(cleaned):
@@ -396,8 +453,8 @@ class OfflineIntentEngine:
                 commands=[TaskCommand(name=TaskName.SYSTEM_STATUS, args={"metric": metric}, source="user")],
             )
 
-        # 9. Music & volume controls (English & Hinglish: "volume 50 percent kar do")
-        if _MUTE_SYS_RE.search(cleaned):
+        # 9. Music & volume controls (skip on compound multi-step requests like 'Open Spotify and play...')
+        if not _multi_step and _MUTE_SYS_RE.search(cleaned):
             action = "unmute" if "unmute" in low else "mute"
             return IntentMatch(
                 intent="system_volume_mute",
@@ -405,33 +462,33 @@ class OfflineIntentEngine:
                     WorkflowStep(name=f"System {action}", target="agent", command=AgentCommandName.SYSTEM_VOLUME, args={"action": action}, source="user"),
                 ],
             )
-        if _MUSIC_STOP_RE.search(cleaned):
+        if not _multi_step and _MUSIC_STOP_RE.search(cleaned):
             return IntentMatch(
                 intent="music_stop",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "stop"}, source="user")],
                 confidence=conf_base,
             )
-        if _MUSIC_PAUSE_RE.search(cleaned):
+        if not _multi_step and _MUSIC_PAUSE_RE.search(cleaned):
             return IntentMatch(
                 intent="music_pause",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "pause"}, source="user")],
             )
-        if _MUSIC_RESUME_RE.search(cleaned):
+        if not _multi_step and _MUSIC_RESUME_RE.search(cleaned):
             return IntentMatch(
                 intent="music_resume",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "resume"}, source="user")],
             )
-        if _MUSIC_NEXT_RE.search(cleaned):
+        if not _multi_step and _MUSIC_NEXT_RE.search(cleaned):
             return IntentMatch(
                 intent="music_next",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "next"}, source="user")],
             )
-        if _MUSIC_PREV_RE.search(cleaned):
+        if not _multi_step and _MUSIC_PREV_RE.search(cleaned):
             return IntentMatch(
                 intent="music_prev",
                 commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "prev"}, source="user")],
             )
-        m_vol = _MUSIC_VOL_RE.search(cleaned)
+        m_vol = None if _multi_step else _MUSIC_VOL_RE.search(cleaned)
         if m_vol and ("volume" in low or "vol" in low or "awaaz" in low):
             if not m_vol.group(1):
                 return IntentMatch(
@@ -445,7 +502,7 @@ class OfflineIntentEngine:
                     TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "volume", "volume": int(m_vol.group(1))}, source="user")
                 ],
             )
-        m_play = _MUSIC_PLAY_RE.search(cleaned)
+        m_play = None if _multi_step else _MUSIC_PLAY_RE.search(cleaned)
         if m_play:
             track = m_play.group(1).strip().rstrip(".") or None
             args = {"action": "play"}
@@ -490,6 +547,7 @@ class OfflineIntentEngine:
             )
 
         # 10.5 Windows System Controls, Window Management, Recent Docs, Browser
+        # Only run single-action patterns here when prompt is NOT a multi-step compound request.
         m_tile = _TILE_WIN_RE.search(cleaned)
         if m_tile:
             left_app = (m_tile.group(1) or m_tile.group(3) or "").strip()
@@ -498,48 +556,51 @@ class OfflineIntentEngine:
                 intent="pc_tool",
                 action_data={"tool": "window_control", "action": "tile", "left": left_app, "right": right_app},
             )
-        m_min = _MINIMIZE_RE.match(cleaned)
-        if m_min:
-            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "minimize", "app": m_min.group(1).strip()})
-        m_max = _MAXIMIZE_RE.match(cleaned)
-        if m_max:
-            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "maximize", "app": m_max.group(1).strip()})
-        m_close = _CLOSE_WIN_RE.match(cleaned)
-        if m_close:
-            return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "close", "app": m_close.group(1).strip()})
-        if _RECENT_DOCS_RE.search(cleaned):
-            return IntentMatch(intent="pc_tool", action_data={"tool": "recent_documents"})
-        m_set = _SETTINGS_OPEN_RE.search(cleaned)
-        if m_set:
-            pg = "wifi" if "wi" in m_set.group(1).lower() else m_set.group(1).lower()
-            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "settings", "page": pg})
-        if _WIFI_STATUS_RE.search(cleaned):
-            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "wifi_status"})
-        m_bst = _BRIGHTNESS_STEP_RE.search(cleaned)
-        if m_bst:
-            act = "brightness_up" if ("up" in low or "increase" in low or "raise" in low) else "brightness_down"
-            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": act})
-        m_br = _BRIGHTNESS_RE.search(cleaned)
-        if m_br and "brightness" in low:
-            if m_br.group(1):
-                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_set", "percent": m_br.group(1)})
-            return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_get"})
-        m_pow = _POWER_RE.match(cleaned)
-        if m_pow:
-            pword = m_pow.group(1).lower()
-            pact = "lock" if "lock" in pword else ("sleep" if "sleep" in pword else ("restart" if "restart" in pword else "shutdown"))
-            return IntentMatch(intent="pc_tool", action_data={"tool": "power_control", "action": pact})
-        m_yt = _YOUTUBE_RE.match(cleaned)
-        if m_yt:
-            return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "youtube", "query": (m_yt.group(1) or "").strip()})
-        m_gs = _GOOGLE_SEARCH_RE.search(cleaned)
-        if m_gs:
-            return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "search", "query": m_gs.group(1).strip(" .!?")})
+        if not _multi_step:
+            m_min = _MINIMIZE_RE.match(cleaned)
+            if m_min and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_min.group(1)):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "minimize", "app": m_min.group(1).strip()})
+            m_max = _MAXIMIZE_RE.match(cleaned)
+            if m_max and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_max.group(1)):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "maximize", "app": m_max.group(1).strip()})
+            m_close = _CLOSE_WIN_RE.match(cleaned)
+            if m_close and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_close.group(1)):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "close", "app": m_close.group(1).strip()})
+            if _RECENT_DOCS_RE.search(cleaned):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "recent_documents"})
+            m_set = _SETTINGS_OPEN_RE.search(cleaned)
+            if m_set:
+                pg = "wifi" if "wi" in m_set.group(1).lower() else m_set.group(1).lower()
+                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "settings", "page": pg})
+            if _WIFI_STATUS_RE.search(cleaned):
+                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "wifi_status"})
+            m_bst = _BRIGHTNESS_STEP_RE.search(cleaned)
+            if m_bst:
+                act = "brightness_up" if ("up" in low or "increase" in low or "raise" in low) else "brightness_down"
+                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": act})
+            m_br = _BRIGHTNESS_RE.search(cleaned)
+            if m_br and "brightness" in low:
+                if m_br.group(1):
+                    return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_set", "percent": m_br.group(1)})
+                return IntentMatch(intent="pc_tool", action_data={"tool": "system_control", "action": "brightness_get"})
+            m_pow = _POWER_RE.match(cleaned)
+            if m_pow:
+                pword = m_pow.group(1).lower()
+                pact = "lock" if "lock" in pword else ("sleep" if "sleep" in pword else ("restart" if "restart" in pword else "shutdown"))
+                return IntentMatch(intent="pc_tool", action_data={"tool": "power_control", "action": pact})
+            m_yt = _YOUTUBE_RE.match(cleaned)
+            if m_yt:
+                return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "youtube", "query": (m_yt.group(1) or "").strip()})
+            m_gs = _GOOGLE_SEARCH_RE.search(cleaned)
+            if m_gs:
+                return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "search", "query": m_gs.group(1).strip(" .!?")})
 
-        # 11. Open app (English & Hinglish) + dynamic app discovery routing
-        m_open = _OPEN_EN_RE.match(cleaned) or _OPEN_HI_RE.match(cleaned)
+        # 11. Open single app ONLY (strictly reject compound/multi-action phrases!)
+        m_open = None if _multi_step else (_OPEN_EN_RE.match(cleaned) or _OPEN_HI_RE.match(cleaned))
         if m_open:
             app_name = m_open.group(1).strip().lower()
+            if _OPEN_DISALLOWED_CAPTURE_RE.search(app_name):
+                return None
             if not app_name:
                 allowed = ", ".join(self._approved_apps) or "none"
                 return IntentMatch(

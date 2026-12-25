@@ -35,6 +35,28 @@ _SAVE_THIS_RE = re.compile(
 )
 _PREVIOUS_TASK_RE = re.compile(r"\b(?:the\s+)?(?:previous|last)\s+task\b", re.IGNORECASE)
 
+_NEXT_ONE_RE = re.compile(
+    r"^\s*(?:play\s+(?:the\s+)?next\s+(?:one|song|track)|next\s+one|skip\s+(?:this|the)\s+(?:one|song|track))\s*[.?!]*$",
+    re.IGNORECASE,
+)
+_PREV_ONE_RE = re.compile(
+    r"^\s*(?:play\s+(?:the\s+)?(?:previous|last)\s+(?:one|song|track)|previous\s+one)\s*[.?!]*$",
+    re.IGNORECASE,
+)
+_RECENT_BROWSER_WIN_RE = re.compile(
+    r"^\s*(?:please\s+)?(close|minimize|maximize|focus|switch\s+to)\s+(?:the\s+)?browser(?:\s+window)?(?:\s+(?:you\s+(?:just\s+)?opened(?:\s+earlier)?|i\s+(?:just\s+)?opened(?:\s+earlier)?|that\s+is\s+open))?\s*[.?!]*$",
+    re.IGNORECASE,
+)
+_SAME_TAB_SEARCH_RE = re.compile(
+    r"^\s*(?:now\s+)?search(?:\s+for)?\s+(.+?)\s+in\s+(?:the\s+)?same\s+(?:tab|browser|window)\s*[.?!]*$",
+    re.IGNORECASE,
+)
+_CORRECTION_PREFIX_RE = re.compile(
+    r"^\s*(?:nahi|nope|no|actually|sorry|wait)\s*[,:]\s*(.+)$",
+    re.IGNORECASE,
+)
+_VAGUE_SEARCH_TERMS = frozenset({"something else", "anything else", "something", "another topic", "something new", "kuch aur"})
+
 _NEW_SUBJECT_CMD_RE = re.compile(
     r"^\s*(?:/|what(?:'s| is)\b|why\s|how\s|when\s|where\s|who\s|explain\s|open\s|launch\s|close\s|minimize\s|"
     r"maximize\s|play\s|stop\s|pause\s|remind\s|add\s|show\s|list\s|find\s|search\s|set\s|remember\s|forget\s)",
@@ -68,6 +90,11 @@ class WorkingMemory:
         self.last_summary: str = ""
         self.open_clarifications: dict[str, OpenClarification] = {}
         self.pending_confirmations: list[str] = []
+        self.last_browser: str | None = None
+        self.active_tabs: deque[dict[str, str]] = deque(maxlen=8)
+        self.last_media_app: str | None = None
+        self.last_completed_task: str = ""
+        self.user_corrections: deque[dict[str, str]] = deque(maxlen=6)
 
     def clear(self) -> None:
         with self._lock:
@@ -82,6 +109,11 @@ class WorkingMemory:
             self.last_summary = ""
             self.open_clarifications.clear()
             self.pending_confirmations.clear()
+            self.last_browser = None
+            self.active_tabs.clear()
+            self.last_media_app = None
+            self.last_completed_task = ""
+            self.user_corrections.clear()
 
     def touch_app(self, app_name: str) -> None:
         cleaned = (app_name or "").strip().lower()
@@ -144,9 +176,33 @@ class WorkingMemory:
                 app = m_open.group(1).strip(" .!?")
         if app:
             self.touch_app(app)
+            low_app = app.lower()
+            if any(b in low_app for b in ("brave", "chrome", "edge", "msedge", "firefox")):
+                self.last_browser = low_app
+            elif "spotify" in low_app:
+                self.last_media_app = "spotify"
 
         if tr.task in {"open_url", "browser_action"}:
-            self.touch_app("browser")
+            self.touch_app(str(data.get("browser") or "browser"))
+            b_name = str(data.get("browser") or "").strip().lower()
+            if b_name:
+                self.last_browser = b_name
+            elif not self.last_browser:
+                self.last_browser = "browser"
+            if data.get("url") or data.get("query"):
+                self.active_tabs.append(
+                    {
+                        "browser": self.last_browser or "browser",
+                        "query": str(data.get("query") or ""),
+                        "url": str(data.get("url") or ""),
+                    }
+                )
+
+        if tr.task in {"spotify_control", "music_control"}:
+            self.last_media_app = "spotify" if tr.task == "spotify_control" else (self.last_media_app or "music")
+
+        if tr.ok and tr.status == "executed":
+            self.last_completed_task = f"{tr.task}: {tr.message[:120]}"
 
         if data.get("path"):
             self.touch_document(str(data["path"]), title=str(data.get("name") or ""), content_hint=tr.message)
@@ -185,16 +241,72 @@ class WorkingMemory:
         return False
 
     def resolve_references(self, text: str, main_project: str = "") -> tuple[str, dict[str, str]]:
-        """Resolve contextual references ('it', 'that', 'first result', 'this file', 'previous task')."""
+        """Resolve contextual references ('it', 'that', 'same tab', 'next one', 'browser you just opened', corrections)."""
         cleaned = text.strip()
         meta: dict[str, str] = {}
         with self._lock:
             last_app = self.referenced_apps[-1] if self.referenced_apps else None
+            last_browser = self.last_browser
+            if not last_browser:
+                for cand in reversed(self.referenced_apps):
+                    if any(b in cand for b in ("brave", "chrome", "edge", "msedge", "firefox", "browser")):
+                        last_browser = cand
+                        break
+            last_media = self.last_media_app
             last_doc = self.referenced_documents[-1] if self.referenced_documents else None
             web_hits = list(self.last_web_hits)
             last_task = self.previous_tool_results[-1] if self.previous_tool_results else None
             last_reply = self.last_assistant_reply
             last_summary = self.last_summary
+            active_tabs = list(self.active_tabs)
+
+        # User corrections ("Nahi, Spotify band karke YouTube kholo")
+        m_corr = _CORRECTION_PREFIX_RE.match(cleaned)
+        if m_corr:
+            corrected_cmd = m_corr.group(1).strip()
+            with self._lock:
+                self.user_corrections.append({"raw": cleaned, "corrected": corrected_cmd})
+            meta["reference"] = "user_correction"
+            meta["original_text"] = cleaned
+            cleaned = corrected_cmd
+
+        # "Play the next one." / "Previous one"
+        if _NEXT_ONE_RE.match(cleaned):
+            meta["reference"] = "media_next"
+            meta["media_app"] = last_media or ("spotify" if last_app == "spotify" else "music")
+            return "__plan_intent__:media_next", meta
+        if _PREV_ONE_RE.match(cleaned):
+            meta["reference"] = "media_prev"
+            meta["media_app"] = last_media or ("spotify" if last_app == "spotify" else "music")
+            return "__plan_intent__:media_prev", meta
+
+        # "Close the browser you just opened."
+        m_rb = _RECENT_BROWSER_WIN_RE.match(cleaned)
+        if m_rb:
+            verb = m_rb.group(1).strip().lower()
+            if last_browser:
+                target_b = "chrome" if last_browser == "browser" else last_browser
+                meta["resolved_app"] = target_b
+                meta["reference"] = "last_browser"
+                return f"{verb} {target_b}", meta
+            meta["reference"] = "missing_recent_browser"
+            return "__clarify__:I don't see a recently opened browser in this session. Which browser window should I act on?", meta
+
+        # "Search for something else in the same tab." / "Search Python in the same tab."
+        m_same = _SAME_TAB_SEARCH_RE.match(cleaned)
+        if m_same:
+            q = m_same.group(1).strip(" .!?")
+            if q.lower() in _VAGUE_SEARCH_TERMS or len(q) < 2:
+                meta["reference"] = "clarify_search_query"
+                return "__clarify__:What topic would you like me to search for in that tab?", meta
+            target_b = last_browser or (active_tabs[-1]["browser"] if active_tabs else "brave")
+            if target_b == "browser":
+                target_b = "brave"
+            meta["reference"] = "same_tab_search"
+            meta["resolved_browser"] = target_b
+            meta["search_query"] = q
+            meta["same_tab"] = "true"
+            return f"search for {q} in {target_b} in the same tab", meta
 
         # "Search robotics in it" -> after opening Chrome / browser
         m_search_it = _SEARCH_IN_IT_RE.match(cleaned)
@@ -278,6 +390,15 @@ class WorkingMemory:
             if self.referenced_documents:
                 docs = [f"{d['title']} ({d['path']})" for d in list(self.referenced_documents)[-3:]]
                 parts.append("Referenced files: " + "; ".join(docs))
+            if self.last_browser:
+                parts.append(f"Last browser: {self.last_browser}")
+            if self.last_media_app:
+                parts.append(f"Last media app: {self.last_media_app}")
+            if self.active_tabs:
+                tab = self.active_tabs[-1]
+                parts.append(f"Active tab: {tab.get('browser', '')} -> {tab.get('query') or tab.get('url')}")
+            if self.last_completed_task:
+                parts.append(f"Last completed task: {self.last_completed_task}")
             if self.previous_tool_results:
                 last = self.previous_tool_results[-1]
                 parts.append(f"Last tool result: {last['task']} [{last['status']}] -> {last['message'][:140]}")

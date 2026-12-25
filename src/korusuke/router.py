@@ -16,11 +16,12 @@ from korusuke.core.mode_selector import (
     is_informational_question,
     select_cognitive_mode,
 )
+from korusuke.core.planner import GoalPlanner, PlanLifecycleState
 from korusuke.core.rag import LocalKnowledgeBase
 from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
-from korusuke.intents import OfflineIntentEngine
+from korusuke.intents import OfflineIntentEngine, is_multi_action_or_contextual
 from korusuke.memory import MemoryManager
 from korusuke.models import Emotion, TaskCommand, TaskName, TaskResult, ToolCallProposal, TurnResult
 from korusuke.privacy import PrivacyGuard
@@ -83,6 +84,7 @@ class HybridIntelligenceRouter:
         event_bus: EventBus | None = None,
         knowledge_base: LocalKnowledgeBase | None = None,
         feedback: FeedbackManager | None = None,
+        planner: GoalPlanner | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -99,6 +101,7 @@ class HybridIntelligenceRouter:
         self._bus = event_bus
         self.knowledge_base = knowledge_base
         self.feedback = feedback
+        self.planner = planner
         self.last_mode: CognitiveMode = CognitiveMode.FAST
 
     def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
@@ -130,12 +133,59 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
-        # Resolve working-memory references ('it', 'that', 'first result', 'this file', etc.)
+        # Resolve working-memory references ('it', 'that', 'first result', 'same tab', 'next one', corrections)
         main_p = self.memory.get_main_project()
         cleaned, ref_meta = self.working_memory.resolve_references(
             raw_input,
             main_project=main_p["name"] if main_p else "",
         )
+        if cleaned.startswith("__clarify__:"):
+            clar_msg = cleaned.split(":", 1)[1].strip()
+            self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=raw_input, reply=clar_msg, emotion=Emotion.CONFUSED, provider="working_memory", route="clarification"),
+                CognitiveMode.CLARIFICATION,
+            )
+
+        if ref_meta.get("reference") in {"media_next", "media_prev"}:
+            m_act = "next" if ref_meta["reference"] == "media_next" else "prev"
+            m_app = ref_meta.get("media_app", "music")
+            proposal = (
+                ToolCallProposal(tool="spotify_control", args={"action": m_app if False else m_act})
+                if m_app == "spotify"
+                else ToolCallProposal(tool="music_control", args={"action": m_act})
+            )
+            res = self.tools.execute_tool_call(proposal, source="user")
+            emo = Emotion.TASK_COMPLETE if res.ok else Emotion.CONCERNED
+            self.emotion.set_emotion(emo, duration_seconds=8.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=raw_input, reply=res.message, emotion=emo, task_results=[res], provider="working_memory", route="context_media"),
+                CognitiveMode.ACTION,
+            )
+
+        if ref_meta.get("reference") == "same_tab_search":
+            res = self.tools.execute_tool_call(
+                ToolCallProposal(
+                    tool="browser_action",
+                    args={
+                        "action": "search",
+                        "browser": ref_meta.get("resolved_browser", "brave"),
+                        "query": ref_meta.get("search_query", ""),
+                        "same_tab": True,
+                    },
+                ),
+                source="user",
+            )
+            emo = Emotion.TASK_COMPLETE if res.ok else Emotion.CONCERNED
+            self.emotion.set_emotion(emo, duration_seconds=8.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=raw_input, reply=res.message, emotion=emo, task_results=[res], provider="working_memory", route="context_browser"),
+                CognitiveMode.ACTION,
+            )
+
         if ref_meta.get("resolved_url") and ref_meta.get("reference") == "first_result":
             res = self.tools.execute_tool_call(
                 ToolCallProposal(tool="open_url", args={"url": ref_meta["resolved_url"]}),
@@ -297,6 +347,81 @@ class HybridIntelligenceRouter:
                 TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.IDLE, task_results=[res], provider="memory", route="memory"),
                 CognitiveMode.FAST,
             )
+
+        # 2.5 Multi-step / compound / Hinglish correction commands -> Structured GoalPlanner
+        if (
+            self.planner is not None
+            and not is_informational_question(cleaned)
+            and (is_multi_action_or_contextual(cleaned) or ref_meta.get("reference") == "user_correction")
+        ):
+            plan = self.planner.build_compound_plan(cleaned, working_memory=self.working_memory)
+            if plan is None:
+                plan = self.planner.plan_from_llm(cleaned, self.conversation, working_memory=self.working_memory)
+            if plan is not None:
+                if plan.clarification_prompt:
+                    self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=plan.clarification_prompt,
+                            emotion=Emotion.CONFUSED,
+                            provider="planner",
+                            route="clarification",
+                        ),
+                        CognitiveMode.CLARIFICATION,
+                    )
+                if on_tool_phase is not None:
+                    on_tool_phase()
+                executed = self.planner.execute_plan(
+                    plan,
+                    cancel_event=cancel_event,
+                    on_progress=on_progress,
+                    approved=not any(s.requires_approval for s in plan.steps),
+                )
+                step_results = [executed.step_results[s.id] for s in executed.steps if s.id in executed.step_results]
+                pending_ids = [r.confirmation_id for r in step_results if r.confirmation_id]
+                if executed.clarification_prompt and not step_results:
+                    # Handle consequential step requiring confirmation explicitly via tool_registry confirmation queue
+                    req_step = next((s for s in executed.steps if s.requires_approval), executed.steps[0])
+                    conf_res = self.tools.execute_tool_call(
+                        ToolCallProposal(tool=req_step.tool, args=req_step.args),
+                        source="user",
+                    )
+                    self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=conf_res.message or executed.clarification_prompt,
+                            emotion=Emotion.CONCERNED,
+                            task_results=[conf_res],
+                            provider="planner",
+                            route="confirmation_required",
+                            pending_confirmations=[conf_res.confirmation_id] if conf_res.confirmation_id else [],
+                        ),
+                        CognitiveMode.ACTION,
+                    )
+                summary_reply = self.planner.format_plan_outcome(executed)
+                emo = (
+                    Emotion.TASK_COMPLETE
+                    if executed.state == PlanLifecycleState.COMPLETED
+                    else (Emotion.CONCERNED if executed.state == PlanLifecycleState.PARTIAL else Emotion.ERROR)
+                )
+                self.emotion.set_emotion(emo, duration_seconds=10.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=summary_reply,
+                        emotion=emo,
+                        task_results=step_results,
+                        provider="planner",
+                        route="multistep_plan",
+                        pending_confirmations=pending_ids,
+                    ),
+                    CognitiveMode.ACTION,
+                )
 
         # 3. Deterministic offline intent engine (bypassed automatically for informational/hypothetical questions!)
         intent = None if is_informational_question(cleaned) else self.intents.match(cleaned)

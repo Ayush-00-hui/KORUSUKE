@@ -340,6 +340,7 @@ class RobotController:
             event_bus=self.event_bus,
             knowledge_base=self.knowledge_base,
             feedback=self.feedback,
+            planner=self.planner,
         )
         self.intent_router = IntentRouter(self.router)
         self.cognitive_engine = CognitiveEngine(
