@@ -299,8 +299,14 @@ class ConversationEngine:
                     f"Use '/consent {pending.id}' or '/deny {pending.id}'."
                 )
             else:
-                # Section 9: LLM-proposed memory updates are stored as unconfirmed candidates, never auto-promoted as user-confirmed facts.
-                self._memory.save_info(update.key, safe_val, source="ai", verified=False)
+                # Section 9: User-stated values are confirmed; ungrounded LLM assumptions remain verified=False.
+                user_stated = update.value.strip().lower() in clean_text.lower()
+                self._memory.save_info(
+                    update.key,
+                    safe_val,
+                    source="user_via_llm" if user_stated else "ai",
+                    verified=user_stated,
+                )
 
         # Execute validated commands and structured tool calls (bounded, untrusted AI source).
         task_results: list[TaskResult] = []
