@@ -120,7 +120,7 @@ class LocalKnowledgeBase:
     def index_approved_documents(self, max_files: int = 60, max_file_bytes: int = 2_000_000) -> int:
         """Index permitted text/markdown/docx/pdf files within approved directories only."""
         indexed_files = 0
-        for root in self.file_assistant.approved_dirs:
+        for root in self.file_assistant.approved_roots:
             if not root.exists():
                 continue
             try:
@@ -132,7 +132,7 @@ class LocalKnowledgeBase:
                     break
                 if not p.is_file() or p.suffix.lower() not in RAG_EXTENSIONS:
                     continue
-                if _is_forbidden_path(p) or not self.file_assistant.is_allowed_path(p):
+                if not self.file_assistant.is_within_scope(p)[0]:
                     continue
                 try:
                     st = p.stat()
@@ -212,7 +212,12 @@ class LocalKnowledgeBase:
         max_total_chars: int = 2200,
     ) -> list[RetrievedDocChunk]:
         """Hybrid FTS5 + Unicode token + trigram RAG retrieval returning sanitized untrusted citations."""
-        q_tokens = _tokenize(question)
+        _stopwords = frozenset({
+            "explain", "summarize", "from", "my", "the", "a", "an", "in", "on", "of", "for", "to", "about",
+            "what", "is", "are", "tell", "me", "please", "notes", "note", "document", "documents", "docs", "file", "files",
+        })
+        raw_tokens = _tokenize(question)
+        q_tokens = {t for t in raw_tokens if t not in _stopwords} or raw_tokens
         with self.memory._lock:
             rows = self.memory._conn.execute(
                 "SELECT id, doc_path, title, page_num, section, chunk_text FROM doc_chunks"

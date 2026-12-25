@@ -28,7 +28,7 @@ from korusuke.privacy import redact_secrets
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_TOKEN_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~।॥]+", re.UNICODE)
 CURRENT_SCHEMA_VERSION = 2
 MEMORY_CATEGORIES = ("episodic", "semantic", "procedural", "preference", "project")
 
