@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import threading
@@ -65,13 +67,20 @@ PROHIBITED_COMMAND_NAMES: frozenset[str] = frozenset(
 
 @dataclass
 class PendingAction:
-    """User-confirmed action awaiting explicit `/confirm <id>` or `/cancel <id>`."""
+    """User-confirmed action awaiting explicit `/confirm <id>` or `/cancel <id>` (parameter & session bound)."""
 
     id: str
     command: TaskCommand
     summary: str
+    session_id: str = ""
+    action_hash: str = ""
     created_at: float = field(default_factory=time.monotonic)
     expires_at: float = field(default_factory=lambda: time.monotonic() + 180.0)
+
+
+def compute_action_hash(name: str, args: dict[str, Any], session_id: str = "") -> str:
+    payload = json.dumps({"name": name, "args": args, "session_id": session_id}, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -97,7 +106,9 @@ class PermissionPolicy:
         self._approved_apps: set[str] = {a.lower() for a in (approved_apps or set())}
         self._ttl = max(10.0, confirmation_ttl_seconds)
         self._max_pending = max(1, max_pending)
+        self._session_id = uuid.uuid4().hex[:10]
         self._pending: dict[str, PendingAction] = {}
+        self._consumed_ids: set[str] = set()
         self._lock = threading.RLock()
 
     def classify(self, task_name: TaskName | str) -> PermissionLevel:
@@ -269,21 +280,36 @@ class PermissionPolicy:
             cid = uuid.uuid4().hex[:6]
             now = time.monotonic()
             safe_cmd = TaskCommand(name=command.name, args=dict(sanitized_args), source="user")
+            ahash = compute_action_hash(command.name.value, safe_cmd.args, self._session_id)
             action = PendingAction(
                 id=cid,
                 command=safe_cmd,
                 summary=summary,
+                session_id=self._session_id,
+                action_hash=ahash,
                 created_at=now,
                 expires_at=now + self._ttl,
             )
             self._pending[cid] = action
-            logger.info("Queued confirmation [%s] for %s: %s", cid, command.name.value, summary)
+            logger.info("Queued confirmation [%s] hash=%s for %s: %s", cid, ahash, command.name.value, summary)
             return action
 
     def pop_confirmation(self, confirmation_id: str) -> PendingAction | None:
+        key = confirmation_id.strip().lower()
         with self._lock:
             self._prune_expired_locked()
-            return self._pending.pop(confirmation_id.strip().lower(), None)
+            if key in self._consumed_ids:
+                return None
+            item = self._pending.pop(key, None)
+            if item is None:
+                return None
+            if item.session_id and item.session_id != self._session_id:
+                return None
+            expected_hash = compute_action_hash(item.command.name.value, item.command.args, item.session_id)
+            if item.action_hash and item.action_hash != expected_hash:
+                return None
+            self._consumed_ids.add(key)
+            return item
 
     def list_pending(self) -> list[PendingAction]:
         with self._lock:

@@ -31,11 +31,13 @@ from korusuke.core.cognitive_engine import CognitiveEngine, IntentRouter
 from korusuke.core.commands import SlashCommandDispatcher
 from korusuke.core.context import ContextManager
 from korusuke.core.event_bus import EventBus, EventTopics
+from korusuke.core.feedback import FeedbackManager
 from korusuke.core.memory_service import MemoryService
 from korusuke.core.perception import PerceptionManager
 from korusuke.core.permissions import PermissionManager
 from korusuke.core.personality_manager import PersonalityManager
 from korusuke.core.planner import GoalPlanner
+from korusuke.core.rag import LocalKnowledgeBase
 from korusuke.core.task_executor import TaskExecutor
 from korusuke.core.verifier import ActionVerifier
 from korusuke.core.working_memory import WorkingMemory
@@ -165,6 +167,8 @@ class RobotController:
             app_catalog=self.app_catalog,
         )
         self.local_file_assistant = ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None)
+        self.knowledge_base = LocalKnowledgeBase(self.memory, self.local_file_assistant)
+        self.feedback = FeedbackManager(self.memory, opt_in_dataset=False)
         self.uia_controller = WindowsUIAController()
 
         email_provider = (
@@ -242,6 +246,8 @@ class RobotController:
             policy=self.tasks.policy,
             local_executor=lambda cmd: self.executor.execute_task(cmd, user_confirmed=False),
             agent_executor=self._workflow_agent_execute,
+            emergency_check=lambda: self.permissions.is_emergency_stopped,
+            permission_check=self.permissions.can_run_tool,
         )
         self.planner = GoalPlanner(
             workflow_runner=self.workflows,
@@ -323,6 +329,8 @@ class RobotController:
             task_executor=lambda cmd: self.executor.execute_task(cmd, user_confirmed=False),
             working_memory=self.working_memory,
             event_bus=self.event_bus,
+            knowledge_base=self.knowledge_base,
+            feedback=self.feedback,
         )
         self.intent_router = IntentRouter(self.router)
         self.cognitive_engine = CognitiveEngine(

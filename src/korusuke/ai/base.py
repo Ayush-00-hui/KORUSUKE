@@ -50,6 +50,7 @@ class AIContext:
     working_memory_context: str = ""
     tools_description: str = ""
     tool_schemas: list[dict[str, Any]] = field(default_factory=list)
+    allow_tools: bool = True
     on_token: TokenCallback | None = None
     cancel_event: threading.Event | None = None
 

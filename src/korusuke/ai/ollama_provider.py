@@ -225,7 +225,7 @@ class OllamaProvider(AIProvider):
         raise last_exc
 
     def _generate_sync(self, context: AIContext) -> AIResponse:
-        use_native_tools = bool(context.tool_schemas)
+        use_native_tools = bool(context.tool_schemas and context.allow_tools)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._build_messages(context),
@@ -283,7 +283,7 @@ class OllamaProvider(AIProvider):
         with self._lock:
             self._active_cancel = ev
 
-        use_native_tools = bool(context.tool_schemas)
+        use_native_tools = bool(context.tool_schemas and context.allow_tools)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._build_messages(context),

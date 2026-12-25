@@ -10,11 +10,13 @@ from typing import Callable
 from korusuke.ai.base import TokenCallback
 from korusuke.conversation import ConversationEngine
 from korusuke.core.event_bus import EventBus, EventTopics
+from korusuke.core.feedback import FeedbackManager
 from korusuke.core.mode_selector import (
     CognitiveMode,
     is_informational_question,
     select_cognitive_mode,
 )
+from korusuke.core.rag import LocalKnowledgeBase
 from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
@@ -53,6 +55,12 @@ _CURRENT_INFO_RE = re.compile(
     r"\b(?:latest\s+news|current\s+(?:price|weather|score|version)|today'?s\s+news|who\s+won)\b",
     re.IGNORECASE,
 )
+_RAG_DOC_QUERY_RE = re.compile(
+    r"\b(?:from\s+my\s+(?:[a-z0-9_ -]{0,24}\s+)?(?:notes|documents?|docs|pdf|files?)|"
+    r"in\s+my\s+(?:[a-z0-9_ -]{0,24}\s+)?(?:notes|documents?|docs|pdf|files?)|"
+    r"explain\s+(?:unit|chapter|module|section)\s+\d+)\b",
+    re.IGNORECASE,
+)
 
 
 class HybridIntelligenceRouter:
@@ -73,6 +81,8 @@ class HybridIntelligenceRouter:
         task_executor: Callable[[TaskCommand], TaskResult] | None = None,
         working_memory: WorkingMemory | None = None,
         event_bus: EventBus | None = None,
+        knowledge_base: LocalKnowledgeBase | None = None,
+        feedback: FeedbackManager | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -87,6 +97,8 @@ class HybridIntelligenceRouter:
         self._exec_task = task_executor or (lambda cmd: self.tools.tasks.execute(cmd, user_confirmed=False))
         self.working_memory = working_memory or WorkingMemory()
         self._bus = event_bus
+        self.knowledge_base = knowledge_base
+        self.feedback = feedback
         self.last_mode: CognitiveMode = CognitiveMode.FAST
 
     def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
@@ -143,6 +155,24 @@ class HybridIntelligenceRouter:
                 ),
                 CognitiveMode.ACTION,
             )
+
+        # 0.5 Experience-based feedback / preference learning (never modifies LLM weights or creates tools)
+        if self.feedback is not None:
+            last_tools = [str(r.get("task", "")) for r in list(self.working_memory.previous_tool_results)[-3:]]
+            fb = self.feedback.handle_user_feedback(
+                cleaned,
+                last_user_request=self.working_memory.current_topic,
+                last_model_response=self.working_memory.last_assistant_reply,
+                last_tools=last_tools,
+            )
+            if fb.handled:
+                emo = Emotion.HAPPY if fb.kind in {"preference", "workflow_rule"} else Emotion.CONCERNED
+                self.emotion.set_emotion(emo, duration_seconds=8.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=cleaned, reply=fb.reply, emotion=emo, provider="feedback", route="feedback"),
+                    CognitiveMode.FAST,
+                )
 
         # 1. User-defined routine fast-path (cycle- & depth-protected)
         routine = self.memory.get_routine(cleaned)
@@ -394,6 +424,7 @@ class HybridIntelligenceRouter:
                         on_token=on_token,
                         cancel_event=cancel_event,
                         on_tool_phase=on_tool_phase,
+                        allow_tools=False,
                     )
                     synth.sources = sources
                     synth.task_results = [res] + list(synth.task_results)
@@ -418,6 +449,56 @@ class HybridIntelligenceRouter:
                 raw_input,
                 TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.CONCERNED, task_results=[res], provider="web", route="web_failed"),
                 CognitiveMode.OFFLINE,
+            )
+
+        # 4.5 Local Approved Document RAG ("explain unit 3 from my DBMS notes")
+        if self.knowledge_base is not None and _RAG_DOC_QUERY_RE.search(cleaned):
+            if on_progress:
+                on_progress("Searching approved local documents...")
+            chunks = self.knowledge_base.query(cleaned, top_k=4)
+            if not chunks:
+                self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="I couldn't find any matching content in your approved documents.",
+                        emotion=Emotion.CONFUSED,
+                        provider="rag",
+                        route="rag_empty",
+                    ),
+                    CognitiveMode.OFFLINE,
+                )
+            cited = LocalKnowledgeBase.format_citations(chunks)
+            doc_sources = [{"title": f"{c.title} ({('p.' + str(c.page_num)) if c.page_num else (c.section or 'excerpt')})", "url": c.doc_path} for c in chunks]
+            for c in chunks:
+                self.working_memory.touch_document(c.doc_path, title=c.title, content_hint=c.text[:200])
+            ok_prov, _ = self.conversation.provider.health_check()
+            if ok_prov and self.conversation.provider_name != "mock":
+                if on_tool_phase is not None:
+                    on_tool_phase()
+                synth = self.conversation.process_turn(
+                    f"Question: {cleaned}\n\n{cited}\n\nExplain clearly using ONLY the cited document excerpts above and mention source title/page.",
+                    on_token=on_token,
+                    cancel_event=cancel_event,
+                    on_tool_phase=on_tool_phase,
+                    allow_tools=False,
+                )
+                synth.sources = doc_sources
+                synth.route = "rag_llm"
+                return self._finalize_turn(raw_input, synth, CognitiveMode.REASONING)
+            self.emotion.set_emotion(Emotion.CURIOUS, duration_seconds=10.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply="\n".join([f"From {c.title}: {c.text[:350]}" for c in chunks]),
+                    emotion=Emotion.CURIOUS,
+                    provider="rag",
+                    route="rag_offline",
+                    sources=doc_sources,
+                ),
+                CognitiveMode.REASONING,
             )
 
         # 5. Select Cognitive Mode for LLM Turn (CONVERSATION / REASONING / OFFLINE / ACTION)

@@ -99,7 +99,11 @@ class DesktopExecutionService:
         return self._ctrl.agent_client.status_label()
 
     def emergency_stop(self):
+        self._ctrl.permissions.activate_emergency_stop(reason="service")
         return self._ctrl.agent_client.emergency_stop()
+
+    def is_emergency_stopped(self) -> bool:
+        return self._ctrl.permissions.is_emergency_stopped or self._ctrl.agent_client.status_label() == "stop"
 
 
 def create_intelligence_api(controller: RobotController):

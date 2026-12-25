@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import re
 import threading
 import time
 import urllib.parse
@@ -37,12 +40,20 @@ class ToolSpec:
     permission: PermissionLevel
 
 
+_SENSITIVE_UIA_TARGET_RE = re.compile(
+    r"\b(send|pay|purchase|checkout|transfer|allow|grant|uac|admin|password|pin|delete\s+account|security\s+settings)\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass
 class PendingPCToolConfirmation:
     id: str
     tool: str
     args: dict[str, Any]
     summary: str
+    session_id: str = ""
+    action_hash: str = ""
     created_at: float = field(default_factory=time.monotonic)
     expires_at: float = field(default_factory=lambda: time.monotonic() + 180.0)
 
@@ -87,7 +98,9 @@ class ToolRegistry:
         self.permission_profile = permission_profile
         self.disabled_tools: set[str] = {t.lower() for t in (disabled_tools or set())}
         self._emergency_check = emergency_check or (lambda: False)
+        self._session_id = uuid.uuid4().hex[:10]
         self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
+        self._consumed_pc_ids: set[str] = set()
         self._lock = threading.RLock()
 
     def list_specs(self) -> list[ToolSpec]:
@@ -170,13 +183,29 @@ class ToolRegistry:
             )
         return schemas
 
+    @staticmethod
+    def _pc_hash(tool: str, args: dict[str, Any], session_id: str) -> str:
+        clean_args = {k: v for k, v in args.items() if k not in {"confirmed", "approved", "bypass_policy"}}
+        raw = json.dumps({"tool": tool, "args": clean_args, "session_id": session_id}, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
     def _enqueue_pc_confirmation(self, tool: str, args: dict[str, Any], summary: str) -> PendingPCToolConfirmation:
         with self._lock:
             now = time.monotonic()
             for k in [k for k, v in self._pc_pending.items() if v.expires_at <= now]:
                 del self._pc_pending[k]
             cid = uuid.uuid4().hex[:6]
-            entry = PendingPCToolConfirmation(id=cid, tool=tool, args=dict(args), summary=summary, created_at=now, expires_at=now + 180.0)
+            clean_args = {k: v for k, v in args.items() if k not in {"confirmed", "approved", "bypass_policy"}}
+            entry = PendingPCToolConfirmation(
+                id=cid,
+                tool=tool,
+                args=clean_args,
+                summary=summary,
+                session_id=self._session_id,
+                action_hash=self._pc_hash(tool, clean_args, self._session_id),
+                created_at=now,
+                expires_at=now + 180.0,
+            )
             self._pc_pending[cid] = entry
             return entry
 
@@ -188,13 +217,21 @@ class ToolRegistry:
             return list(self._pc_pending.values())
 
     def confirm_pc_action(self, cid: str) -> TaskResult | None:
+        key = cid.strip().lower()
         with self._lock:
             now = time.monotonic()
             for k in [k for k, v in self._pc_pending.items() if v.expires_at <= now]:
                 del self._pc_pending[k]
-            item = self._pc_pending.pop(cid.strip().lower(), None)
-        if item is None:
-            return None
+            if key in self._consumed_pc_ids:
+                return None
+            item = self._pc_pending.pop(key, None)
+            if item is None:
+                return None
+            if item.session_id and item.session_id != self._session_id:
+                return None
+            if item.action_hash and item.action_hash != self._pc_hash(item.tool, item.args, item.session_id):
+                return None
+            self._consumed_pc_ids.add(key)
         args = dict(item.args)
         args["confirmed"] = True
         return self.execute_tool_call(ToolCallProposal(tool=item.tool, args=args), source="user", _user_confirmed=True)
@@ -272,11 +309,11 @@ class ToolRegistry:
             "system_volume": lambda a, s, c: self._exec_system_volume(a, s),
             "system_control": self._exec_system_control,
             "power_control": self._exec_power_control,
-            "uia_action": lambda a, s, c: self._exec_uia_action(a, s),
-            "uia_inspect": lambda a, s, c: self._exec_uia_action({**a, "action": "inspect"}, s),
-            "uia_click": lambda a, s, c: self._exec_uia_action({**a, "action": "click"}, s),
-            "uia_type": lambda a, s, c: self._exec_uia_action({**a, "action": "type"}, s),
-            "uia_scroll": lambda a, s, c: self._exec_uia_action({**a, "action": "scroll"}, s),
+            "uia_action": lambda a, s, c: self._exec_uia_action(a, s, user_confirmed=c),
+            "uia_inspect": lambda a, s, c: self._exec_uia_action({**a, "action": "inspect"}, s, user_confirmed=c),
+            "uia_click": lambda a, s, c: self._exec_uia_action({**a, "action": "click"}, s, user_confirmed=c),
+            "uia_type": lambda a, s, c: self._exec_uia_action({**a, "action": "type"}, s, user_confirmed=c),
+            "uia_scroll": lambda a, s, c: self._exec_uia_action({**a, "action": "scroll"}, s, user_confirmed=c),
             "browser_action": lambda a, s, c: self._exec_browser_action(a),
             "todo_add": lambda a, s, c: self._exec_todo_add(a, s),
             "todo_list": lambda a, s, c: self._exec_todo_list(a, s),
@@ -500,26 +537,59 @@ class ToolRegistry:
             )
         return TaskResult(ok=ok, task="power_control", status="executed" if ok else "failed", message=msg)
 
-    def _exec_uia_action(self, args: dict[str, Any], source: str) -> TaskResult:
+    def _exec_uia_action(self, args: dict[str, Any], source: str, user_confirmed: bool = False) -> TaskResult:
         action = str(args.get("action") or "inspect").strip().lower()
         wq = str(args.get("window") or "").strip()
+        target_label = " ".join(
+            [str(args.get("element") or ""), str(args.get("text") or ""), str(args.get("path") or "")]
+        )
+        # Prevent GUI automation from bypassing messaging/financial/security confirmations.
+        if action in {"click", "type", "menu"} and _SENSITIVE_UIA_TARGET_RE.search(target_label) and not user_confirmed:
+            p = self._enqueue_pc_confirmation(
+                "uia_action",
+                args,
+                f"GUI {action} on sensitive target '{target_label.strip()[:50]}'",
+            )
+            return TaskResult(
+                ok=False,
+                task="uia_action",
+                status="pending_confirmation",
+                permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                confirmation_id=p.id,
+                message=f"Sensitive UI target requires confirmation. Run '/confirm {p.id}' or '/cancel {p.id}'.",
+            )
+
         if action == "inspect":
             ok, msg, els = self._uia.inspect_window(wq, max_elements=int(args.get("limit", 28)))
             return TaskResult(ok=ok, task="uia_action", permission=PermissionLevel.READ_ONLY, status="executed" if ok else "failed", message=msg, data={"elements": els})
+
+        # Observe -> validated action -> fresh observation loop for mutating UI actions.
+        before_ok, _, before_els = self._uia.inspect_window(wq, max_elements=15)
         if action == "click":
             ok, msg = self._uia.click_element(wq, str(args.get("element") or ""), args.get("control_type"))
-            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
-        if action == "type":
+        elif action == "type":
             ok, msg = self._uia.type_text(wq, str(args.get("element") or ""), str(args.get("text") or ""))
-            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
-        if action == "menu":
+        elif action == "menu":
             path = args.get("path") or []
             ok, msg = self._uia.navigate_menu(wq, [str(x) for x in path])
-            return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
-        if action == "scroll":
+        elif action == "scroll":
             ok, msg = self._uia.scroll(wq, str(args.get("direction") or "down"), int(args.get("amount", 3)))
             return TaskResult(ok=ok, task="uia_action", status="executed" if ok else "failed", message=msg)
-        return TaskResult(ok=False, task="uia_action", status="rejected", message=f"Unknown uia_action '{action}'.")
+        else:
+            return TaskResult(ok=False, task="uia_action", status="rejected", message=f"Unknown uia_action '{action}'.")
+
+        after_ok, _, after_els = self._uia.inspect_window(wq, max_elements=15)
+        return TaskResult(
+            ok=ok,
+            task="uia_action",
+            status="executed" if ok else "failed",
+            message=msg,
+            data={
+                "before_count": len(before_els) if before_ok else 0,
+                "after_count": len(after_els) if after_ok else 0,
+                "verified_post_observation": bool(after_ok),
+            },
+        )
 
     def _exec_open_project(self, args: dict[str, Any], source: str) -> TaskResult:
         proj = str(args.get("project") or args.get("name") or "").strip().lower()

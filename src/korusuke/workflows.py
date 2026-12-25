@@ -75,14 +75,31 @@ class WorkflowRunner:
         policy: PermissionPolicy,
         local_executor: LocalExecutor,
         agent_executor: AgentExecutor,
+        *,
+        emergency_check: Callable[[], bool] | None = None,
+        permission_check: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         self._policy = policy
         self._local_exec = local_executor
         self._agent_exec = agent_executor
+        self._emergency_check = emergency_check or (lambda: False)
+        self._permission_check = permission_check
 
     def run(self, workflow_name: str, steps: list[WorkflowStep]) -> WorkflowResult:
         result = WorkflowResult(workflow_name=workflow_name)
         for idx, step in enumerate(steps[: self.MAX_STEPS], start=1):
+            if self._emergency_check():
+                result.steps.append(
+                    WorkflowStepResult(
+                        index=idx,
+                        name=step.name,
+                        ok=False,
+                        status="emergency_stopped",
+                        permission=PermissionLevel.PROHIBITED,
+                        message="Emergency stop is active.",
+                    )
+                )
+                break
             if step.target == "local":
                 cmd_name = step.command if isinstance(step.command, TaskName) else None
                 if cmd_name is None:
@@ -97,6 +114,20 @@ class WorkflowRunner:
                         )
                     )
                     continue
+                if self._permission_check is not None:
+                    ok_perm, reason = self._permission_check(cmd_name.value)
+                    if not ok_perm:
+                        result.steps.append(
+                            WorkflowStepResult(
+                                index=idx,
+                                name=step.name,
+                                ok=False,
+                                status="rejected",
+                                permission=PermissionLevel.PROHIBITED,
+                                message=reason,
+                            )
+                        )
+                        continue
                 task_cmd = TaskCommand(name=cmd_name, args=step.args, source=step.source)
                 res = self._local_exec(task_cmd)
                 result.steps.append(
@@ -137,6 +168,20 @@ class WorkflowRunner:
                         )
                     )
                     continue
+                if self._permission_check is not None:
+                    ok_perm, reason = self._permission_check(agent_cmd.value)
+                    if not ok_perm:
+                        result.steps.append(
+                            WorkflowStepResult(
+                                index=idx,
+                                name=step.name,
+                                ok=False,
+                                status="rejected",
+                                permission=PermissionLevel.PROHIBITED,
+                                message=reason,
+                            )
+                        )
+                        continue
                 resp = self._agent_exec(agent_cmd, step.args, step.source)
                 result.steps.append(
                     WorkflowStepResult(

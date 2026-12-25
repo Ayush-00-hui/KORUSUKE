@@ -96,9 +96,30 @@ class PrivacyGuard:
     def should_log_conversations(self) -> bool:
         return bool(self.settings.log_conversations)
 
+    @staticmethod
+    def is_local_provider(provider_name: str) -> bool:
+        return (provider_name or "").strip().lower() in {"ollama", "llamacpp", "llama.cpp", "mock"}
+
     def can_share_memory_with(self, provider_name: str) -> bool:
         """Check explicit per-provider sharing policy; defaults to False for unknown/remote providers."""
         return bool(self.settings.provider_memory_sharing.get(provider_name.lower(), False))
+
+    def filter_history(self, provider_name: str, history: list) -> list:
+        """Withhold/redact conversation history from providers not permitted to receive personal context."""
+        if not self.can_share_memory_with(provider_name):
+            return []
+        out = []
+        for msg in history:
+            clean_c, _ = self.sanitize_text(msg.content)
+            out.append(msg.model_copy(update={"content": clean_c}) if hasattr(msg, "model_copy") else msg)
+        return out
+
+    def filter_text_context(self, provider_name: str, text: str) -> str:
+        """Apply consistent secret redaction & provider sharing gate to summaries, RAG, and working memory."""
+        if not text or not self.can_share_memory_with(provider_name):
+            return ""
+        clean, _ = self.sanitize_text(text)
+        return clean
 
     def filter_context_memory(
         self,

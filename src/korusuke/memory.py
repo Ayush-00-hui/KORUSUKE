@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
+import unicodedata
+import uuid
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,10 +24,13 @@ from korusuke.comms.models import (
     TodoTaskRecord,
 )
 from korusuke.models import ChatMessage, Emotion, ReminderRecord
+from korusuke.privacy import redact_secrets
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+CURRENT_SCHEMA_VERSION = 2
+MEMORY_CATEGORIES = ("episodic", "semantic", "procedural", "preference", "project")
 
 
 def _now_iso() -> str:
@@ -31,7 +38,31 @@ def _now_iso() -> str:
 
 
 def _tokenize(text: str) -> set[str]:
-    return {t for t in _TOKEN_RE.findall(text.lower()) if len(t) >= 2}
+    """Unicode-aware tokenization supporting English, Hinglish, and Devanagari Hindi."""
+    norm = unicodedata.normalize("NFKC", text or "").lower()
+    tokens: set[str] = set()
+    for t in _TOKEN_RE.findall(norm):
+        # Keep short non-ASCII tokens (e.g. Hindi) while skipping 1-char ASCII noise.
+        if len(t) >= 2 or any(ord(ch) > 127 for ch in t):
+            tokens.add(t)
+    return tokens
+
+
+def _trigram_cosine(a: str, b: str) -> float:
+    """Lightweight language-agnostic character trigram cosine similarity (no heavy model needed)."""
+    na = unicodedata.normalize("NFKC", (a or "").lower().strip())
+    nb = unicodedata.normalize("NFKC", (b or "").lower().strip())
+    if len(na) < 3 or len(nb) < 3:
+        return 0.0
+    ca = Counter(na[i : i + 3] for i in range(len(na) - 2))
+    cb = Counter(nb[i : i + 3] for i in range(len(nb) - 2))
+    common = set(ca.keys()) & set(cb.keys())
+    if not common:
+        return 0.0
+    dot = sum(ca[k] * cb[k] for k in common)
+    mag_a = math.sqrt(sum(v * v for v in ca.values()))
+    mag_b = math.sqrt(sum(v * v for v in cb.values()))
+    return dot / (mag_a * mag_b) if mag_a > 0 and mag_b > 0 else 0.0
 
 
 class MemoryManager:
@@ -164,8 +195,85 @@ class MemoryManager:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS long_term_memories (
+                    id TEXT PRIMARY KEY,
+                    category TEXT NOT NULL CHECK(category IN ('episodic', 'semantic', 'procedural', 'preference', 'project')),
+                    mem_key TEXT NOT NULL,
+                    mem_value TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'user',
+                    provenance TEXT NOT NULL DEFAULT 'explicit',
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    verified INTEGER NOT NULL DEFAULT 1,
+                    sensitivity TEXT NOT NULL DEFAULT 'internal',
+                    retention_days INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    superseded_by TEXT NOT NULL DEFAULT '',
+                    deleted_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS doc_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_path TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    page_num INTEGER NOT NULL DEFAULT 0,
+                    section TEXT NOT NULL DEFAULT '',
+                    chunk_text TEXT NOT NULL,
+                    mtime REAL NOT NULL DEFAULT 0.0,
+                    indexed_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS feedback_dataset (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_request TEXT NOT NULL,
+                    model_response TEXT NOT NULL,
+                    selected_tools TEXT NOT NULL DEFAULT '[]',
+                    verified_outcome TEXT NOT NULL DEFAULT '',
+                    user_correction TEXT NOT NULL DEFAULT '',
+                    expected_behavior TEXT NOT NULL DEFAULT '',
+                    opted_in INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+            self._fts_enabled = False
+            try:
+                self._conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                        mem_id UNINDEXED,
+                        category,
+                        mem_key,
+                        mem_value,
+                        tokenize = 'unicode61 remove_diacritics 2'
+                    );
+                    """
+                )
+                self._conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+                        chunk_id UNINDEXED,
+                        doc_path,
+                        title,
+                        section,
+                        chunk_text,
+                        tokenize = 'unicode61 remove_diacritics 2'
+                    );
+                    """
+                )
+                self._fts_enabled = True
+            except sqlite3.OperationalError:
+                self._fts_enabled = False
+
+            self._run_migrations_locked()
             cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reminders)").fetchall()}
             if "cancelled" not in cols:
                 self._conn.execute("ALTER TABLE reminders ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
@@ -177,6 +285,60 @@ class MemoryManager:
                 self._conn.execute("ALTER TABLE saved_info ADD COLUMN category TEXT NOT NULL DEFAULT 'fact'")
 
             self._conn.commit()
+
+    def _run_migrations_locked(self) -> None:
+        cur_v = self._conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+        if int(cur_v) < CURRENT_SCHEMA_VERSION:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                (
+                    CURRENT_SCHEMA_VERSION,
+                    "Categorized long_term_memories, Unicode FTS5 indexes, doc_chunks RAG, feedback_dataset",
+                    _now_iso(),
+                ),
+            )
+            # Backfill existing saved_info/preferences/projects into categorized long_term_memories cleanly.
+            now = _now_iso()
+            for r in self._conn.execute("SELECT key, value, category, updated_at FROM saved_info").fetchall():
+                exists = self._conn.execute(
+                    "SELECT 1 FROM long_term_memories WHERE category = 'semantic' AND mem_key = ? AND is_active = 1 LIMIT 1",
+                    (r["key"],),
+                ).fetchone()
+                if not exists:
+                    mid = f"sem_{uuid.uuid4().hex[:8]}"
+                    self._conn.execute(
+                        """
+                        INSERT INTO long_term_memories (id, category, mem_key, mem_value, source, provenance, confidence, verified, is_active, created_at, updated_at)
+                        VALUES (?, 'semantic', ?, ?, 'user', 'migration', 1.0, 1, 1, ?, ?)
+                        """,
+                        (mid, r["key"], r["value"], r["updated_at"] or now, r["updated_at"] or now),
+                    )
+                    self._fts_upsert_locked(mid, "semantic", r["key"], r["value"])
+
+    def _fts_upsert_locked(self, mem_id: str, category: str, mem_key: str, mem_value: str) -> None:
+        if not self._fts_enabled:
+            return
+        try:
+            self._conn.execute("DELETE FROM memory_fts WHERE mem_id = ?", (mem_id,))
+            self._conn.execute(
+                "INSERT INTO memory_fts (mem_id, category, mem_key, mem_value) VALUES (?, ?, ?, ?)",
+                (mem_id, category, mem_key, mem_value),
+            )
+        except sqlite3.OperationalError:
+            pass
+
+    def _fts_delete_locked(self, mem_id: str) -> None:
+        if not self._fts_enabled:
+            return
+        try:
+            self._conn.execute("DELETE FROM memory_fts WHERE mem_id = ?", (mem_id,))
+        except sqlite3.OperationalError:
+            pass
+
+    def get_schema_version(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+            return int(row[0]) if row else 0
 
     def close(self) -> None:
         with self._lock:
@@ -221,6 +383,38 @@ class MemoryManager:
             )
         return messages
 
+    def get_messages_in_window(self, after_id: int, up_to_id: int, limit: int = 40) -> list[ChatMessage]:
+        """Fetch only a bounded incremental slice of messages without loading full history into RAM."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, role, content, emotion, timestamp
+                FROM conversations
+                WHERE id > ? AND id <= ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (int(after_id), int(up_to_id), max(1, int(limit))),
+            ).fetchall()
+        out: list[ChatMessage] = []
+        for row in rows:
+            emo = None
+            if row["emotion"]:
+                try:
+                    emo = Emotion(row["emotion"])
+                except ValueError:
+                    emo = None
+            out.append(
+                ChatMessage(
+                    id=row["id"],
+                    role=row["role"],
+                    content=row["content"],
+                    emotion=emo,
+                    timestamp=row["timestamp"],
+                )
+            )
+        return out
+
     def count_messages(self) -> int:
         with self._lock:
             return int(self._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0])
@@ -251,8 +445,10 @@ class MemoryManager:
 
     # --- Preferences ---
 
-    def set_preference(self, key: str, value: str) -> None:
+    def set_preference(self, key: str, value: str, source: str = "user") -> None:
         clean_key = key.strip().lower()
+        clean_val = value.strip()
+        now = _now_iso()
         with self._lock:
             self._conn.execute(
                 """
@@ -260,7 +456,16 @@ class MemoryManager:
                 VALUES (?, ?, ?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
                 """,
-                (clean_key, value.strip(), _now_iso()),
+                (clean_key, clean_val, now),
+            )
+            self._upsert_long_term_locked(
+                category="preference",
+                mem_key=clean_key,
+                mem_value=clean_val,
+                source=source,
+                provenance="preference_setting",
+                confidence=1.0,
+                verified=True,
             )
             self._conn.commit()
 
@@ -285,26 +490,174 @@ class MemoryManager:
 
     # --- Explicitly saved info / facts ---
 
-    def save_info(self, key: str, value: str, category: str = "fact") -> None:
-        clean_key = key.strip().lower()
-        with self._lock:
+    def _upsert_long_term_locked(
+        self,
+        *,
+        category: str,
+        mem_key: str,
+        mem_value: str,
+        source: str = "user",
+        provenance: str = "explicit",
+        confidence: float = 1.0,
+        verified: bool = True,
+        sensitivity: str = "internal",
+        retention_days: int = 0,
+    ) -> str:
+        cat = category if category in MEMORY_CATEGORIES else "semantic"
+        ckey = mem_key.strip().lower()
+        cval = mem_value.strip()
+        now = _now_iso()
+        new_id = f"{cat[:3]}_{uuid.uuid4().hex[:8]}"
+
+        old_rows = self._conn.execute(
+            "SELECT id, mem_value FROM long_term_memories WHERE category = ? AND mem_key = ? AND is_active = 1",
+            (cat, ckey),
+        ).fetchall()
+        for r in old_rows:
             self._conn.execute(
-                """
-                INSERT INTO saved_info (key, value, category, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value, category=excluded.category, updated_at=excluded.updated_at
-                """,
-                (clean_key, value.strip(), category.strip().lower() or "fact", _now_iso()),
+                "UPDATE long_term_memories SET is_active = 0, superseded_by = ?, updated_at = ? WHERE id = ?",
+                (new_id, now, r["id"]),
+            )
+            self._fts_delete_locked(r["id"])
+
+        self._conn.execute(
+            """
+            INSERT INTO long_term_memories
+                (id, category, mem_key, mem_value, source, provenance, confidence, verified,
+                 sensitivity, retention_days, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                new_id,
+                cat,
+                ckey,
+                cval,
+                source[:32],
+                provenance[:64],
+                float(max(0.0, min(1.0, confidence))),
+                1 if verified else 0,
+                sensitivity[:16],
+                max(0, int(retention_days)),
+                now,
+                now,
+            ),
+        )
+        self._fts_upsert_locked(new_id, cat, ckey, cval)
+        return new_id
+
+    def save_memory_item(
+        self,
+        *,
+        category: str,
+        key: str,
+        value: str,
+        source: str = "user",
+        provenance: str = "explicit",
+        confidence: float = 1.0,
+        verified: bool = True,
+        sensitivity: str = "internal",
+        retention_days: int = 0,
+    ) -> str:
+        """Store categorized memory with provenance & verification status. Unverified LLM guesses stay verified=False."""
+        with self._lock:
+            mid = self._upsert_long_term_locked(
+                category=category,
+                mem_key=key,
+                mem_value=value,
+                source=source,
+                provenance=provenance,
+                confidence=confidence,
+                verified=verified,
+                sensitivity=sensitivity,
+                retention_days=retention_days,
+            )
+            if category == "semantic" and verified:
+                self._conn.execute(
+                    """
+                    INSERT INTO saved_info (key, value, category, updated_at)
+                    VALUES (?, ?, 'fact', ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                    """,
+                    (key.strip().lower(), value.strip(), _now_iso()),
+                )
+            self._conn.commit()
+            return mid
+
+    def list_memories(
+        self,
+        category: str | None = None,
+        *,
+        include_superseded: bool = False,
+        verified_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses = ["deleted_at = ''"]
+        params: list[Any] = []
+        if category:
+            clauses.append("category = ?")
+            params.append(category.strip().lower())
+        if not include_superseded:
+            clauses.append("is_active = 1")
+        if verified_only:
+            clauses.append("verified = 1")
+        sql = (
+            "SELECT id, category, mem_key, mem_value, source, provenance, confidence, verified, "
+            "sensitivity, retention_days, is_active, superseded_by, created_at, updated_at "
+            f"FROM long_term_memories WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_info(
+        self,
+        key: str,
+        value: str,
+        category: str = "fact",
+        *,
+        source: str = "user",
+        verified: bool = True,
+    ) -> None:
+        clean_key = key.strip().lower()
+        clean_val = value.strip()
+        with self._lock:
+            if verified:
+                self._conn.execute(
+                    """
+                    INSERT INTO saved_info (key, value, category, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, category=excluded.category, updated_at=excluded.updated_at
+                    """,
+                    (clean_key, clean_val, category.strip().lower() or "fact", _now_iso()),
+                )
+            self._upsert_long_term_locked(
+                category="semantic",
+                mem_key=clean_key,
+                mem_value=clean_val,
+                source=source,
+                provenance="user_confirmed" if verified else "llm_candidate",
+                confidence=1.0 if verified else 0.5,
+                verified=verified,
             )
             self._conn.commit()
 
     def update_info(self, key: str, value: str) -> bool:
         clean_key = key.strip().lower()
+        clean_val = value.strip()
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE saved_info SET value = ?, updated_at = ? WHERE key = ?",
-                (value.strip(), _now_iso(), clean_key),
+                (clean_val, _now_iso(), clean_key),
             )
+            if cur.rowcount > 0:
+                self._upsert_long_term_locked(
+                    category="semantic",
+                    mem_key=clean_key,
+                    mem_value=clean_val,
+                    source="user",
+                    provenance="correction",
+                    confidence=1.0,
+                    verified=True,
+                )
             self._conn.commit()
             return cur.rowcount > 0
 
@@ -322,10 +675,47 @@ class MemoryManager:
         return {row["key"]: row["value"] for row in rows}
 
     def delete_info(self, key: str) -> bool:
+        clean_key = key.strip().lower()
         with self._lock:
-            cur = self._conn.execute("DELETE FROM saved_info WHERE key = ?", (key.strip().lower(),))
+            old_val_row = self._conn.execute("SELECT value FROM saved_info WHERE key = ?", (clean_key,)).fetchone()
+            old_val = str(old_val_row["value"]) if old_val_row else ""
+            cur = self._conn.execute("DELETE FROM saved_info WHERE key = ?", (clean_key,))
+            # Mark all matching long_term_memories deleted & purge from FTS5 + stale summaries.
+            mem_rows = self._conn.execute(
+                "SELECT id, mem_value FROM long_term_memories WHERE mem_key = ? AND deleted_at = ''",
+                (clean_key,),
+            ).fetchall()
+            now = _now_iso()
+            for r in mem_rows:
+                old_val = old_val or str(r["mem_value"])
+                self._fts_delete_locked(r["id"])
+            self._conn.execute(
+                "UPDATE long_term_memories SET is_active = 0, deleted_at = ?, updated_at = ? WHERE mem_key = ?",
+                (now, now, clean_key),
+            )
+            self._scrub_summaries_locked(clean_key, old_val)
             self._conn.commit()
-            return cur.rowcount > 0
+            return cur.rowcount > 0 or len(mem_rows) > 0
+
+    def _scrub_summaries_locked(self, deleted_key: str, deleted_value: str) -> None:
+        """Prevent forgotten facts from resurfacing later through stored conversation summaries."""
+        needles = [n.strip().lower() for n in (deleted_key, deleted_value) if n and len(n.strip()) >= 3]
+        if not needles:
+            return
+        rows = self._conn.execute("SELECT id, summary FROM conversation_summaries").fetchall()
+        for r in rows:
+            low = str(r["summary"]).lower()
+            if any(n in low for n in needles):
+                # Remove matching sentences/clauses cleanly while keeping remaining unrelated summary text.
+                parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\s*\|\s*", str(r["summary"])) if p.strip()]
+                kept = [p for p in parts if not any(n in p.lower() for n in needles)]
+                if kept:
+                    self._conn.execute(
+                        "UPDATE conversation_summaries SET summary = ? WHERE id = ?",
+                        (" ".join(kept)[:1000], r["id"]),
+                    )
+                else:
+                    self._conn.execute("DELETE FROM conversation_summaries WHERE id = ?", (r["id"],))
 
     # --- Projects ---
 
@@ -438,10 +828,11 @@ class MemoryManager:
     # --- Action Audit History ---
 
     def log_action(self, action: str, source: str, status: str, details: str = "") -> None:
+        safe_details, _ = redact_secrets(details or "")
         with self._lock:
             self._conn.execute(
                 "INSERT INTO action_audit (action, source, status, details, created_at) VALUES (?, ?, ?, ?, ?)",
-                (action[:80], source[:20], status[:32], details[:300], _now_iso()),
+                (action[:80], source[:20], status[:32], safe_details[:300], _now_iso()),
             )
             self._conn.commit()
 
@@ -453,51 +844,94 @@ class MemoryManager:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    # --- Relevant Memory Retrieval & Inspection ---
+    # --- Hybrid Semantic & Keyword Relevant Memory Retrieval ---
 
-    def retrieve_relevant(self, query: str, limit: int = 6) -> list[str]:
-        """Lightweight lexical relevance retrieval over facts, preferences, projects, routines, and notes."""
+    def _fts_hits(self, query: str, limit: int = 12) -> dict[str, float]:
+        if not self._fts_enabled:
+            return {}
+        tokens = sorted(_tokenize(query))
+        if not tokens:
+            return {}
+        fts_query = " OR ".join(f'"{t}"' for t in tokens[:8])
+        scores: dict[str, float] = {}
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT mem_id, bm25(memory_fts) AS rank FROM memory_fts WHERE memory_fts MATCH ? LIMIT ?",
+                    (fts_query, max(1, int(limit))),
+                ).fetchall()
+            for r in rows:
+                # bm25() returns negative scores (more negative = stronger match)
+                scores[str(r["mem_id"])] = max(0.2, 2.5 - min(2.0, abs(float(r["rank"] or 0.0))))
+        except sqlite3.OperationalError:
+            return {}
+        return scores
+
+    def retrieve_relevant(
+        self,
+        query: str,
+        limit: int = 6,
+        *,
+        include_unverified: bool = False,
+        min_score: float = 0.25,
+    ) -> list[str]:
+        """Hybrid Unicode FTS5 + trigram semantic + recency memory retrieval with deduplication."""
         q_tokens = _tokenize(query)
+        fts_map = self._fts_hits(query, limit=max(12, limit * 3))
         scored: list[tuple[float, str]] = []
 
-        for k, v in self.get_all_info().items():
-            tokens = _tokenize(f"{k} {v}")
+        # 1. Categorized verified long_term_memories (semantic, preference, episodic, project, procedural)
+        ltm_items = self.list_memories(verified_only=not include_unverified)
+        for idx, item in enumerate(ltm_items):
+            if item["category"] == "semantic" and not item.get("verified", 1) and not include_unverified:
+                continue
+            text = f"{item['mem_key']} {item['mem_value']}"
+            tokens = _tokenize(text)
             overlap = len(q_tokens & tokens)
-            score = overlap * 2.0 + (0.5 if k in {"user_name", "main_project"} else 0.1)
-            if score > 0:
-                scored.append((score, f"[fact] {k}: {v}"))
+            trigram = _trigram_cosine(query, text)
+            fts_bonus = fts_map.get(item["id"], 0.0)
+            recency_bonus = max(0.0, 0.35 - idx * 0.02)
+            base_weight = 0.4 if item["mem_key"] in {"user_name", "main_project"} else 0.05
+            score = overlap * 1.8 + trigram * 2.2 + fts_bonus + (recency_bonus if (overlap or trigram > 0.12 or not q_tokens) else 0.0) + (base_weight if item["verified"] else 0.0)
+            if score >= min_score or (not q_tokens and item["verified"]):
+                tag = "pref" if item["category"] == "preference" else ("fact" if item["category"] == "semantic" else item["category"])
+                scored.append((score, f"[{tag}] {item['mem_key']}: {item['mem_value']}"))
 
-        for k, v in self.get_all_preferences().items():
-            tokens = _tokenize(f"{k} {v}")
-            overlap = len(q_tokens & tokens)
-            if overlap > 0 or not q_tokens:
-                scored.append((overlap * 1.8 + 0.2, f"[pref] {k}: {v}"))
-
+        # 2. Projects & routines
         for p in self.list_projects():
-            tokens = _tokenize(f"{p['name']} {p['description']} project main")
+            text = f"{p['name']} {p['description']} project main"
+            tokens = _tokenize(text)
             overlap = len(q_tokens & tokens)
-            if overlap > 0 or p.get("is_main"):
+            trigram = _trigram_cosine(query, text)
+            score = overlap * 2.2 + trigram * 1.6 + (0.8 if p.get("is_main") else 0.0)
+            if score >= min_score or p.get("is_main"):
                 tag = " (main)" if p.get("is_main") else ""
-                scored.append((overlap * 2.2 + (0.8 if p.get("is_main") else 0.0), f"[project{tag}] {p['name']}: {p['path'] or p['description']}"))
+                scored.append((score, f"[project{tag}] {p['name']}: {p['path'] or p['description']}"))
 
         for r in self.list_routines():
-            tokens = _tokenize(f"{r['name']} {r['trigger_phrase']} {' '.join(r['steps'])}")
+            text = f"{r['name']} {r['trigger_phrase']} {' '.join(r['steps'])}"
+            tokens = _tokenize(text)
             overlap = len(q_tokens & tokens)
-            if overlap > 0:
-                scored.append((overlap * 2.0, f"[routine] {r['name']}: {', '.join(r['steps'])}"))
+            trigram = _trigram_cosine(query, text)
+            score = overlap * 2.0 + trigram * 1.5
+            if score >= min_score:
+                scored.append((score, f"[routine] {r['name']}: {', '.join(r['steps'])}"))
 
         for n in self.list_notes()[:30]:
-            tokens = _tokenize(f"{n.title} {n.content}")
-            overlap = len(q_tokens & tokens)
-            if overlap > 0:
-                scored.append((overlap * 1.5, f"[note] {n.title}: {n.content[:120]}"))
+            text = f"{n.title} {n.content}"
+            overlap = len(q_tokens & _tokenize(text))
+            trigram = _trigram_cosine(query, text)
+            score = overlap * 1.5 + trigram * 1.5
+            if score >= min_score:
+                scored.append((score, f"[note] {n.title}: {n.content[:120]}"))
 
         scored.sort(key=lambda item: item[0], reverse=True)
         seen: set[str] = set()
         results: list[str] = []
         for _, line in scored:
-            if line not in seen:
-                seen.add(line)
+            norm_line = " ".join(line.lower().split())
+            if norm_line not in seen:
+                seen.add(norm_line)
                 results.append(line)
             if len(results) >= limit:
                 break
@@ -885,6 +1319,61 @@ class MemoryManager:
             for r in rows
         ]
 
+    # --- Feedback Dataset (Section 12 Opt-In Evaluation / Fine-Tuning Prep) ---
+
+    def record_feedback_sample(
+        self,
+        *,
+        user_request: str,
+        model_response: str,
+        selected_tools: list[str] | None = None,
+        verified_outcome: str = "",
+        user_correction: str = "",
+        expected_behavior: str = "",
+        opted_in: bool = False,
+    ) -> int:
+        req_clean, _ = redact_secrets(user_request or "")
+        resp_clean, _ = redact_secrets(model_response or "")
+        corr_clean, _ = redact_secrets(user_correction or "")
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO feedback_dataset
+                    (user_request, model_response, selected_tools, verified_outcome, user_correction, expected_behavior, opted_in, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    req_clean[:1000],
+                    resp_clean[:2000],
+                    json.dumps(list(selected_tools or []), ensure_ascii=False),
+                    verified_outcome[:300],
+                    corr_clean[:1000],
+                    expected_behavior[:1000],
+                    1 if opted_in else 0,
+                    _now_iso(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def list_feedback_samples(self, limit: int = 50, opted_in_only: bool = False) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT id, user_request, model_response, selected_tools, verified_outcome, user_correction, expected_behavior, opted_in, created_at "
+            "FROM feedback_dataset"
+        )
+        if opted_in_only:
+            sql += " WHERE opted_in = 1"
+        sql += " ORDER BY id DESC LIMIT ?"
+        with self._lock:
+            rows = self._conn.execute(sql, (max(1, int(limit)),)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["selected_tools"] = json.loads(d["selected_tools"])
+            d["opted_in"] = bool(d["opted_in"])
+            out.append(d)
+        return out
+
     # --- Summary & full reset ---
 
     def summary(self) -> dict[str, int]:
@@ -927,7 +1416,14 @@ class MemoryManager:
                 DELETE FROM todo_tasks;
                 DELETE FROM notes;
                 DELETE FROM task_plans;
+                DELETE FROM long_term_memories;
+                DELETE FROM doc_chunks;
+                DELETE FROM feedback_dataset;
                 """
             )
+            if self._fts_enabled:
+                self._conn.execute("DELETE FROM memory_fts")
+                self._conn.execute("DELETE FROM doc_chunks_fts")
+            self._conn.commit()
             self._conn.commit()
         logger.warning("All persistent memory has been reset.")
