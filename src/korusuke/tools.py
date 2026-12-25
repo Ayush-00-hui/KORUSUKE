@@ -69,6 +69,7 @@ class ToolRegistry:
         projects_getter: Callable[[], dict[str, str]] | None = None,
         permission_profile: PermissionProfile = PermissionProfile.STANDARD,
         disabled_tools: set[str] | None = None,
+        emergency_check: Callable[[], bool] | None = None,
     ) -> None:
         self.tasks = tasks
         self.memory = memory
@@ -85,6 +86,7 @@ class ToolRegistry:
         self._projects_getter = projects_getter or (lambda: {})
         self.permission_profile = permission_profile
         self.disabled_tools: set[str] = {t.lower() for t in (disabled_tools or set())}
+        self._emergency_check = emergency_check or (lambda: False)
         self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
         self._lock = threading.RLock()
 
@@ -150,6 +152,9 @@ class ToolRegistry:
 
     def confirm_pc_action(self, cid: str) -> TaskResult | None:
         with self._lock:
+            now = time.monotonic()
+            for k in [k for k, v in self._pc_pending.items() if v.expires_at <= now]:
+                del self._pc_pending[k]
             item = self._pc_pending.pop(cid.strip().lower(), None)
         if item is None:
             return None
@@ -167,6 +172,16 @@ class ToolRegistry:
     def execute_tool_call(self, call: ToolCallProposal, source: str = "ai", _user_confirmed: bool = False) -> TaskResult:
         tool = (call.tool or "").strip().lower()
         args = dict(call.args or {})
+        if self._emergency_check():
+            res = TaskResult(
+                ok=False,
+                task=tool or "unknown",
+                status="rejected",
+                permission=PermissionLevel.PROHIBITED,
+                message="Emergency stop is active. Use '/agent resume' to re-enable.",
+            )
+            self.memory.log_action(tool or "unknown", source, "emergency_stopped", res.message)
+            return res
         if not tool or tool in PROHIBITED_COMMAND_NAMES:
             res = TaskResult(
                 ok=False,

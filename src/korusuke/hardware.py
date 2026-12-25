@@ -202,17 +202,20 @@ def _detect_cpu_name() -> tuple[str, int, int]:
 def detect_gpu() -> GPUInfo:
     """Query live NVIDIA GPU, VRAM, driver, and CUDA compatibility without allocating VRAM."""
     torch_cuda = False
+    torch_cuda_ver = ""
     try:
         if importlib.util.find_spec("torch") is not None:
             import torch
 
             torch_cuda = bool(torch.cuda.is_available())
+            torch_cuda_ver = str(getattr(torch.version, "cuda", "") or "").strip()
     except Exception:
         torch_cuda = False
+        torch_cuda_ver = ""
 
     smi = shutil.which("nvidia-smi")
     if not smi:
-        return GPUInfo(available=False, torch_cuda_available=torch_cuda)
+        return GPUInfo(available=False, cuda_version=torch_cuda_ver, torch_cuda_available=torch_cuda)
 
     try:
         proc = subprocess.run(
@@ -229,10 +232,10 @@ def detect_gpu() -> GPUInfo:
         )
         lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
         if proc.returncode != 0 or not lines:
-            return GPUInfo(available=False, torch_cuda_available=torch_cuda)
+            return GPUInfo(available=False, cuda_version=torch_cuda_ver, torch_cuda_available=torch_cuda)
         parts = [p.strip() for p in lines[0].split(",")]
         if len(parts) < 6:
-            return GPUInfo(available=False, torch_cuda_available=torch_cuda)
+            return GPUInfo(available=False, cuda_version=torch_cuda_ver, torch_cuda_available=torch_cuda)
 
         cuda_ver = ""
         try:
@@ -246,10 +249,14 @@ def detect_gpu() -> GPUInfo:
             )
             for ln in (hdr.stdout or "").splitlines():
                 if "CUDA Version:" in ln:
-                    cuda_ver = ln.split("CUDA Version:", 1)[1].strip().split()[0]
+                    candidate = ln.split("CUDA Version:", 1)[1].strip().split()[0]
+                    if candidate.upper() not in {"N/A", "NONE", "|"}:
+                        cuda_ver = candidate
                     break
         except Exception:
             pass
+        if not cuda_ver:
+            cuda_ver = torch_cuda_ver
 
         return GPUInfo(
             available=True,
@@ -263,7 +270,7 @@ def detect_gpu() -> GPUInfo:
             torch_cuda_available=torch_cuda,
         )
     except Exception:
-        return GPUInfo(available=False, torch_cuda_available=torch_cuda)
+        return GPUInfo(available=False, cuda_version=torch_cuda_ver, torch_cuda_available=torch_cuda)
 
 
 def _detect_profile(arch: str, gpu: GPUInfo, ram_total_gb: float) -> str:

@@ -63,6 +63,7 @@ class HybridIntelligenceRouter:
         dialogue: MultiTurnDialogueManager,
         on_phase1_4_intent: Callable[[str, str, dict[str, str]], TurnResult],
         on_slash: Callable[[str], TurnResult] | None = None,
+        task_executor: Callable[[TaskCommand], TaskResult] | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -74,6 +75,7 @@ class HybridIntelligenceRouter:
         self.dialogue = dialogue
         self._exec_phase1_4 = on_phase1_4_intent
         self._exec_slash = on_slash
+        self._exec_task = task_executor or (lambda cmd: self.tools.tasks.execute(cmd, user_confirmed=False))
 
     def route(
         self,
@@ -81,20 +83,32 @@ class HybridIntelligenceRouter:
         on_token: TokenCallback | None = None,
         cancel_event: threading.Event | None = None,
         on_progress: Callable[[str], None] | None = None,
+        _routine_stack: set[str] | None = None,
     ) -> TurnResult:
         cleaned = text.strip()
         if not cleaned:
             return TurnResult(user_text="", reply="", emotion=self.emotion.current, provider="router", route="empty")
 
-        # 1. User-defined routine fast-path
+        # 1. User-defined routine fast-path (cycle- & depth-protected)
         routine = self.memory.get_routine(cleaned)
         if routine is not None:
+            rkey = routine["name"].strip().lower()
+            stack = set(_routine_stack or set())
+            if rkey in stack or len(stack) >= 3:
+                return TurnResult(
+                    user_text=cleaned,
+                    reply=f"Stopped recursive routine '{routine['name']}' (cycle or max depth exceeded).",
+                    emotion=Emotion.CONCERNED,
+                    provider="routine",
+                    route="routine_blocked",
+                )
+            stack.add(rkey)
             results = []
             for step in routine.get("steps", [])[:4]:
                 if step.strip().startswith("/") and self._exec_slash is not None:
                     res = self._exec_slash(step.strip())
                 else:
-                    res = self.route(step, cancel_event=cancel_event)
+                    res = self.route(step, cancel_event=cancel_event, _routine_stack=stack)
                 results.append(res.reply)
             self.emotion.set_emotion(Emotion.TASK_COMPLETE, duration_seconds=10.0)
             return TurnResult(
@@ -221,7 +235,7 @@ class HybridIntelligenceRouter:
                     pending_confirmations=wf.pending_confirmations,
                 )
 
-            results = [self.tools.tasks.execute(cmd, user_confirmed=False) for cmd in intent.commands]
+            results = [self._exec_task(cmd) for cmd in intent.commands]
             for r in results:
                 self.memory.log_action(r.task, "user", r.status, r.message)
             parts = [intent.reply] if intent.reply else []
