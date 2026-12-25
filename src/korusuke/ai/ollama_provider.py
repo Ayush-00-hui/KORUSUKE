@@ -214,7 +214,7 @@ class OllamaProvider(AIProvider):
                 resp = self._client.post(f"{self.base_url}/api/chat", json=payload)
                 resp.raise_for_status()
                 return resp
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as exc:
+            except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
                 last_exc = exc
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in {502, 503, 504}:
                     raise
@@ -345,8 +345,8 @@ class OllamaProvider(AIProvider):
                                     eval_dur_ns = int(obj.get("eval_duration") or 0)
                                     break
                         break
-                    except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as exc:
-                        # Retry transient failure only if zero chunks received yet.
+                    except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
+                        # Retry transient timeout/50x failure only if zero chunks received yet; fail fast on ConnectError.
                         if chunks or attempt >= self._max_retries:
                             raise
                         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in {502, 503, 504}:

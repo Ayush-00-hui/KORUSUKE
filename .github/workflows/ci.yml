@@ -1,0 +1,40 @@
+name: Korusuke CI
+
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  deterministic-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+
+    runs-on: ${{ matrix.os }}
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest httpx pydantic pyyaml psutil numpy pygame-ce fastapi starlette
+
+      - name: Run deterministic pytest suite
+        run: python -m pytest -v
+
+      - name: Run offline smoke & 200-case cognitive evaluation
+        run: |
+          python run.py --smoke-test
+          python scripts/qa/qa_phase3_eval_200.py

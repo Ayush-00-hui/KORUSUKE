@@ -48,7 +48,7 @@ _INFO_QUESTION_RE = re.compile(
 
 # Informational factual lookups still answered deterministically offline when explicit
 _ALLOWED_INFO_FAST_RE = re.compile(
-    r"\b(?:what(?:'s| is)?\s+the\s+time|what\s+(?:is\s+)?(?:the\s+)?date|what\s+do\s+i\s+have\s+to\s+do\s+today)\b",
+    r"\b(?:what(?:'s| is)?\s+the\s+time|what\s+time\s+is\s+it|what\s+(?:is\s+)?(?:the\s+)?date|what\s+do\s+i\s+have\s+to\s+do\s+today)\b",
     re.IGNORECASE,
 )
 
