@@ -133,6 +133,43 @@ class ToolRegistry:
                 lines.append(f"- {s.name} {s.args_schema}: {s.description}")
         return "\n".join(lines)
 
+    def ollama_tool_schemas(self) -> list[dict[str, Any]]:
+        """Generate OpenAI/Ollama-compatible JSON tool definitions for permitted tools."""
+        schemas: list[dict[str, Any]] = []
+        for s in self.list_specs():
+            ok, _ = is_tool_permitted(s.name, self.permission_profile, self.disabled_tools)
+            if not ok:
+                continue
+            properties: dict[str, Any] = {}
+            try:
+                raw_example = json.loads(s.args_schema)
+                if isinstance(raw_example, dict):
+                    for k, v in raw_example.items():
+                        if isinstance(v, bool):
+                            properties[k] = {"type": "boolean"}
+                        elif isinstance(v, int):
+                            properties[k] = {"type": "integer"}
+                        elif isinstance(v, float):
+                            properties[k] = {"type": "number"}
+                        else:
+                            properties[k] = {"type": "string", "description": str(v)[:80]}
+            except Exception:
+                pass
+            schemas.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": s.name,
+                        "description": s.description,
+                        "parameters": {
+                            "type": "object",
+                            "properties": properties,
+                        },
+                    },
+                }
+            )
+        return schemas
+
     def _enqueue_pc_confirmation(self, tool: str, args: dict[str, Any], summary: str) -> PendingPCToolConfirmation:
         with self._lock:
             now = time.monotonic()

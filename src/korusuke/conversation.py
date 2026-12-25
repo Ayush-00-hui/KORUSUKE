@@ -8,6 +8,7 @@ from typing import Callable
 
 from korusuke.ai.base import AIContext, AIProvider, TokenCallback
 from korusuke.ai.mock_provider import MockAIProvider
+from korusuke.ai.model_manager import budget_history_messages
 from korusuke.config import PrivacySettings
 from korusuke.emotion import EmotionEngine
 from korusuke.memory import MemoryManager
@@ -48,6 +49,7 @@ class ConversationEngine:
         fallback_to_mock: bool = True,
         privacy_guard: PrivacyGuard | None = None,
         tool_registry: ToolRegistry | None = None,
+        working_memory=None,
     ) -> None:
         self._provider = provider
         self._provider_lock = threading.RLock()
@@ -68,6 +70,7 @@ class ConversationEngine:
         self._mock_fallback = MockAIProvider()
         self.privacy: PrivacyGuard = privacy_guard or PrivacyGuard(PrivacySettings())
         self.tool_registry: ToolRegistry | None = tool_registry
+        self.working_memory = working_memory
 
     @property
     def provider(self) -> AIProvider:
@@ -172,8 +175,14 @@ class ConversationEngine:
             else []
         )
         memory_summary = self._maybe_summarize_history(active_provider) if self.privacy.can_share_memory_with(active_name) else ""
+        working_ctx = (
+            self.working_memory.format_for_prompt()
+            if self.working_memory is not None and self.privacy.can_share_memory_with(active_name)
+            else ""
+        )
         approved_apps = self._tasks.approved_app_names
         tools_desc = self.tool_registry.describe_for_prompt() if self.tool_registry else ""
+        tool_schemas = self.tool_registry.ollama_tool_schemas() if self.tool_registry else []
 
         system_prompt = self._personality.build_system_prompt(
             robot_name=self._robot_name,
@@ -184,11 +193,19 @@ class ConversationEngine:
             relevant_memories=relevant,
             tools_description=tools_desc,
         )
+        budgeted_history, _ = budget_history_messages(
+            system_prompt=system_prompt,
+            user_text=clean_text,
+            history=history,
+            memory_summary=memory_summary,
+            working_memory_context=working_ctx,
+            num_ctx=self._num_ctx,
+        )
 
         ctx = AIContext(
             user_text=clean_text,
             system_prompt=system_prompt,
-            history=history,
+            history=budgeted_history,
             personality=self._personality.mode,
             language=self._default_language,
             saved_info=shared_info,
@@ -199,7 +216,9 @@ class ConversationEngine:
             stream=self._stream,
             memory_summary=memory_summary,
             relevant_memories=relevant,
+            working_memory_context=working_ctx,
             tools_description=tools_desc,
+            tool_schemas=tool_schemas,
             on_token=on_token,
             cancel_event=cancel_event,
         )

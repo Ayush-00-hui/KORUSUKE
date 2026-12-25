@@ -47,7 +47,9 @@ class AIContext:
     stream: bool = True
     memory_summary: str = ""
     relevant_memories: list[str] = field(default_factory=list)
+    working_memory_context: str = ""
     tools_description: str = ""
+    tool_schemas: list[dict[str, Any]] = field(default_factory=list)
     on_token: TokenCallback | None = None
     cancel_event: threading.Event | None = None
 
@@ -299,10 +301,20 @@ class ResponseValidator:
         for item in raw[: cls.MAX_COMMANDS]:
             if not isinstance(item, dict):
                 continue
-            tool_name = str(item.get("tool") or item.get("name") or "").strip().lower()
+            fn = item.get("function")
+            if isinstance(fn, dict):
+                tool_name = str(fn.get("name") or "").strip().lower()
+                args = fn.get("arguments", {})
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except json.JSONDecodeError:
+                        args = {}
+            else:
+                tool_name = str(item.get("tool") or item.get("name") or "").strip().lower()
+                args = item.get("args", item.get("arguments", {}))
             if not tool_name or tool_name in PROHIBITED_COMMAND_NAMES:
                 continue
-            args = item.get("args", {})
             if not isinstance(args, dict):
                 args = {}
             sanitized = {k: v for k, v in args.items() if k not in {"confirmed", "approved", "bypass_policy"}}

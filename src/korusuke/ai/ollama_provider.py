@@ -17,6 +17,11 @@ from korusuke.ai.base import (
     StreamingJsonReplyExtractor,
     TokenCallback,
 )
+from korusuke.ai.model_manager import (
+    DEFAULT_MODEL_PROFILES,
+    ProviderCapability,
+    select_best_model_for_vram,
+)
 from korusuke.models import AIResponse, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -44,6 +49,9 @@ class OllamaProvider(AIProvider):
         num_ctx: int = 4096,
         keep_alive: str = "5m",
         stream: bool = True,
+        health_cache_ttl: float = 15.0,
+        max_concurrent: int = 1,
+        max_retries: int = 1,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -53,9 +61,19 @@ class OllamaProvider(AIProvider):
         self.num_ctx = num_ctx
         self.keep_alive = keep_alive
         self.stream_enabled = stream
+        self._health_cache_ttl = max(0.0, float(health_cache_ttl))
+        self._health_cache: tuple[float, tuple[bool, str]] | None = None
+        self._cap_cache: tuple[float, ProviderCapability] | None = None
+        self._concurrency_sem = threading.BoundedSemaphore(max(1, int(max_concurrent)))
+        self._max_retries = max(0, min(2, int(max_retries)))
         self._client = httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=5.0))
         self._lock = threading.RLock()
         self._active_cancel: threading.Event | None = None
+
+    def invalidate_cache(self) -> None:
+        with self._lock:
+            self._health_cache = None
+            self._cap_cache = None
 
     def list_models(self) -> list[str]:
         try:
@@ -80,22 +98,91 @@ class OllamaProvider(AIProvider):
         installed = self.list_models()
         with self._lock:
             self.model = target
+            self._health_cache = None
+            self._cap_cache = None
         if not installed:
             return False, f"Switched target model to '{target}', but Ollama appears offline."
         if target in installed or any(m.startswith(target.split(":")[0] + ":") for m in installed):
             return True, f"Active Ollama model switched to '{target}'."
         return False, f"Model '{target}' is not pulled yet. Installed: {', '.join(installed)}"
 
-    def health_check(self) -> tuple[bool, str]:
+    def recommend_for_vram(self, available_vram_mb: int) -> str:
+        """Choose the best installed model profile for the machine's current VRAM budget."""
+        installed = self.list_models()
+        prof = select_best_model_for_vram(available_vram_mb, installed, preferred_baseline=self.model)
+        return prof.name
+
+    def discover_capabilities(self, force_refresh: bool = False) -> ProviderCapability:
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._cap_cache is not None:
+                ts, cached = self._cap_cache
+                if (now - ts) < self._health_cache_ttl and cached.model == self.model:
+                    return cached
+
+        installed = self.list_models()
+        reachable = bool(installed) or self.health_check()[0]
+        model_installed = self.model in installed or any(m == self.model.split(":")[0] for m in installed)
+        supports_tools = True
+        ctx_len = self.num_ctx
+        quant = ""
+        family = ""
+        if model_installed:
+            try:
+                show = self._client.post(f"{self.base_url}/api/show", json={"name": self.model})
+                if show.status_code == 200:
+                    sdata = show.json()
+                    details = sdata.get("details", {}) or {}
+                    quant = str(details.get("quantization_level") or "")
+                    family = str(details.get("family") or "")
+                    caps = [str(c).lower() for c in (sdata.get("capabilities") or [])]
+                    if caps:
+                        supports_tools = "tools" in caps
+                    model_info = sdata.get("model_info", {}) or {}
+                    for k, v in model_info.items():
+                        if k.endswith("context_length") and isinstance(v, int) and v > 0:
+                            ctx_len = v
+                            break
+            except httpx.HTTPError:
+                pass
+
+        cap = ProviderCapability(
+            provider=self.name,
+            model=self.model,
+            reachable=reachable,
+            model_installed=model_installed,
+            supports_native_tools=supports_tools,
+            supports_streaming=True,
+            context_length=ctx_len,
+            quantization_level=quant,
+            family=family,
+            installed_models=installed,
+            checked_at=now,
+        )
+        with self._lock:
+            self._cap_cache = (now, cap)
+        return cap
+
+    def health_check(self, force_refresh: bool = False) -> tuple[bool, str]:
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._health_cache is not None:
+                ts, cached = self._health_cache
+                if (now - ts) < self._health_cache_ttl:
+                    return cached
         try:
             resp = self._client.get(f"{self.base_url}/api/tags")
             resp.raise_for_status()
             models = [m.get("name", "") for m in resp.json().get("models", [])]
             if self.model in models or any(m == self.model.split(":")[0] for m in models):
-                return True, f"Ollama online with model '{self.model}'."
-            return False, f"Ollama online, but '{self.model}' is not pulled. Installed: {models or 'none'}"
+                res = (True, f"Ollama online with model '{self.model}'.")
+            else:
+                res = (False, f"Ollama online, but '{self.model}' is not pulled. Installed: {models or 'none'}")
         except httpx.HTTPError as exc:
-            return False, f"Ollama unreachable at {self.base_url}: {exc}"
+            res = (False, f"Ollama unreachable at {self.base_url}: {exc}")
+        with self._lock:
+            self._health_cache = (now, res)
+        return res
 
     def cancel_active(self) -> None:
         with self._lock:
@@ -106,6 +193,8 @@ class OllamaProvider(AIProvider):
         messages = [{"role": "system", "content": context.system_prompt}]
         if context.memory_summary:
             messages.append({"role": "system", "content": f"Earlier conversation summary: {context.memory_summary}"})
+        if context.working_memory_context:
+            messages.append({"role": "system", "content": f"Active working context:\n{context.working_memory_context}"})
         for msg in context.history:
             messages.append({"role": msg.role, "content": msg.content})
         messages.append({"role": "user", "content": context.user_text})
@@ -116,12 +205,31 @@ class OllamaProvider(AIProvider):
             return self.generate_stream(context, on_token=context.on_token, cancel_event=context.cancel_event)
         return self._generate_sync(context)
 
+    def _post_with_retry(self, payload: dict[str, Any], cancel_event: threading.Event | None) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise httpx.ReadTimeout("Cancelled before request")
+            try:
+                resp = self._client.post(f"{self.base_url}/api/chat", json=payload)
+                resp.raise_for_status()
+                return resp
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as exc:
+                last_exc = exc
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in {502, 503, 504}:
+                    raise
+                if attempt >= self._max_retries:
+                    raise
+                time.sleep(0.15)
+        assert last_exc is not None
+        raise last_exc
+
     def _generate_sync(self, context: AIContext) -> AIResponse:
-        payload = {
+        use_native_tools = bool(context.tool_schemas)
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._build_messages(context),
             "stream": False,
-            "format": "json",
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": self.temperature,
@@ -129,16 +237,25 @@ class OllamaProvider(AIProvider):
                 "num_ctx": max(512, context.num_ctx or self.num_ctx),
             },
         }
+        if use_native_tools:
+            payload["tools"] = context.tool_schemas
+        else:
+            payload["format"] = "json"
+
         t0 = time.perf_counter()
-        resp = self._client.post(f"{self.base_url}/api/chat", json=payload)
-        resp.raise_for_status()
+        with self._concurrency_sem:
+            resp = self._post_with_retry(payload, context.cancel_event)
         latency_ms = (time.perf_counter() - t0) * 1000.0
         data = resp.json()
-        raw_content = data.get("message", {}).get("content", "")
+        msg = data.get("message", {}) or {}
+        raw_content = str(msg.get("content") or "")
+        native_calls = ResponseValidator._validate_tool_calls(msg.get("tool_calls"))
+        if native_calls and not raw_content.strip():
+            raw_content = json.dumps({"reply": "On it.", "emotion": "thinking"})
         eval_count = int(data.get("eval_count") or 0)
         eval_dur_ns = int(data.get("eval_duration") or 0)
         tps = round((eval_count / (eval_dur_ns / 1e9)), 1) if eval_count > 0 and eval_dur_ns > 0 else 0.0
-        return ResponseValidator.validate_raw(
+        validated = ResponseValidator.validate_raw(
             raw_content,
             provider_name=self.name,
             latency_ms=latency_ms,
@@ -147,6 +264,13 @@ class OllamaProvider(AIProvider):
             tokens_per_second=tps,
             eval_count=eval_count,
         )
+        if native_calls:
+            seen = {(tc.tool, json.dumps(tc.args, sort_keys=True)) for tc in validated.tool_calls}
+            for nc in native_calls:
+                key = (nc.tool, json.dumps(nc.args, sort_keys=True))
+                if key not in seen:
+                    validated.tool_calls.append(nc)
+        return validated
 
     def generate_stream(
         self,
@@ -159,11 +283,11 @@ class OllamaProvider(AIProvider):
         with self._lock:
             self._active_cancel = ev
 
-        payload = {
+        use_native_tools = bool(context.tool_schemas)
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._build_messages(context),
             "stream": True,
-            "format": "json",
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": self.temperature,
@@ -171,47 +295,73 @@ class OllamaProvider(AIProvider):
                 "num_ctx": max(512, context.num_ctx or self.num_ctx),
             },
         }
+        if use_native_tools:
+            payload["tools"] = context.tool_schemas
+        else:
+            payload["format"] = "json"
+
         t0 = time.perf_counter()
         ttft_ms = 0.0
         chunks: list[str] = []
+        raw_native_calls: list[dict[str, Any]] = []
         eval_count = 0
         eval_dur_ns = 0
         cancelled = False
         extractor = StreamingJsonReplyExtractor()
 
-        try:
-            with self._client.stream("POST", f"{self.base_url}/api/chat", json=payload) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
+        with self._concurrency_sem:
+            try:
+                for attempt in range(self._max_retries + 1):
                     if ev.is_set():
                         cancelled = True
                         break
-                    if not line:
-                        continue
                     try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    delta = obj.get("message", {}).get("content", "")
-                    if delta:
-                        if ttft_ms == 0.0:
-                            ttft_ms = (time.perf_counter() - t0) * 1000.0
-                        chunks.append(delta)
-                        if cb is not None:
-                            tok = extractor.feed(delta)
-                            if tok:
-                                cb(tok)
-                    if obj.get("done"):
-                        eval_count = int(obj.get("eval_count") or 0)
-                        eval_dur_ns = int(obj.get("eval_duration") or 0)
+                        with self._client.stream("POST", f"{self.base_url}/api/chat", json=payload) as resp:
+                            resp.raise_for_status()
+                            for line in resp.iter_lines():
+                                if ev.is_set():
+                                    cancelled = True
+                                    break
+                                if not line:
+                                    continue
+                                try:
+                                    obj = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
+                                msg = obj.get("message", {}) or {}
+                                if isinstance(msg.get("tool_calls"), list):
+                                    raw_native_calls.extend(msg["tool_calls"])
+                                delta = msg.get("content", "")
+                                if delta:
+                                    if ttft_ms == 0.0:
+                                        ttft_ms = (time.perf_counter() - t0) * 1000.0
+                                    chunks.append(delta)
+                                    if cb is not None:
+                                        tok = extractor.feed(delta)
+                                        if tok:
+                                            cb(tok)
+                                if obj.get("done"):
+                                    eval_count = int(obj.get("eval_count") or 0)
+                                    eval_dur_ns = int(obj.get("eval_duration") or 0)
+                                    break
                         break
-        finally:
-            with self._lock:
-                if self._active_cancel is ev:
-                    self._active_cancel = None
+                    except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as exc:
+                        # Retry transient failure only if zero chunks received yet.
+                        if chunks or attempt >= self._max_retries:
+                            raise
+                        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in {502, 503, 504}:
+                            raise
+                        time.sleep(0.15)
+            finally:
+                with self._lock:
+                    if self._active_cancel is ev:
+                        self._active_cancel = None
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         raw_content = "".join(chunks)
+        native_calls = ResponseValidator._validate_tool_calls(raw_native_calls)
+        if native_calls and not raw_content.strip():
+            raw_content = json.dumps({"reply": "On it.", "emotion": "thinking"})
         if eval_count == 0 and raw_content:
             eval_count = max(1, len(raw_content) // 4)
         tps = 0.0
@@ -230,6 +380,12 @@ class OllamaProvider(AIProvider):
             eval_count=eval_count,
             cancelled=cancelled,
         )
+        if native_calls:
+            seen = {(tc.tool, json.dumps(tc.args, sort_keys=True)) for tc in validated.tool_calls}
+            for nc in native_calls:
+                key = (nc.tool, json.dumps(nc.args, sort_keys=True))
+                if key not in seen:
+                    validated.tool_calls.append(nc)
         # If stream returned plain text without JSON wrapper, emit remaining reply to callback.
         if cb is not None and not cancelled and not extractor.emitted_any and validated.reply:
             cb(validated.reply)

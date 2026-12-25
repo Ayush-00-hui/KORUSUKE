@@ -282,6 +282,7 @@ class RobotController:
             fallback_to_mock=cfg.ai.fallback_to_mock,
             privacy_guard=self.privacy,
             tool_registry=self.tool_registry,
+            working_memory=self.working_memory,
         )
         self.commands = SlashCommandDispatcher(
             config_manager=config_manager,
