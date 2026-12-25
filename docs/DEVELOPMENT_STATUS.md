@@ -13,7 +13,8 @@ Active Branch: `feat/phase-3-0-cognitive-intelligence`
 | Phase 3.0 | Architecture Audit, Core Subsystem Extraction (`src/korusuke/core/`), Security/Reliability Hardening & CUDA Detection Fix | Complete | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_0_REPORT.md`) |
 | Phase 3.1 | Multi-Mode Intelligence, Local LLM Brain Upgrade, Stateful GoalPlanner, Observable ActionVerifier & Working Memory (Sections 4–8) | Complete | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_1_REPORT.md`) |
 | Phase 3.2 | Long-Term Memory Versioning, Unicode FTS5 RAG, Incremental Context, Feedback Learning & Unified Security/Privacy (Sections 9–15) | Complete | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_2_REPORT.md`) |
-| **Phase 3.3** | **Grounded Internet, Proactive Scheduler, Voice Calibration, Disabled-by-Default Vision, Skill Plugins, Digital Twin, Authenticated v3 API & 200-Case Eval (Sections 16–26)** | **Complete** | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_3_REPORT.md`) |
+| Phase 3.3 | Grounded Internet, Proactive Scheduler, Voice Calibration, Disabled-by-Default Vision, Skill Plugins, Digital Twin, Authenticated v3 API & 200-Case Eval (Sections 16–26) | Complete | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_3_REPORT.md`) |
+| **Final Gate** | **Section 27–28: v1→v2 Migration Gate, `.github/workflows/ci.yml`, `COGNITIVE_ARCHITECTURE.md`, `SECURITY_AUDIT.md`, `FUTURE_FINE_TUNING_PLAN.md`, Implementation & Evaluation Reports** | **Complete** | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_0_EVALUATION_REPORT.md`) |
 
 ## Next Action Required
-- User review of branch `feat/phase-3-0-cognitive-intelligence` before merging into `main`, plus optional interactive human microphone / TTS / live Ollama daemon runs when Ollama server is started.
+- User review of branch `feat/phase-3-0-cognitive-intelligence` before merging into `main`, plus optional live Ollama daemon + physical human microphone/TTS verification.
