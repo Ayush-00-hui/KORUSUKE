@@ -457,12 +457,15 @@ class DesktopAgentServer:
         self.lan_enabled = lan_enabled
         self._started_at = time.monotonic()
         self._httpd: ThreadingHTTPServer | None = None
+        self._last_bound_port: int | None = None
         self._thread: threading.Thread | None = None
 
     @property
     def bound_port(self) -> int:
         if self._httpd is not None:
             return int(self._httpd.server_address[1])
+        if self._last_bound_port is not None:
+            return self._last_bound_port
         return self.port
 
     @property
@@ -561,6 +564,7 @@ class DesktopAgentServer:
         if self._httpd is not None:
             return
         self._httpd = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        self._last_bound_port = int(self._httpd.server_address[1])
         if background:
             self._thread = threading.Thread(target=self._httpd.serve_forever, name="korusuke-desktop-agent", daemon=True)
             self._thread.start()

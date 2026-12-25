@@ -204,6 +204,7 @@ def test_desktop_agent_server_auth_malformed_replay_estop_and_offline(tmp_path: 
     server.start(background=True)
     client = DesktopAgentClient(base_url=server.base_url, secret_token=token)
 
+    stopped_url = server.base_url
     try:
         # 1. Health endpoint works.
         h = client.health(force=True)
@@ -245,7 +246,8 @@ def test_desktop_agent_server_auth_malformed_replay_estop_and_offline(tmp_path: 
         server.stop()
 
     # 8. Graceful offline handling after server stops (Windows may timeout or refuse).
-    offline_client = DesktopAgentClient(base_url=server.base_url, secret_token=token, timeout_seconds=1.0)
+    assert not stopped_url.endswith(":0")
+    offline_client = DesktopAgentClient(base_url=stopped_url, secret_token=token, timeout_seconds=1.0)
     try:
         r_off = offline_client.execute(AgentCommandName.LIST_RUNNING_APPS)
         assert not r_off.ok and r_off.error in {"AGENT_OFFLINE", "AGENT_TIMEOUT"}

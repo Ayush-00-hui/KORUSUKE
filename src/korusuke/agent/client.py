@@ -84,8 +84,8 @@ class DesktopAgentClient:
             resp = self._client.post(f"{self.base_url}/v1/command", json=req.model_dump(mode="json"))
             if not resp.content or resp.status_code >= 502:
                 raise httpx.ConnectError(f"Empty or gateway response (HTTP {resp.status_code}) from {self.base_url}")
-            self._last_health_ok = True
             data = resp.json()
+            self._last_health_ok = True
             parsed = AgentResponse.model_validate(data)
             self._last_emergency_stop = parsed.status == "emergency_stopped"
             return parsed
@@ -100,7 +100,7 @@ class DesktopAgentClient:
                 message="Desktop Agent timed out responding.",
                 error="AGENT_TIMEOUT",
             )
-        except httpx.RequestError:
+        except (httpx.RequestError, ValueError):
             self._last_health_ok = False
             return AgentResponse(
                 ok=False,
