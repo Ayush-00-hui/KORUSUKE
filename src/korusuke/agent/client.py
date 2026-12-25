@@ -37,7 +37,8 @@ class DesktopAgentClient:
             self._token = secret_token
         else:
             self._token, _ = load_or_create_token(token_path)
-        self._client = httpx.Client(timeout=timeout_seconds)
+        # Localhost agent traffic must never route through HTTP_PROXY/HTTPS_PROXY env vars.
+        self._client = httpx.Client(timeout=timeout_seconds, trust_env=False)
         self._last_health_ok: bool = False
         self._last_emergency_stop: bool = False
         self._last_health_at: float = 0.0
@@ -81,22 +82,13 @@ class DesktopAgentClient:
         req.signature = compute_request_signature(self._token, req)
         try:
             resp = self._client.post(f"{self.base_url}/v1/command", json=req.model_dump(mode="json"))
+            if not resp.content or resp.status_code >= 502:
+                raise httpx.ConnectError(f"Empty or gateway response (HTTP {resp.status_code}) from {self.base_url}")
             self._last_health_ok = True
             data = resp.json()
             parsed = AgentResponse.model_validate(data)
             self._last_emergency_stop = parsed.status == "emergency_stopped"
             return parsed
-        except httpx.ConnectError:
-            self._last_health_ok = False
-            return AgentResponse(
-                ok=False,
-                request_id=req.request_id,
-                command=command.value,
-                status="failed",
-                permission=PermissionLevel.LOW_RISK,
-                message=f"Desktop Agent is offline ({self.base_url}). Start it with 'python run_agent.py' or '/agent start'.",
-                error="AGENT_OFFLINE",
-            )
         except httpx.TimeoutException:
             self._last_health_ok = False
             return AgentResponse(
@@ -107,6 +99,17 @@ class DesktopAgentClient:
                 permission=PermissionLevel.LOW_RISK,
                 message="Desktop Agent timed out responding.",
                 error="AGENT_TIMEOUT",
+            )
+        except httpx.RequestError:
+            self._last_health_ok = False
+            return AgentResponse(
+                ok=False,
+                request_id=req.request_id,
+                command=command.value,
+                status="failed",
+                permission=PermissionLevel.LOW_RISK,
+                message=f"Desktop Agent is offline ({self.base_url}). Start it with 'python run_agent.py' or '/agent start'.",
+                error="AGENT_OFFLINE",
             )
         except Exception as exc:
             return AgentResponse(

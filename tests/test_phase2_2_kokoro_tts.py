@@ -65,8 +65,14 @@ def test_kokoro_voices_synthesis_streaming_and_persistence(tmp_path: Path) -> No
     # Unconfigured bare KokoroTTS remains unavailable (preserves offline behavior check)
     assert KokoroTTS().is_available() is False
 
-    if not DEFAULT_KOKORO_MODEL.is_file() or not DEFAULT_KOKORO_VOICES.is_file():
-        pytest.skip("Local Kokoro weights not present in workspace")
+    import importlib.util
+
+    if (
+        importlib.util.find_spec("kokoro_onnx") is None
+        or not DEFAULT_KOKORO_MODEL.is_file()
+        or not DEFAULT_KOKORO_VOICES.is_file()
+    ):
+        pytest.skip("kokoro-onnx package or local Kokoro weights not available")
 
     cfg_path = tmp_path / "settings.yaml"
     cm = ConfigManager(config_path=cfg_path)
