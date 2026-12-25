@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import secrets
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -106,26 +112,120 @@ class DesktopExecutionService:
         return self._ctrl.permissions.is_emergency_stopped or self._ctrl.agent_client.status_label() == "stop"
 
 
-def create_intelligence_api(controller: RobotController):
-    """Optional FastAPI app exposing IntelligenceService on localhost for future Pi client integration.
+class PairingAuthGuard:
+    """HMAC-SHA256 + timestamp + nonce replay guard for Distributed Brain communication (Section 24)."""
 
-    NOTE: Do NOT bind to 0.0.0.0 without authenticated mTLS / pairing.
+    PROTOCOL_VERSION = "3.0.0"
+
+    def __init__(self, shared_secret: str | None = None, max_skew_seconds: float = 60.0) -> None:
+        self._secret = (shared_secret or secrets.token_hex(24)).encode("utf-8")
+        self._max_skew = max(10.0, float(max_skew_seconds))
+        self._paired_devices: set[str] = set()
+        self._seen_nonces: deque[str] = deque(maxlen=500)
+        self._lock = threading.RLock()
+
+    @property
+    def has_configured_secret(self) -> bool:
+        return len(self._secret) >= 16
+
+    def register_device(self, device_id: str) -> None:
+        cleaned = device_id.strip()
+        if cleaned:
+            with self._lock:
+                self._paired_devices.add(cleaned)
+
+    def sign_request(self, device_id: str, timestamp: str, nonce: str, body: str = "") -> str:
+        msg = f"{device_id}|{timestamp}|{nonce}|{body}".encode("utf-8")
+        return hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
+
+    def verify_request(
+        self,
+        *,
+        device_id: str,
+        timestamp: str,
+        nonce: str,
+        signature: str,
+        body: str = "",
+        now_ts: float | None = None,
+    ) -> tuple[bool, str]:
+        dev = (device_id or "").strip()
+        if not dev or not nonce or not signature:
+            return False, "Missing required device pairing authentication headers."
+        with self._lock:
+            if self._paired_devices and dev not in self._paired_devices:
+                return False, f"Unrecognized device '{dev}'."
+            try:
+                ts_val = float(timestamp)
+            except (TypeError, ValueError):
+                return False, "Invalid request timestamp."
+            cur = time.time() if now_ts is None else float(now_ts)
+            if abs(cur - ts_val) > self._max_skew:
+                return False, "Expired request timestamp."
+            nonce_key = f"{dev}:{nonce}"
+            if nonce_key in self._seen_nonces:
+                return False, "Replay detected: nonce already used."
+            expected = self.sign_request(dev, timestamp, nonce, body)
+            if not hmac.compare_digest(expected, signature.strip().lower()):
+                return False, "Invalid HMAC pairing signature."
+            self._seen_nonces.append(nonce_key)
+        return True, "Authenticated"
+
+
+def validate_api_bind_host(host: str, auth_guard: PairingAuthGuard | None, tls_enabled: bool = False) -> tuple[bool, str]:
+    """Refuse exposing IntelligenceService beyond localhost unless pairing + TLS are enabled."""
+    low = (host or "").strip().lower()
+    if low in {"127.0.0.1", "localhost", "::1"}:
+        return True, "Localhost bind allowed."
+    if auth_guard is None or not auth_guard.has_configured_secret or not tls_enabled:
+        return False, "Refusing LAN bind without authenticated encrypted pairing (PairingAuthGuard + TLS)."
+    return True, "Authenticated encrypted LAN bind allowed."
+
+
+def create_intelligence_api(
+    controller: RobotController,
+    *,
+    auth_guard: PairingAuthGuard | None = None,
+):
+    """FastAPI app exposing versioned v2/v3 IntelligenceService with pairing auth & replay protection.
+
+    Localhost-only by default; use `validate_api_bind_host()` before binding beyond 127.0.0.1.
     """
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Header, HTTPException, Request
     from pydantic import BaseModel
 
-    app = FastAPI(title="Korusuke Intelligence Service", version="2.0.0")
+    app = FastAPI(title="Korusuke Intelligence Service", version=PairingAuthGuard.PROTOCOL_VERSION)
     intel = IntelligenceService(controller)
     client_view = RobotClientAdapter(controller)
+    guard = auth_guard or PairingAuthGuard()
 
     class TurnIn(BaseModel):
         text: str
 
+    def _require_v3_auth(
+        x_korusuke_device_id: str | None,
+        x_korusuke_timestamp: str | None,
+        x_korusuke_nonce: str | None,
+        x_korusuke_signature: str | None,
+        raw_body: str = "",
+    ) -> str:
+        ok, reason = guard.verify_request(
+            device_id=x_korusuke_device_id or "",
+            timestamp=x_korusuke_timestamp or "",
+            nonce=x_korusuke_nonce or "",
+            signature=x_korusuke_signature or "",
+            body=raw_body,
+        )
+        if not ok:
+            raise HTTPException(status_code=401, detail=reason)
+        return x_korusuke_device_id or ""
+
     @app.get("/v2/health")
+    @app.get("/v3/health")
     def health() -> dict[str, Any]:
         hw = intel.hardware_status()
         return {
             "status": "ok",
+            "protocol_version": PairingAuthGuard.PROTOCOL_VERSION,
             "provider": controller.conversation.provider_name,
             "performance_mode": controller.config_manager.config.robot.performance_mode.value,
             "profile": hw.detected_profile,
@@ -149,4 +249,38 @@ def create_intelligence_api(controller: RobotController):
         res = intel.process_text(body.text)
         return res.model_dump(mode="json")
 
+    @app.get("/v3/state")
+    def v3_state(
+        x_korusuke_device_id: str | None = Header(default=None),
+        x_korusuke_timestamp: str | None = Header(default=None),
+        x_korusuke_nonce: str | None = Header(default=None),
+        x_korusuke_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        dev = _require_v3_auth(x_korusuke_device_id, x_korusuke_timestamp, x_korusuke_nonce, x_korusuke_signature)
+        st = client_view.get_device_state()
+        return {
+            "protocol_version": PairingAuthGuard.PROTOCOL_VERSION,
+            "device_id": dev,
+            "emotion": st.emotion.value,
+            "voice_state": st.voice_state.value,
+            "busy": st.busy,
+            "provider": st.provider,
+            "emergency_stopped": controller.permissions.is_emergency_stopped,
+        }
+
+    @app.post("/v3/turn")
+    async def v3_turn(
+        request: Request,
+        body: TurnIn,
+        x_korusuke_device_id: str | None = Header(default=None),
+        x_korusuke_timestamp: str | None = Header(default=None),
+        x_korusuke_nonce: str | None = Header(default=None),
+        x_korusuke_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        raw = (await request.body()).decode("utf-8", errors="ignore")
+        _require_v3_auth(x_korusuke_device_id, x_korusuke_timestamp, x_korusuke_nonce, x_korusuke_signature, raw)
+        res = intel.process_text(body.text)
+        return res.model_dump(mode="json")
+
+    app.state.auth_guard = guard
     return app

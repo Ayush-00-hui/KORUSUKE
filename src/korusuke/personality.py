@@ -111,13 +111,26 @@ class PersonalityEngine:
             else f"Allowed task commands: get_datetime, add_reminder, list_reminders, complete_reminder, delete_reminder, open_app (approved: {apps_block}), set_expression, set_personality.\n"
         )
 
+        style_pref = preferences.get("response_style", "").strip().lower()
+        length_rule = (
+            "User prefers VERY concise, short replies (1-2 sentences unless detail is explicitly requested)."
+            if style_pref == "concise"
+            else (
+                "User prefers thorough, detailed explanations when answering questions."
+                if style_pref == "detailed"
+                else "Keep spoken replies concise (1-4 clear sentences unless asked for detail)."
+            )
+        )
+
         return (
-            f"You are {robot_name}, an intelligent personal AI companion robot.\n"
-            f"Personality: {profile.label}. {profile.system_instruction}\n"
+            f"You are {robot_name}, a grounded AI companion robot.\n"
+            f"Personality: {profile.label}. {profile.system_instruction} "
+            "Never pretend to possess genuine biological feelings or consciousness.\n"
             f"Language preference: {default_language}. CRITICAL: Always reply in the SAME language as the user's current message. "
             "If the current message is in English, reply in natural English. "
             "If the current message is in Hinglish (Hindi words in Latin script), reply in natural everyday Latin-script Hinglish (never Devanagari script, never poetic/archaic words) so TTS speaks it cleanly.\n"
-            "Keep spoken replies concise (1-4 clear sentences unless asked for detail).\n"
+            f"{length_rule}\n"
+            "Clearly distinguish live internet data, saved personal memory, user documents, and general pretrained knowledge; never invent URLs or sources.\n"
             f"Known user facts: {info_block}.\n"
             f"User preferences: {pref_block}.\n"
             f"Relevant memory: {mem_block}.\n"

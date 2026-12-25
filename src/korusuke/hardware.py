@@ -9,6 +9,8 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -363,3 +365,73 @@ def resolve_performance_budget(mode: PerformanceMode, gpu: GPUInfo | None = None
                 lazy_unload_seconds=base.lazy_unload_seconds,
             )
     return base
+
+
+@dataclass(frozen=True)
+class EndToEndLatencyRecord:
+    """Full pipeline timing breakdown (capture -> STT -> router -> LLM -> verify -> TTS TTFA)."""
+
+    capture_ms: float = 0.0
+    stt_ms: float = 0.0
+    router_ms: float = 0.0
+    llm_ms: float = 0.0
+    verify_ms: float = 0.0
+    tts_ttfa_ms: float = 0.0
+    total_ms: float = 0.0
+
+
+class EndToEndLatencyTracker:
+    """Thread-safe ring tracker of full end-to-end interaction latencies (Section 25)."""
+
+    def __init__(self, maxlen: int = 200) -> None:
+        self._lock = threading.RLock()
+        self._records: deque[EndToEndLatencyRecord] = deque(maxlen=max(10, int(maxlen)))
+
+    def record(self, rec: EndToEndLatencyRecord) -> None:
+        with self._lock:
+            self._records.append(rec)
+
+    def summary(self) -> dict[str, float]:
+        with self._lock:
+            items = list(self._records)
+        if not items:
+            return {"count": 0, "avg_total_ms": 0.0, "p95_total_ms": 0.0}
+        totals = sorted(r.total_ms for r in items)
+        p95_idx = min(len(totals) - 1, int(len(totals) * 0.95))
+        return {
+            "count": len(items),
+            "avg_total_ms": round(sum(totals) / len(totals), 2),
+            "p95_total_ms": round(totals[p95_idx], 2),
+            "avg_stt_ms": round(sum(r.stt_ms for r in items) / len(items), 2),
+            "avg_llm_ms": round(sum(r.llm_ms for r in items) / len(items), 2),
+            "avg_tts_ttfa_ms": round(sum(r.tts_ttfa_ms for r in items) / len(items), 2),
+        }
+
+
+def recommend_mode_for_environment(hw: HardwareSnapshot, *, on_battery: bool = False) -> PerformanceMode:
+    """Choose ECO/BALANCED/PERFORMANCE cleanly for battery preservation and VRAM limits."""
+    if on_battery or not hw.gpu.available or hw.gpu.vram_total_mb < 3500:
+        return PerformanceMode.ECO
+    if hw.gpu.vram_free_mb >= 6000 and hw.ram_total_gb >= 14.0:
+        return PerformanceMode.PERFORMANCE
+    return PerformanceMode.BALANCED
+
+
+def handle_gpu_oom() -> tuple[bool, str]:
+    """Best-effort GPU OOM recovery: clear torch cache and recommend CPU speech fallback."""
+    cleared = False
+    try:
+        if importlib.util.find_spec("torch") is not None:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                cleared = True
+    except Exception:
+        pass
+    msg = (
+        "Cleared PyTorch CUDA cache and recommend switching STT/TTS to CPU + ECO/BALANCED mode."
+        if cleared
+        else "GPU OOM recovery triggered; falling back to CPU/ECO resource tier."
+    )
+    return cleared, msg

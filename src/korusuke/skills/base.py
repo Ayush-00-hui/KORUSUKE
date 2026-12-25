@@ -15,13 +15,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SkillSpec:
-    """Metadata describing a registered skill."""
+    """Metadata describing a registered skill or plugin adapter."""
 
     name: str
     task_name: TaskName
     description: str
     arguments: dict[str, str] = field(default_factory=dict)
     permission: PermissionLevel = PermissionLevel.READ_ONLY
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    side_effect_class: str = "read_only"  # "read_only" | "local_state" | "external_draft" | "system_control"
+    runtime_limit_seconds: float = 15.0
+    verification_method: str = "status_check"
+    supported_platforms: tuple[str, ...] = ("windows", "linux", "darwin")
 
 
 class Skill(ABC):

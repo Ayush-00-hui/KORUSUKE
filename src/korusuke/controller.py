@@ -37,13 +37,17 @@ from korusuke.core.perception import PerceptionManager
 from korusuke.core.permissions import PermissionManager
 from korusuke.core.personality_manager import PersonalityManager
 from korusuke.core.planner import GoalPlanner
+from korusuke.core.proactive import ProactiveAssistant
 from korusuke.core.rag import LocalKnowledgeBase
 from korusuke.core.task_executor import TaskExecutor
 from korusuke.core.verifier import ActionVerifier
+from korusuke.core.vision import VisionService
 from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
-from korusuke.hardware import PerformanceMode
+from korusuke.hardware import EndToEndLatencyTracker, PerformanceMode
+from korusuke.hardware_twin import SimulatedRobotTwin
+from korusuke.skills.plugin_system import PluginManager
 from korusuke.intents import OfflineIntentEngine
 from korusuke.memory import MemoryManager
 from korusuke.models import (
@@ -169,6 +173,10 @@ class RobotController:
         self.local_file_assistant = ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None)
         self.knowledge_base = LocalKnowledgeBase(self.memory, self.local_file_assistant)
         self.feedback = FeedbackManager(self.memory, opt_in_dataset=False)
+        self.proactive = ProactiveAssistant(event_bus=self.event_bus)
+        self.vision = VisionService(file_assistant=self.local_file_assistant)
+        self.digital_twin = SimulatedRobotTwin()
+        self.latency_tracker = EndToEndLatencyTracker()
         self.uia_controller = WindowsUIAController()
 
         email_provider = (
@@ -217,6 +225,7 @@ class RobotController:
             tool_registry=self.tool_registry,
             event_bus=self.event_bus,
         )
+        self.plugins = PluginManager(permission_check=self.permissions.can_run_tool)
         self.verifier = ActionVerifier(
             event_bus=self.event_bus,
             memory=self.memory,
