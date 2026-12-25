@@ -149,6 +149,7 @@ class TurnResult(BaseModel):
     task_results: list[TaskResult] = Field(default_factory=list)
     provider: str = "mock"
     route: str = "deterministic"
+    mode: str = ""
     latency_ms: float = 0.0
     ttft_ms: float = 0.0
     tokens_per_second: float = 0.0

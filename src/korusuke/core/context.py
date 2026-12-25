@@ -8,6 +8,7 @@ from typing import Callable
 
 from korusuke.comms.engine import CommunicationEngine
 from korusuke.core.event_bus import EventBus, EventTopics
+from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
 from korusuke.models import Emotion, TurnResult
@@ -24,11 +25,13 @@ class ContextManager:
         comms: CommunicationEngine,
         emotion: EmotionEngine,
         event_bus: EventBus | None = None,
+        working_memory: WorkingMemory | None = None,
     ) -> None:
         self.dialogue = dialogue
         self.comms = comms
         self.emotion = emotion
         self._bus = event_bus
+        self.working_memory = working_memory or WorkingMemory()
 
         self.request_queue: queue.Queue[str | None] = queue.Queue(maxsize=self.MAX_PENDING_REQUESTS)
         self.result_queue: queue.Queue[TurnResult] = queue.Queue()
@@ -131,6 +134,15 @@ class ContextManager:
             self.dialogue.clear()
             self.emotion.set_emotion(Emotion.IDLE)
             return TurnResult(user_text=text, reply="Okay, cancelled that.", emotion=Emotion.IDLE, provider="dialogue", route="dialogue")
+
+        # Allow seamless subject changes without swallowing new commands/questions into stale prompts.
+        if (
+            not self.dialogue.is_affirmative(text)
+            and not self.dialogue.is_negative(text)
+            and self.working_memory.is_subject_change(text, pending_dlg.kind)
+        ):
+            self.dialogue.clear()
+            return reenter(text)
 
         if pending_dlg.kind == "email_topic":
             recipient = pending_dlg.slots["recipient"]

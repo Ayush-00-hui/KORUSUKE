@@ -24,6 +24,8 @@ class EventTopics:
     TURN_COMPLETED = "turn.completed"
     TURN_CANCELLED = "turn.cancelled"
     TASK_VERIFIED = "task.verified"
+    MODE_SELECTED = "cognitive.mode_selected"
+    PLAN_UPDATED = "planner.plan_updated"
     EMERGENCY_STOP = "security.emergency_stop"
     EMERGENCY_RESUMED = "security.emergency_resumed"
     EMOTION_CHANGED = "emotion.changed"

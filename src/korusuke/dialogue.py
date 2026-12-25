@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 class PendingDialogue:
     kind: str  # "email_topic" | "email_review" | "whatsapp_body" | "reminder_text" | "todo_title"
     slots: dict[str, str] = field(default_factory=dict)
+    task_id: str | None = None
     created_at: float = field(default_factory=time.monotonic)
     expires_at: float = field(default_factory=lambda: time.monotonic() + 120.0)
 
@@ -29,12 +30,13 @@ class MultiTurnDialogueManager:
         self._pending: PendingDialogue | None = None
         self._lock = threading.RLock()
 
-    def start(self, kind: str, **slots: str) -> None:
+    def start(self, kind: str, task_id: str | None = None, **slots: str) -> None:
         now = self._clock()
         with self._lock:
             self._pending = PendingDialogue(
                 kind=kind,
                 slots=dict(slots),
+                task_id=task_id,
                 created_at=now,
                 expires_at=now + self._ttl,
             )

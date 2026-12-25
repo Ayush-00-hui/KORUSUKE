@@ -9,11 +9,18 @@ from typing import Callable
 
 from korusuke.ai.base import TokenCallback
 from korusuke.conversation import ConversationEngine
+from korusuke.core.event_bus import EventBus, EventTopics
+from korusuke.core.mode_selector import (
+    CognitiveMode,
+    is_informational_question,
+    select_cognitive_mode,
+)
+from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
 from korusuke.intents import OfflineIntentEngine
 from korusuke.memory import MemoryManager
-from korusuke.models import Emotion, TaskName, ToolCallProposal, TurnResult
+from korusuke.models import Emotion, TaskCommand, TaskName, TaskResult, ToolCallProposal, TurnResult
 from korusuke.privacy import PrivacyGuard
 from korusuke.tools import ToolRegistry
 from korusuke.workflows import WorkflowRunner
@@ -64,6 +71,8 @@ class HybridIntelligenceRouter:
         on_phase1_4_intent: Callable[[str, str, dict[str, str]], TurnResult],
         on_slash: Callable[[str], TurnResult] | None = None,
         task_executor: Callable[[TaskCommand], TaskResult] | None = None,
+        working_memory: WorkingMemory | None = None,
+        event_bus: EventBus | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -76,6 +85,21 @@ class HybridIntelligenceRouter:
         self._exec_phase1_4 = on_phase1_4_intent
         self._exec_slash = on_slash
         self._exec_task = task_executor or (lambda cmd: self.tools.tasks.execute(cmd, user_confirmed=False))
+        self.working_memory = working_memory or WorkingMemory()
+        self._bus = event_bus
+        self.last_mode: CognitiveMode = CognitiveMode.FAST
+
+    def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
+        result.mode = mode.value
+        self.last_mode = mode
+        if self._bus:
+            self._bus.publish(
+                EventTopics.MODE_SELECTED,
+                {"mode": mode.value, "route": result.route, "provider": result.provider},
+                source="router",
+            )
+        self.working_memory.record_turn(raw_user_text, result)
+        return result
 
     def route(
         self,
@@ -85,9 +109,39 @@ class HybridIntelligenceRouter:
         on_progress: Callable[[str], None] | None = None,
         _routine_stack: set[str] | None = None,
     ) -> TurnResult:
-        cleaned = text.strip()
-        if not cleaned:
-            return TurnResult(user_text="", reply="", emotion=self.emotion.current, provider="router", route="empty")
+        raw_input = text.strip()
+        if not raw_input:
+            return self._finalize_turn(
+                "",
+                TurnResult(user_text="", reply="", emotion=self.emotion.current, provider="router", route="empty"),
+                CognitiveMode.FAST,
+            )
+
+        # Resolve working-memory references ('it', 'that', 'first result', 'this file', etc.)
+        main_p = self.memory.get_main_project()
+        cleaned, ref_meta = self.working_memory.resolve_references(
+            raw_input,
+            main_project=main_p["name"] if main_p else "",
+        )
+        if ref_meta.get("resolved_url") and ref_meta.get("reference") == "first_result":
+            res = self.tools.execute_tool_call(
+                ToolCallProposal(tool="open_url", args={"url": ref_meta["resolved_url"]}),
+                source="user",
+            )
+            emo = Emotion.TASK_COMPLETE if res.ok else Emotion.CONCERNED
+            self.emotion.set_emotion(emo, duration_seconds=8.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=raw_input,
+                    reply=res.message,
+                    emotion=emo,
+                    task_results=[res],
+                    provider="working_memory",
+                    route="web_browser",
+                ),
+                CognitiveMode.ACTION,
+            )
 
         # 1. User-defined routine fast-path (cycle- & depth-protected)
         routine = self.memory.get_routine(cleaned)
@@ -95,12 +149,16 @@ class HybridIntelligenceRouter:
             rkey = routine["name"].strip().lower()
             stack = set(_routine_stack or set())
             if rkey in stack or len(stack) >= 3:
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=f"Stopped recursive routine '{routine['name']}' (cycle or max depth exceeded).",
-                    emotion=Emotion.CONCERNED,
-                    provider="routine",
-                    route="routine_blocked",
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=f"Stopped recursive routine '{routine['name']}' (cycle or max depth exceeded).",
+                        emotion=Emotion.CONCERNED,
+                        provider="routine",
+                        route="routine_blocked",
+                    ),
+                    CognitiveMode.ACTION,
                 )
             stack.add(rkey)
             results = []
@@ -111,12 +169,16 @@ class HybridIntelligenceRouter:
                     res = self.route(step, cancel_event=cancel_event, _routine_stack=stack)
                 results.append(res.reply)
             self.emotion.set_emotion(Emotion.TASK_COMPLETE, duration_seconds=10.0)
-            return TurnResult(
-                user_text=cleaned,
-                reply=f"Running routine '{routine['name']}':\n" + "\n".join(results),
-                emotion=Emotion.TASK_COMPLETE,
-                provider="routine",
-                route="routine",
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply=f"Running routine '{routine['name']}':\n" + "\n".join(results),
+                    emotion=Emotion.TASK_COMPLETE,
+                    provider="routine",
+                    route="routine",
+                ),
+                CognitiveMode.FAST,
             )
 
         # 2. Natural-language memory save / update / forget / open-main-project
@@ -129,18 +191,26 @@ class HybridIntelligenceRouter:
             )
             emo = Emotion.HAPPY if res.ok else Emotion.CONCERNED
             self.emotion.set_emotion(emo, duration_seconds=8.0)
-            return TurnResult(user_text=cleaned, reply=res.message, emotion=emo, task_results=[res], provider="memory", route="memory")
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=cleaned, reply=res.message, emotion=emo, task_results=[res], provider="memory", route="memory"),
+                CognitiveMode.FAST,
+            )
 
         if _OPEN_MAIN_PROJ_RE.search(cleaned):
             main = self.memory.get_main_project()
             if not main:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply="You haven't configured a main project yet. Tell me 'Remember that my main project is <name>'.",
-                    emotion=Emotion.CONFUSED,
-                    provider="memory",
-                    route="clarification",
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="You haven't configured a main project yet. Tell me 'Remember that my main project is <name>'.",
+                        emotion=Emotion.CONFUSED,
+                        provider="memory",
+                        route="clarification",
+                    ),
+                    CognitiveMode.CLARIFICATION,
                 )
             res = self.tools.execute_tool_call(
                 ToolCallProposal(tool="open_project", args={"project": main["name"], "vscode": True}),
@@ -148,13 +218,17 @@ class HybridIntelligenceRouter:
             )
             emo = Emotion.TASK_COMPLETE if res.ok else Emotion.CONCERNED
             self.emotion.set_emotion(emo, duration_seconds=10.0)
-            return TurnResult(
-                user_text=cleaned,
-                reply=f"Opening your configured {main['name'].upper()} project.\n{res.message}",
-                emotion=emo,
-                task_results=[res],
-                provider="memory",
-                route="memory_action",
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply=f"Opening your configured {main['name'].upper()} project.\n{res.message}",
+                    emotion=emo,
+                    task_results=[res],
+                    provider="memory",
+                    route="memory_action",
+                ),
+                CognitiveMode.FAST,
             )
 
         m_rem_fact = _REMEMBER_FACT_RE.search(cleaned) or _CORRECT_FACT_RE.search(cleaned)
@@ -168,14 +242,18 @@ class HybridIntelligenceRouter:
             )
             emo = Emotion.HAPPY if res.ok else Emotion.THINKING
             self.emotion.set_emotion(emo, duration_seconds=8.0)
-            return TurnResult(
-                user_text=cleaned,
-                reply=res.message,
-                emotion=emo,
-                task_results=[res],
-                provider="memory",
-                route="memory",
-                pending_consents=[res.confirmation_id] if res.confirmation_id else [],
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply=res.message,
+                    emotion=emo,
+                    task_results=[res],
+                    provider="memory",
+                    route="memory",
+                    pending_consents=[res.confirmation_id] if res.confirmation_id else [],
+                ),
+                CognitiveMode.FAST,
             )
 
         m_forget = _FORGET_RE.search(cleaned)
@@ -183,18 +261,30 @@ class HybridIntelligenceRouter:
             key = m_forget.group(1).strip().lower().replace(" ", "_")
             res = self.tools.execute_tool_call(ToolCallProposal(tool="forget_memory", args={"key": key}), source="user")
             self.emotion.set_emotion(Emotion.IDLE, duration_seconds=6.0)
-            return TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.IDLE, task_results=[res], provider="memory", route="memory")
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.IDLE, task_results=[res], provider="memory", route="memory"),
+                CognitiveMode.FAST,
+            )
 
-        # 3. Deterministic offline intent engine (zero LLM cost for simple commands!)
-        intent = self.intents.match(cleaned)
+        # 3. Deterministic offline intent engine (bypassed automatically for informational/hypothetical questions!)
+        intent = None if is_informational_question(cleaned) else self.intents.match(cleaned)
         if intent is not None:
             if intent.intent == "compose_email_need_topic":
                 self.dialogue.start("email_topic", recipient=intent.action_data["recipient"])
                 self.emotion.set_emotion(Emotion.CURIOUS, duration_seconds=12.0)
-                return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CURIOUS, provider="dialogue", route="clarification")
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CURIOUS, provider="dialogue", route="clarification"),
+                    CognitiveMode.CLARIFICATION,
+                )
             if intent.clarification:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
-                return TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CONFUSED, provider="intent", route="clarification")
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=cleaned, reply=intent.reply, emotion=Emotion.CONFUSED, provider="intent", route="clarification"),
+                    CognitiveMode.CLARIFICATION,
+                )
 
             if intent.intent == "pc_tool":
                 tool_name = intent.action_data.get("tool", "")
@@ -202,14 +292,18 @@ class HybridIntelligenceRouter:
                 res = self.tools.execute_tool_call(ToolCallProposal(tool=tool_name, args=tool_args), source="user")
                 emo = Emotion.TASK_COMPLETE if res.ok else (Emotion.CONCERNED if res.confirmation_id else Emotion.CONFUSED)
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=res.message,
-                    emotion=emo,
-                    task_results=[res],
-                    provider="pc_tool",
-                    route="deterministic",
-                    pending_confirmations=[res.confirmation_id] if res.confirmation_id else [],
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=res.message,
+                        emotion=emo,
+                        task_results=[res],
+                        provider="pc_tool",
+                        route="deterministic",
+                        pending_confirmations=[res.confirmation_id] if res.confirmation_id else [],
+                    ),
+                    CognitiveMode.FAST,
                 )
 
             if intent.intent in {
@@ -218,7 +312,7 @@ class HybridIntelligenceRouter:
             }:
                 res = self._exec_phase1_4(cleaned, intent.intent, intent.action_data)
                 res.route = "deterministic"
-                return res
+                return self._finalize_turn(raw_input, res, CognitiveMode.FAST)
 
             if intent.workflow_steps:
                 wf = self.workflows.run(intent.intent, intent.workflow_steps)
@@ -226,13 +320,17 @@ class HybridIntelligenceRouter:
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
                 msg = wf.format_summary() if len(wf.steps) > 1 else wf.steps[0].message
                 self.memory.log_action(intent.intent, "user", "executed" if wf.all_ok else "partial", msg)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=msg,
-                    emotion=emo,
-                    provider="workflow" if len(wf.steps) > 1 else "agent",
-                    route="workflow",
-                    pending_confirmations=wf.pending_confirmations,
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=msg,
+                        emotion=emo,
+                        provider="workflow" if len(wf.steps) > 1 else "agent",
+                        route="workflow",
+                        pending_confirmations=wf.pending_confirmations,
+                    ),
+                    CognitiveMode.ACTION,
                 )
 
             results = [self._exec_task(cmd) for cmd in intent.commands]
@@ -248,14 +346,18 @@ class HybridIntelligenceRouter:
             )
             if not any(c.name == TaskName.SET_EXPRESSION for c in intent.commands):
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
-            return TurnResult(
-                user_text=cleaned,
-                reply="\n".join(parts).strip() or "Done.",
-                emotion=emo,
-                task_results=results,
-                provider="intent",
-                route="deterministic",
-                pending_confirmations=pending_ids,
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply="\n".join(parts).strip() or "Done.",
+                    emotion=emo,
+                    task_results=results,
+                    provider="intent",
+                    route="deterministic",
+                    pending_confirmations=pending_ids,
+                ),
+                CognitiveMode.FAST,
             )
 
         # 4. Browser search or explicit live web search
@@ -268,7 +370,11 @@ class HybridIntelligenceRouter:
             res = self.tools.execute_tool_call(ToolCallProposal(tool="open_url", args={"url": url}), source="user")
             emo = Emotion.TASK_COMPLETE if res.ok else Emotion.ERROR
             self.emotion.set_emotion(emo, duration_seconds=8.0)
-            return TurnResult(user_text=cleaned, reply=res.message, emotion=emo, task_results=[res], provider="web", route="web_browser")
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=cleaned, reply=res.message, emotion=emo, task_results=[res], provider="web", route="web_browser"),
+                CognitiveMode.ACTION,
+            )
 
         m_web = _WEB_SEARCH_RE.search(cleaned)
         if m_web or _CURRENT_INFO_RE.search(cleaned):
@@ -278,7 +384,6 @@ class HybridIntelligenceRouter:
             res = self.tools.execute_tool_call(ToolCallProposal(tool="web_search", args={"query": q, "max_results": 5}), source="user")
             if res.ok and res.data.get("hits"):
                 sources = [{"title": h.get("title", ""), "url": h.get("url", "")} for h in res.data["hits"]]
-                # Ask LLM to synthesize cleanly if online, otherwise return structured snippets.
                 ok_prov, _ = self.conversation.provider.health_check()
                 if ok_prov and self.conversation.provider_name != "mock":
                     synth = self.conversation.process_turn(
@@ -287,25 +392,42 @@ class HybridIntelligenceRouter:
                         cancel_event=cancel_event,
                     )
                     synth.sources = sources
+                    synth.task_results = [res] + list(synth.task_results)
                     synth.route = "web_llm"
-                    return synth
+                    return self._finalize_turn(raw_input, synth, CognitiveMode.REASONING)
                 self.emotion.set_emotion(Emotion.CURIOUS, duration_seconds=10.0)
-                return TurnResult(
-                    user_text=cleaned,
-                    reply=res.message,
-                    emotion=Emotion.CURIOUS,
-                    task_results=[res],
-                    provider="web",
-                    route="web_offline_llm",
-                    sources=sources,
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=res.message,
+                        emotion=Emotion.CURIOUS,
+                        task_results=[res],
+                        provider="web",
+                        route="web_offline_llm",
+                        sources=sources,
+                    ),
+                    CognitiveMode.OFFLINE,
                 )
             self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=8.0)
-            return TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.CONCERNED, task_results=[res], provider="web", route="web_failed")
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.CONCERNED, task_results=[res], provider="web", route="web_failed"),
+                CognitiveMode.OFFLINE,
+            )
 
-        # 5. General reasoning / complex multi-step requests via LLM Brain
-        return self.conversation.process_turn(
+        # 5. Select Cognitive Mode for LLM Turn (CONVERSATION / REASONING / OFFLINE / ACTION)
+        decision = select_cognitive_mode(cleaned, provider_available=True)
+        llm_res = self.conversation.process_turn(
             cleaned,
             on_token=on_token,
             cancel_event=cancel_event,
             on_tool_progress=on_progress,
         )
+        if llm_res.route == "fallback_mock":
+            final_mode = CognitiveMode.OFFLINE
+        elif llm_res.task_results:
+            final_mode = CognitiveMode.ACTION
+        else:
+            final_mode = decision.mode
+        return self._finalize_turn(raw_input, llm_res, final_mode)

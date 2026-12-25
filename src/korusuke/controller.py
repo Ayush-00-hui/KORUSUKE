@@ -38,6 +38,7 @@ from korusuke.core.personality_manager import PersonalityManager
 from korusuke.core.planner import GoalPlanner
 from korusuke.core.task_executor import TaskExecutor
 from korusuke.core.verifier import ActionVerifier
+from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
 from korusuke.hardware import PerformanceMode
@@ -244,11 +245,13 @@ class RobotController:
 
         # --- Context & Perception ---
         self.dialogue = MultiTurnDialogueManager(ttl_seconds=120.0)
+        self.working_memory = WorkingMemory()
         self.context_manager = ContextManager(
             dialogue=self.dialogue,
             comms=self.comms,
             emotion=self.emotion,
             event_bus=self.event_bus,
+            working_memory=self.working_memory,
         )
         self.perception = PerceptionManager(
             config_manager=config_manager,
@@ -308,6 +311,8 @@ class RobotController:
             on_phase1_4_intent=self.executor.execute_phase1_4_intent,
             on_slash=self.commands.dispatch,
             task_executor=lambda cmd: self.executor.execute_task(cmd, user_confirmed=False),
+            working_memory=self.working_memory,
+            event_bus=self.event_bus,
         )
         self.intent_router = IntentRouter(self.router)
         self.cognitive_engine = CognitiveEngine(
