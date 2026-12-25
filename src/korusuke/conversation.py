@@ -137,6 +137,7 @@ class ConversationEngine:
         on_token: TokenCallback | None = None,
         cancel_event: threading.Event | None = None,
         on_tool_progress: Callable[[str], None] | None = None,
+        on_tool_phase: Callable[[], None] | None = None,
     ) -> TurnResult:
         raw_input = user_text.strip()
         if not raw_input:
@@ -282,6 +283,9 @@ class ConversationEngine:
         merged_calls: list[ToolCallProposal] = list(ai_resp.tool_calls)
         for cmd in ai_resp.commands:
             merged_calls.append(ToolCallProposal(tool=cmd.name.value, args=cmd.args))
+
+        if merged_calls and on_tool_phase is not None:
+            on_tool_phase()
 
         web_results_text: list[str] = []
         for call in merged_calls[: ToolRegistry.MAX_MULTI_STEP]:

@@ -213,7 +213,13 @@ class RobotController:
             tool_registry=self.tool_registry,
             event_bus=self.event_bus,
         )
-        self.verifier = ActionVerifier(event_bus=self.event_bus)
+        self.verifier = ActionVerifier(
+            event_bus=self.event_bus,
+            memory=self.memory,
+            comms=self.comms,
+            music_player=self.music_player,
+            local_app_manager=self.local_app_manager,
+        )
         self.executor = TaskExecutor(
             config_manager=config_manager,
             tasks=self.tasks,
@@ -241,6 +247,9 @@ class RobotController:
             workflow_runner=self.workflows,
             permissions=self.permissions,
             verifier=self.verifier,
+            tool_registry=self.tool_registry,
+            memory=self.memory,
+            event_bus=self.event_bus,
         )
 
         # --- Context & Perception ---
@@ -446,6 +455,7 @@ class RobotController:
             "emotion": self.resolve_display_emotion().value,
             "personality": self.personality.mode.value,
             "provider": self.conversation.provider_name,
+            "mode": getattr(self.router.last_mode, "value", "fast"),
             "perf": self.config_manager.config.robot.performance_mode.value,
             "tts": tts_label,
             "mic": mic_label,

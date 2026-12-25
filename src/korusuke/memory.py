@@ -152,6 +152,18 @@ class MemoryManager:
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS task_plans (
+                    plan_id TEXT PRIMARY KEY,
+                    goal TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    current_step INTEGER NOT NULL DEFAULT 0,
+                    steps_json TEXT NOT NULL,
+                    results_json TEXT NOT NULL DEFAULT '{}',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(reminders)").fetchall()}
@@ -791,6 +803,88 @@ class MemoryManager:
             self._conn.commit()
             return cur.rowcount > 0
 
+    # --- Persistent Stateful Task Plans ---
+
+    def save_task_plan(
+        self,
+        *,
+        plan_id: str,
+        goal: str,
+        state: str,
+        current_step: int,
+        steps: list[dict[str, Any]],
+        results: dict[str, Any],
+        error: str = "",
+    ) -> None:
+        now = _now_iso()
+        steps_json = json.dumps(steps, ensure_ascii=False)
+        results_json = json.dumps(results, ensure_ascii=False)
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM task_plans WHERE plan_id = ?",
+                (plan_id,),
+            ).fetchone()
+            created = existing["created_at"] if existing else now
+            self._conn.execute(
+                """
+                INSERT INTO task_plans (plan_id, goal, state, current_step, steps_json, results_json, error, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plan_id) DO UPDATE SET
+                    goal = excluded.goal,
+                    state = excluded.state,
+                    current_step = excluded.current_step,
+                    steps_json = excluded.steps_json,
+                    results_json = excluded.results_json,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """,
+                (plan_id, goal.strip(), state, int(current_step), steps_json, results_json, error, created, now),
+            )
+            self._conn.commit()
+
+    def get_task_plan(self, plan_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT plan_id, goal, state, current_step, steps_json, results_json, error, created_at, updated_at "
+                "FROM task_plans WHERE plan_id = ?",
+                (plan_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "plan_id": row["plan_id"],
+            "goal": row["goal"],
+            "state": row["state"],
+            "current_step": int(row["current_step"]),
+            "steps": json.loads(row["steps_json"]),
+            "results": json.loads(row["results_json"]),
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_task_plans(self, limit: int = 15) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT plan_id, goal, state, current_step, steps_json, results_json, error, created_at, updated_at "
+                "FROM task_plans ORDER BY updated_at DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [
+            {
+                "plan_id": r["plan_id"],
+                "goal": r["goal"],
+                "state": r["state"],
+                "current_step": int(r["current_step"]),
+                "steps": json.loads(r["steps_json"]),
+                "results": json.loads(r["results_json"]),
+                "error": r["error"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
     # --- Summary & full reset ---
 
     def summary(self) -> dict[str, int]:
@@ -832,6 +926,7 @@ class MemoryManager:
                 DELETE FROM message_drafts;
                 DELETE FROM todo_tasks;
                 DELETE FROM notes;
+                DELETE FROM task_plans;
                 """
             )
             self._conn.commit()

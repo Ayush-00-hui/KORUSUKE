@@ -39,8 +39,15 @@ class IntentRouter:
         on_token=None,
         cancel_event: threading.Event | None = None,
         on_progress: Callable[[str], None] | None = None,
+        on_tool_phase: Callable[[], None] | None = None,
     ) -> TurnResult:
-        return self._router.route(text, on_token=on_token, cancel_event=cancel_event, on_progress=on_progress)
+        return self._router.route(
+            text,
+            on_token=on_token,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+            on_tool_phase=on_tool_phase,
+        )
 
 
 class CognitiveEngine:
@@ -121,6 +128,7 @@ class CognitiveEngine:
         text: str,
         on_token=None,
         cancel_event: threading.Event | None = None,
+        on_tool_phase: Callable[[], None] | None = None,
     ) -> TurnResult:
         """Process slash commands, wake phrases, multi-turn follow-ups, or IntentRouter."""
         cleaned = text.strip()
@@ -140,11 +148,21 @@ class CognitiveEngine:
             return self.context.handle_dialogue_followup(
                 cleaned,
                 pending_dlg,
-                reenter=lambda txt: self.handle_input_sync(txt, on_token=on_token, cancel_event=cancel_event),
+                reenter=lambda txt: self.handle_input_sync(
+                    txt,
+                    on_token=on_token,
+                    cancel_event=cancel_event,
+                    on_tool_phase=on_tool_phase,
+                ),
             )
 
         self.perception.voice_fsm.on_speech_captured()
-        res = self.intent_router.route(cleaned, on_token=on_token, cancel_event=cancel_event)
+        res = self.intent_router.route(
+            cleaned,
+            on_token=on_token,
+            cancel_event=cancel_event,
+            on_tool_phase=on_tool_phase,
+        )
         self.perception.voice_fsm.transition(VoiceState.IDLE)
         return res
 
@@ -170,10 +188,17 @@ class CognitiveEngine:
                 and speech_out.begin_stream(language=self._cfg_mgr.config.voice.tts_language)
             )
             streamed_tok_count = [0]
+            tool_phase_triggered = [False]
+
+            def _on_tool_phase() -> None:
+                # Halt any preliminary streamed speech before executing tools so only verified results are spoken.
+                tool_phase_triggered[0] = True
+                if stream_tts_active:
+                    speech_out.stop()
 
             def _on_tok(tok: str) -> None:
                 self.context.append_streaming_token(tok)
-                if stream_tts_active and tok:
+                if stream_tts_active and not tool_phase_triggered[0] and tok:
                     streamed_tok_count[0] += 1
                     speech_out.push_stream_text(tok)
 
@@ -182,6 +207,7 @@ class CognitiveEngine:
                     item,
                     on_token=_on_tok,
                     cancel_event=self.context.active_cancel_event,
+                    on_tool_phase=_on_tool_phase,
                 )
                 self.context.set_streaming_buffer("")
                 if result.cancelled:
@@ -193,11 +219,14 @@ class CognitiveEngine:
                     and not speech_out.is_muted
                     and not self.context.shutdown_event.is_set()
                 ):
-                    if stream_tts_active and streamed_tok_count[0] > 0:
+                    used_tools_or_web = tool_phase_triggered[0] or bool(result.task_results) or result.route in {"web_llm", "workflow", "planner"}
+                    if stream_tts_active and streamed_tok_count[0] > 0 and not used_tools_or_web:
                         speech_out.end_stream()
                     else:
-                        if stream_tts_active:
+                        if stream_tts_active and not used_tools_or_web:
                             speech_out.end_stream()
+                        elif used_tools_or_web:
+                            speech_out.stop()
                         speech_out.speak(
                             result.reply,
                             language=self._cfg_mgr.config.voice.tts_language,
