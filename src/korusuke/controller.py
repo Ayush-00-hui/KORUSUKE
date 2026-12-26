@@ -49,6 +49,7 @@ from korusuke.hardware import EndToEndLatencyTracker, PerformanceMode
 from korusuke.hardware_twin import SimulatedRobotTwin
 from korusuke.skills.plugin_system import PluginManager
 from korusuke.intents import OfflineIntentEngine
+from korusuke.mcp_client import MCPHostManager
 from korusuke.memory import MemoryManager
 from korusuke.models import (
     ChatMessage,
@@ -171,7 +172,8 @@ class RobotController:
             app_catalog=self.app_catalog,
         )
         self.local_file_assistant = ScopedFileAssistant(approved_dirs=cfg.agent.approved_dirs or None)
-        self.knowledge_base = LocalKnowledgeBase(self.memory, self.local_file_assistant)
+        self.knowledge_base = LocalKnowledgeBase(self.memory, self.local_file_assistant, embedder=self.memory_service.embedder)
+        self.mcp_host = MCPHostManager(cfg.mcp.servers, enabled=cfg.mcp.enabled)
         self.feedback = FeedbackManager(self.memory, opt_in_dataset=False)
         self.proactive = ProactiveAssistant(event_bus=self.event_bus)
         self.vision = VisionService(file_assistant=self.local_file_assistant)
@@ -219,6 +221,7 @@ class RobotController:
             permission_profile=cfg.agent.permission_profile,
             disabled_tools=set(cfg.agent.disabled_tools),
             emergency_check=lambda: self.permissions.is_emergency_stopped,
+            mcp_host=self.mcp_host,
         )
         self.permissions = PermissionManager(
             policy=self.tasks.policy,
@@ -265,6 +268,7 @@ class RobotController:
             tool_registry=self.tool_registry,
             memory=self.memory,
             event_bus=self.event_bus,
+            reflection=self.memory_service.reflection,
         )
 
         # --- Context & Perception ---
@@ -323,6 +327,7 @@ class RobotController:
             resolve_display_emotion=self.resolve_display_emotion,
             get_active_provider=lambda: self.conversation.provider,
             get_provider_name=lambda: self.conversation.provider_name,
+            mcp_host=self.mcp_host,
         )
         self.router = HybridIntelligenceRouter(
             intents=self.intents,
@@ -341,6 +346,7 @@ class RobotController:
             knowledge_base=self.knowledge_base,
             feedback=self.feedback,
             planner=self.planner,
+            memory_service=self.memory_service,
         )
         self.intent_router = IntentRouter(self.router)
         self.cognitive_engine = CognitiveEngine(

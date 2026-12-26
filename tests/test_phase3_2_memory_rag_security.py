@@ -13,7 +13,7 @@ from korusuke.ai.base import AIContext, AIProvider
 from korusuke.config import ConfigManager, PrivacySettings
 from korusuke.controller import RobotController
 from korusuke.core.rag import LocalKnowledgeBase
-from korusuke.memory import MemoryManager, _tokenize
+from korusuke.memory import CURRENT_SCHEMA_VERSION, MemoryManager, _tokenize
 from korusuke.models import (
     AIResponse,
     Emotion,
@@ -68,7 +68,7 @@ class _FakeWeb(WebSearchBackend):
 def test_long_term_memory_unicode_categories_supersede_and_purge() -> None:
     mem = MemoryManager(":memory:")
     try:
-        assert mem.get_schema_version() == 2
+        assert mem.get_schema_version() == CURRENT_SCHEMA_VERSION
 
         # Unicode tokenization preserves Hindi Devanagari & English cleanly.
         toks = _tokenize("कंप्यूटर नोट्स DBMS unit 3")

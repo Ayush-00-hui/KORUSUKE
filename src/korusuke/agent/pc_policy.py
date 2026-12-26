@@ -97,8 +97,14 @@ def is_tool_permitted(
 ) -> tuple[bool, str]:
     """Check whether `tool_name` is allowed under the active PermissionProfile and toggle list."""
     name = tool_name.strip().lower()
-    if disabled_tools and name in {d.strip().lower() for d in disabled_tools}:
-        return False, f"Tool '{name}' is disabled in PC Access settings."
+    if disabled_tools:
+        dis = {d.strip().lower() for d in disabled_tools}
+        if name in dis or (name.startswith("mcp.") and ("mcp.*" in dis or "mcp" in dis)):
+            return False, f"Tool '{name}' is disabled in PC Access settings."
+    if name.startswith("mcp."):
+        if profile == PermissionProfile.BASIC:
+            return False, f"MCP tool '{name}' is blocked under 'BASIC' profile (requires STANDARD)."
+        return True, "OK"
     allowed_set = PROFILE_TOOLS.get(profile, STANDARD_TOOLS)
     if name not in allowed_set:
         needed = (

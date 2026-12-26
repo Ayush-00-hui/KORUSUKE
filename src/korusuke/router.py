@@ -85,6 +85,7 @@ class HybridIntelligenceRouter:
         knowledge_base: LocalKnowledgeBase | None = None,
         feedback: FeedbackManager | None = None,
         planner: GoalPlanner | None = None,
+        memory_service: object | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -102,6 +103,7 @@ class HybridIntelligenceRouter:
         self.knowledge_base = knowledge_base
         self.feedback = feedback
         self.planner = planner
+        self.memory_service = memory_service
         self.last_mode: CognitiveMode = CognitiveMode.FAST
 
     def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
@@ -262,6 +264,87 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
+        # 1.5 Procedural Skill saving & deterministic zero-LLM replay (Phase 4.1 Group B)
+        if self.memory_service is not None and self.planner is not None:
+            proc_store = getattr(self.memory_service, "procedural_skills", None)
+            if proc_store is not None:
+                save_name = proc_store.parse_save_skill_request(cleaned)
+                if save_name:
+                    last_p = getattr(self.planner, "last_completed_plan", None)
+                    if last_p is None or not last_p.steps:
+                        return self._finalize_turn(
+                            raw_input,
+                            TurnResult(
+                                user_text=cleaned,
+                                reply="No completed multi-step workflow is available yet to save.",
+                                emotion=Emotion.CONFUSED,
+                                provider="procedural_skills",
+                                route="clarification",
+                            ),
+                            CognitiveMode.CLARIFICATION,
+                        )
+                    saved_sk = proc_store.save_plan_as_skill(save_name, last_p)
+                    self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=f"Saved verified workflow '{saved_sk.name}' ({len(saved_sk.steps)} steps). Say 'run {saved_sk.name}' anytime.",
+                            emotion=Emotion.HAPPY,
+                            provider="procedural_skills",
+                            route="procedural_save",
+                        ),
+                        CognitiveMode.FAST,
+                    )
+
+                matched_skill = proc_store.match_command(cleaned)
+                if matched_skill is not None:
+                    replay_plan = proc_store.build_replay_plan(matched_skill, self.planner)
+                    if on_tool_phase is not None:
+                        on_tool_phase()
+                    executed = self.planner.execute_plan(
+                        replay_plan,
+                        cancel_event=cancel_event,
+                        on_progress=on_progress,
+                        approved=not any(s.requires_approval for s in replay_plan.steps),
+                    )
+                    ok_run = executed.state == PlanLifecycleState.COMPLETED
+                    proc_store.record_outcome(matched_skill.skill_id, ok_run)
+                    step_results = [executed.step_results[s.id] for s in executed.steps if s.id in executed.step_results]
+                    emo = Emotion.TASK_COMPLETE if ok_run else Emotion.CONCERNED
+                    self.emotion.set_emotion(emo, duration_seconds=10.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=self.planner.format_plan_outcome(executed),
+                            emotion=emo,
+                            task_results=step_results,
+                            provider="procedural_skills",
+                            route="procedural_replay",
+                        ),
+                        CognitiveMode.ACTION,
+                    )
+
+        # 1.7 Bi-Temporal Knowledge Graph factual triple extraction (when non-question & non-command)
+        if self.memory_service is not None and "?" not in cleaned and not is_informational_question(cleaned):
+            kg = getattr(self.memory_service, "knowledge_graph", None)
+            if kg is not None:
+                edges_added = kg.extract_and_record(cleaned, source="user")
+                if edges_added and not cleaned.lower().startswith(("remember ", "open ", "search ")):
+                    self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply="Understood — I've updated my knowledge graph with that change.",
+                            emotion=Emotion.HAPPY,
+                            provider="knowledge_graph",
+                            route="memory",
+                        ),
+                        CognitiveMode.FAST,
+                    )
+
         # 2. Natural-language memory save / update / forget / open-main-project
         m_main = _REMEMBER_MAIN_PROJ_RE.search(cleaned)
         if m_main:
@@ -354,6 +437,10 @@ class HybridIntelligenceRouter:
             and not is_informational_question(cleaned)
             and (is_multi_action_or_contextual(cleaned) or ref_meta.get("reference") == "user_correction")
         ):
+            if ref_meta.get("reference") == "user_correction" and self.memory_service is not None:
+                refl = getattr(self.memory_service, "reflection", None)
+                if refl is not None:
+                    refl.record_user_correction(ref_meta.get("original_text", raw_input), cleaned)
             plan = self.planner.build_compound_plan(cleaned, working_memory=self.working_memory)
             if plan is None:
                 plan = self.planner.plan_from_llm(cleaned, self.conversation, working_memory=self.working_memory)

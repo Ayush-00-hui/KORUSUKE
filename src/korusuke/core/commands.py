@@ -42,6 +42,7 @@ class SlashCommandDispatcher:
         resolve_display_emotion: Callable[[], Emotion],
         get_active_provider: Callable[[], object],
         get_provider_name: Callable[[], str],
+        mcp_host: object | None = None,
     ) -> None:
         self._cfg_mgr = config_manager
         self._mem_svc = memory_service
@@ -57,6 +58,7 @@ class SlashCommandDispatcher:
         self._resolve_emo = resolve_display_emotion
         self._get_provider = get_active_provider
         self._get_provider_name = get_provider_name
+        self._mcp = mcp_host
 
     def dispatch(self, raw: str) -> TurnResult:
         parts = raw.split(maxsplit=1)
@@ -222,6 +224,63 @@ class SlashCommandDispatcher:
             for s in specs:
                 lines.append(f"  - {s.name} [{s.permission.value}]: {s.description}")
             return _reply("\n".join(lines))
+
+        if cmd == "/consolidate":
+            rep = self._mem_svc.consolidator.run_cycle()
+            return _reply(
+                f"Sleep-cycle consolidation complete ({rep.elapsed_ms} ms): "
+                f"scanned={rep.messages_scanned}, episodes={rep.episodes_added}, "
+                f"graph_edges={rep.graph_edges_added}, duplicates_merged={rep.duplicates_merged}, "
+                f"expired_pruned={rep.expired_pruned}."
+            )
+
+        if cmd == "/kg":
+            if not arg:
+                return _reply("Usage: /kg <entity or keyword>")
+            edges = self._mem_svc.knowledge_graph.query_entity(arg, include_history=True)
+            if not edges:
+                return _reply(f"No knowledge graph edges found matching '{arg}'.")
+            lines = [f"Knowledge Graph for '{arg}':"]
+            for e in edges[:15]:
+                st = "current" if e.is_current else f"until {e.valid_to}"
+                lines.append(f"  - [{st}] {e.subject} --{e.predicate}--> {e.object_val}")
+            return _reply("\n".join(lines))
+
+        if cmd == "/skills_learned":
+            skills = self._mem_svc.procedural_skills.list_skills()
+            if not skills:
+                return _reply("No procedural skills learned yet. Complete a multi-step task and say 'Save this workflow as <name>'.")
+            lines = ["Learned Procedural Skills:"]
+            for sk in skills:
+                lines.append(f"  - {sk.name} ({len(sk.steps)} steps, ok={sk.success_count}, fail={sk.failure_count}, conf={sk.confidence:.2f})")
+            return _reply("\n".join(lines))
+
+        if cmd == "/mcp":
+            if self._mcp is None:
+                return _reply("MCP host is not initialized.")
+            sub_parts = arg.split(maxsplit=1) if arg else ["list"]
+            sub = sub_parts[0].lower()
+            rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+            if sub == "list":
+                srvs = self._mcp.list_servers()
+                if not srvs:
+                    return _reply("No MCP servers configured. Add servers under 'mcp.servers' in config/settings.yaml.")
+                lines = [f"MCP Host (enabled={self._mcp.enabled}, sdk={self._mcp.sdk_available()}):"]
+                for sv in srvs:
+                    lines.append(f"  - {sv['name']} [{sv['transport']}] enabled={sv['enabled']} connected={sv['connected']} tools={sv['tool_count']}")
+                return _reply("\n".join(lines))
+            if sub == "connect" and rest:
+                _, msg = self._mcp.connect_server(rest)
+                return _reply(msg)
+            if sub == "disconnect" and rest:
+                _, msg = self._mcp.disconnect_server(rest)
+                return _reply(msg)
+            if sub == "tools":
+                tools = self._mcp.list_tools()
+                if not tools:
+                    return _reply("No MCP tools connected.")
+                return _reply("Connected MCP Tools:\n" + "\n".join(f"  - {t.namespaced_name} [{t.permission.value}]: {t.description}" for t in tools[:30]))
+            return _reply("Usage: /mcp [list|connect <name>|disconnect <name>|tools]")
 
         if cmd == "/music":
             tokens = arg.split(maxsplit=1) if arg else ["status"]

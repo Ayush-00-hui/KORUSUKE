@@ -113,9 +113,10 @@ def _split_sections_with_pages(text: str, *, page_num: int = 0, max_chars: int =
 class LocalKnowledgeBase:
     """Indexes ONLY strictly approved user directories/files into SQLite with FTS5 + untrusted-data isolation."""
 
-    def __init__(self, memory: MemoryManager, file_assistant: ScopedFileAssistant) -> None:
+    def __init__(self, memory: MemoryManager, file_assistant: ScopedFileAssistant, embedder: Any = None) -> None:
         self.memory = memory
         self.file_assistant = file_assistant
+        self.embedder = embedder
 
     def index_approved_documents(self, max_files: int = 60, max_file_bytes: int = 2_000_000) -> int:
         """Index permitted text/markdown/docx/pdf files within approved directories only."""
@@ -173,16 +174,17 @@ class LocalKnowledgeBase:
 
         now = _now_iso()
         with self.memory._lock:
-            if self.memory._fts_enabled:
-                old_ids = self.memory._conn.execute(
-                    "SELECT id FROM doc_chunks WHERE doc_path = ?",
-                    (resolved,),
-                ).fetchall()
-                for row in old_ids:
-                    try:
+            old_ids = self.memory._conn.execute(
+                "SELECT id FROM doc_chunks WHERE doc_path = ?",
+                (resolved,),
+            ).fetchall()
+            for row in old_ids:
+                try:
+                    if self.memory._fts_enabled:
                         self.memory._conn.execute("DELETE FROM doc_chunks_fts WHERE chunk_id = ?", (row["id"],))
-                    except sqlite3.OperationalError:
-                        pass
+                    self.memory._conn.execute("DELETE FROM doc_chunk_vectors WHERE chunk_id = ?", (row["id"],))
+                except sqlite3.OperationalError:
+                    pass
             self.memory._conn.execute("DELETE FROM doc_chunks WHERE doc_path = ?", (resolved,))
             for page_num, section, text in chunks:
                 cur = self.memory._conn.execute(
@@ -245,7 +247,44 @@ class LocalKnowledgeBase:
             except sqlite3.OperationalError:
                 pass
 
-        scored: list[RetrievedDocChunk] = []
+        # Dense semantic vector cosine scoring (Reciprocal Rank Fusion + cosine boost)
+        sem_sims: dict[int, float] = {}
+        if self.embedder is not None and question.strip() and rows:
+            try:
+                from korusuke.core.embeddings import cosine_similarity, pack_vector, unpack_vector
+
+                q_vec = self.embedder.encode_one(question)
+                b_name = str(self.embedder.backend_name)
+                with self.memory._lock:
+                    vrows = self.memory._conn.execute(
+                        "SELECT chunk_id, vector_blob FROM doc_chunk_vectors WHERE backend = ?",
+                        (b_name,),
+                    ).fetchall()
+                vec_map = {int(vr["chunk_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
+                missing_rows = [r for r in rows if int(r["id"]) not in vec_map]
+                if missing_rows:
+                    texts = [f"{r['title']} {r['section']} {str(r['chunk_text'])[:600]}" for r in missing_rows]
+                    new_vecs = self.embedder.encode(texts)
+                    now = _now_iso()
+                    with self.memory._lock:
+                        for mr, nv in zip(missing_rows, new_vecs):
+                            cid_m = int(mr["id"])
+                            vec_map[cid_m] = nv
+                            self.memory._conn.execute(
+                                "INSERT OR REPLACE INTO doc_chunk_vectors (chunk_id, backend, vector_blob, updated_at) VALUES (?, ?, ?, ?)",
+                                (cid_m, b_name, pack_vector(nv), now),
+                            )
+                        self.memory._conn.commit()
+                for r in rows:
+                    cid = int(r["id"])
+                    v = vec_map.get(cid, [])
+                    if v:
+                        sem_sims[cid] = max(0.0, cosine_similarity(q_vec, v))
+            except Exception:
+                pass
+
+        # Compute RRF rank maps across BM25/lexical and dense semantic lists
+        lex_scores: list[tuple[int, float]] = []
         for r in rows:
             cid = int(r["id"])
             combined = f"{r['title']} {r['section']} {r['chunk_text']}"
@@ -253,8 +292,22 @@ class LocalKnowledgeBase:
             overlap = len(q_tokens & tokens)
             trigram = _trigram_cosine(question, combined)
             fts_score = fts_ranks.get(cid, 0.0)
-            score = overlap * 1.8 + trigram * 2.2 + fts_score
-            if score >= 0.35 or (overlap >= 1):
+            lex = overlap * 1.8 + trigram * 2.2 + fts_score
+            lex_scores.append((cid, lex))
+        lex_order = {cid: rank for rank, (cid, sc) in enumerate(sorted(lex_scores, key=lambda x: x[1], reverse=True), start=1) if sc >= 0.45}
+        sem_order = {cid: rank for rank, (cid, sc) in enumerate(sorted(sem_sims.items(), key=lambda x: x[1], reverse=True), start=1) if sc >= 0.35}
+        lex_map = dict(lex_scores)
+
+        scored: list[RetrievedDocChunk] = []
+        for r in rows:
+            cid = int(r["id"])
+            lex = lex_map.get(cid, 0.0)
+            sem = sem_sims.get(cid, 0.0)
+            if lex < 0.45 and sem < 0.35:
+                continue
+            rrf = (1.0 / (20 + lex_order[cid]) if cid in lex_order else 0.0) + (1.0 / (20 + sem_order[cid]) if cid in sem_order else 0.0)
+            score = lex + (sem * 3.4 if sem >= 0.35 else 0.0) + rrf * 6.0
+            if score >= 0.45 or sem >= 0.36:
                 scored.append(
                     RetrievedDocChunk(
                         doc_path=str(r["doc_path"]),

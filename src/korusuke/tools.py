@@ -82,6 +82,7 @@ class ToolRegistry:
         permission_profile: PermissionProfile = PermissionProfile.STANDARD,
         disabled_tools: set[str] | None = None,
         emergency_check: Callable[[], bool] | None = None,
+        mcp_host: Any = None,
     ) -> None:
         self.tasks = tasks
         self.memory = memory
@@ -100,6 +101,7 @@ class ToolRegistry:
         self.permission_profile = permission_profile
         self.disabled_tools: set[str] = {t.lower() for t in (disabled_tools or set())}
         self._emergency_check = emergency_check or (lambda: False)
+        self._mcp_host = mcp_host
         self._session_id = uuid.uuid4().hex[:10]
         self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
         self._consumed_pc_ids: set[str] = set()
@@ -141,7 +143,24 @@ class ToolRegistry:
             ToolSpec("save_memory", "Remember a non-sensitive user fact or main project", '{"key":"...","value":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("recall_memory", "Retrieve saved facts, preferences, or projects", '{"query":"..."}', PermissionLevel.READ_ONLY),
             ToolSpec("set_expression", "Set robot facial expression", '{"emotion":"idle|happy|curious|excited|concerned|..."}', PermissionLevel.LOW_RISK),
-        ]
+        ] + self._mcp_specs()
+
+    def _mcp_specs(self) -> list[ToolSpec]:
+        if self._mcp_host is None or not getattr(self._mcp_host, "enabled", False):
+            return []
+        specs: list[ToolSpec] = []
+        for binding in self._mcp_host.list_tools():
+            props = (binding.input_schema or {}).get("properties") or {}
+            schema_preview = json.dumps({k: str((v or {}).get("type", "string")) for k, v in list(props.items())[:8]}) if props else "{}"
+            specs.append(
+                ToolSpec(
+                    binding.namespaced_name,
+                    f"[MCP:{binding.server}] {binding.description}",
+                    schema_preview,
+                    binding.permission,
+                )
+            )
+        return specs
 
     def describe_for_prompt(self) -> str:
         lines = []
@@ -337,6 +356,11 @@ class ToolRegistry:
             "recall_memory": lambda a, s, c: self._exec_recall_memory(a, s),
             "forget_memory": lambda a, s, c: self._exec_forget_memory(a, s),
         }
+        if tool.startswith("mcp."):
+            res = self._exec_mcp_tool(tool, args, source, user_confirmed=user_confirmed)
+            self.memory.log_action(tool, source, res.status, res.message)
+            return res
+
         handler = handler_map.get(tool)
         if handler is None:
             res = TaskResult(ok=False, task=tool, status="rejected", permission=PermissionLevel.PROHIBITED, message=f"Tool '{tool}' is not allowlisted.")
@@ -350,6 +374,28 @@ class ToolRegistry:
             res = TaskResult(ok=False, task=tool, status="failed", message=f"Tool '{tool}' failed: {exc}")
         self.memory.log_action(tool, source, res.status, res.message)
         return res
+
+    def _exec_mcp_tool(self, namespaced_tool: str, args: dict[str, Any], source: str, *, user_confirmed: bool = False) -> TaskResult:
+        if self._mcp_host is None:
+            return TaskResult(ok=False, task=namespaced_tool, status="rejected", message="MCP host is not configured.")
+        binding = self._mcp_host.get_binding(namespaced_tool)
+        if binding is None:
+            return TaskResult(ok=False, task=namespaced_tool, status="rejected", message=f"MCP tool '{namespaced_tool}' is not registered.")
+        if binding.requires_confirmation and not user_confirmed:
+            pending = self._enqueue_pc_confirmation(
+                namespaced_tool,
+                args,
+                f"MCP '{binding.server}.{binding.tool_name}' ({json.dumps(args)[:80]})",
+            )
+            return TaskResult(
+                ok=False,
+                task=namespaced_tool,
+                status="pending_confirmation",
+                permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                confirmation_id=pending.id,
+                message=f"MCP tool '{namespaced_tool}' requires explicit confirmation. Run '/confirm {pending.id}' or '/cancel {pending.id}'.",
+            )
+        return self._mcp_host.call_tool(namespaced_tool, args)
 
     def _exec_web_search(self, args: dict[str, Any]) -> TaskResult:
         ok, clean_or_err = self.web_search.validate_args(args)

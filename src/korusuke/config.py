@@ -258,6 +258,24 @@ class LoggingSettings(BaseModel):
     backup_count: int = Field(default=3, ge=1, le=10)
 
 
+class MCPServerConfig(BaseModel):
+    name: str
+    transport: Literal["stdio", "http"] = "stdio"
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    url: str = ""
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = False
+    allowed_tools: list[str] = Field(default_factory=list)
+    require_confirmation_tools: list[str] = Field(default_factory=list)
+    timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+
+
+class MCPSettings(BaseModel):
+    enabled: bool = False
+    servers: list[MCPServerConfig] = Field(default_factory=list)
+
+
 class AppConfig(BaseModel):
     """Top-level validated configuration object."""
 
@@ -275,6 +293,7 @@ class AppConfig(BaseModel):
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    mcp: MCPSettings = Field(default_factory=MCPSettings)
 
 
 def _load_dotenv_file(env_path: Path) -> None:

@@ -5,18 +5,29 @@ from __future__ import annotations
 from typing import Any
 
 from korusuke.config import AppConfig
+from korusuke.core.consolidator import MemoryConsolidator
+from korusuke.core.embeddings import SemanticEmbedder
+from korusuke.core.knowledge_graph import BiTemporalKnowledgeGraph
+from korusuke.core.procedural_skills import ProceduralSkillStore
+from korusuke.core.reflection import ReflectionEngine
 from korusuke.memory import MemoryManager
 from korusuke.models import ChatMessage
 from korusuke.privacy import PrivacyGuard
 
 
 class MemoryService:
-    """Unified facade over MemoryManager and PrivacyGuard with project sync."""
+    """Unified facade over MemoryManager, PrivacyGuard, SemanticEmbedder, KnowledgeGraph, Consolidator, Skills, and Reflection."""
 
     def __init__(self, memory: MemoryManager, privacy: PrivacyGuard, config: AppConfig) -> None:
         self.memory = memory
         self.privacy = privacy
         self._config = config
+        self.embedder = SemanticEmbedder()
+        self.memory.set_embedder(self.embedder)
+        self.knowledge_graph = BiTemporalKnowledgeGraph(self.memory)
+        self.consolidator = MemoryConsolidator(self.memory, self.knowledge_graph, self.embedder)
+        self.procedural_skills = ProceduralSkillStore(self.memory)
+        self.reflection = ReflectionEngine(self.memory)
         self.sync_configured_projects()
 
     def sync_configured_projects(self) -> None:
