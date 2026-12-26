@@ -110,10 +110,39 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         )
 
         stop_push = asyncio.Event()
+        cached_sys: dict[str, Any] = {}
+        last_sys_at = 0.0
+
+        def _sample_sys() -> dict[str, Any]:
+            import psutil
+            from korusuke.hardware import detect_gpu
+
+            vm = psutil.virtual_memory()
+            gpu = detect_gpu()
+            vram_used = max(0, gpu.vram_total_mb - gpu.vram_free_mb) if gpu.available else 0
+            return {
+                "cpu_pct": round(float(psutil.cpu_percent(interval=None)), 1),
+                "ram_used_gb": round(vm.used / (1024**3), 2),
+                "ram_total_gb": round(vm.total / (1024**3), 2),
+                "ram_pct": round(float(vm.percent), 1),
+                "gpu_name": gpu.name if gpu.available else "CPU Only",
+                "vram_used_mb": int(vram_used),
+                "vram_total_mb": int(gpu.vram_total_mb) if gpu.available else 0,
+                "model": str(controller.config_manager.config.ai.ollama.model),
+            }
 
         async def _push_frames() -> None:
+            nonlocal cached_sys, last_sys_at
             while not stop_push.is_set():
                 try:
+                    now_m = asyncio.get_running_loop().time()
+                    if not cached_sys or (now_m - last_sys_at) >= 2.5:
+                        last_sys_at = now_m
+                        try:
+                            cached_sys = await asyncio.to_thread(_sample_sys)
+                        except Exception:
+                            pass
+
                     fs = controller.step_frame(1.0 / 30.0)
                     st = dict(controller.status_snapshot)
                     st["pc_profile"] = controller.permissions.profile.value
@@ -135,6 +164,7 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                                 "busy": controller.is_busy,
                             },
                             "status": st,
+                            "sys": cached_sys,
                             "mic_listening": controller.voice_input.is_listening,
                             "emergency_stopped": controller.permissions.is_emergency_stopped,
                             "streaming_text": controller.streaming_preview,
@@ -147,6 +177,7 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                                 "reply": res.reply,
                                 "emotion": res.emotion.value,
                                 "route": res.route,
+                                "latency_ms": round(float(res.latency_ms or 0.0), 1),
                                 "pending_confirmations": list(res.pending_confirmations or []),
                             }
                         )

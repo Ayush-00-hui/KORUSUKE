@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // ---------------------------------------------------------------------------
-// Spring-Damper Physics Helper for Organic Companion Motion
+// Spring-Damper Physics Helper
 // ---------------------------------------------------------------------------
 function makeSpring(initial = 0) {
   return { val: initial, vel: 0 };
@@ -22,13 +22,8 @@ function stepSpring(s, target, dt, stiffness = 110, damping = 14) {
   return s.val;
 }
 
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
 // ---------------------------------------------------------------------------
-// 768x480 Tactile OLED Display Canvas (Midnight Studio Aesthetic)
+// 768x480 Tactile OLED Display Canvas
 // ---------------------------------------------------------------------------
 const oledCanvas = document.createElement('canvas');
 oledCanvas.width = 768;
@@ -119,7 +114,6 @@ function renderOledFace(t, pointer) {
   const w = oledCanvas.width;
   const h = oledCanvas.height;
 
-  // Deep pure OLED obsidian background
   ctx.fillStyle = '#050609';
   ctx.fillRect(0, 0, w, h);
 
@@ -128,13 +122,12 @@ function renderOledFace(t, pointer) {
     emo = pokeCount >= 3 ? 'excited' : (pokeCount === 2 ? 'love' : 'happy');
   }
 
-  // Diagnostic overlay briefly shown on clean tap
   if (diagnosticTimer > 0 && emo !== 'angry' && emo !== 'error') {
     ctx.fillStyle = '#4ADE80';
-    ctx.font = 'bold 28px "Consolas", "IBM Plex Mono", monospace';
+    ctx.font = 'bold 28px "Consolas", monospace';
     ctx.fillText('SYS DIAGNOSTIC // OK', 74, 118);
     ctx.fillStyle = '#E8E6E0';
-    ctx.font = 'bold 24px "Consolas", "IBM Plex Mono", monospace';
+    ctx.font = 'bold 24px "Consolas", monospace';
     ctx.fillText('OLED BUS .... 60.0 HZ', 74, 192);
     ctx.fillText('AI CORE ..... ARMED', 74, 246);
     ctx.fillText('SERVOS ...... NOMINAL', 74, 300);
@@ -144,7 +137,6 @@ function renderOledFace(t, pointer) {
     return;
   }
 
-  // Live audio bar strip when listening or microphone active
   const micAmp = Math.max(liveState.listening_level || 0, liveState.mic_active ? 0.25 : 0);
   if (micAmp > 0.03) {
     const startX = (w - 494) * 0.5;
@@ -168,7 +160,6 @@ function renderOledFace(t, pointer) {
   const rx = 506 + dx;
   const cy = 216 + dy;
 
-  // Periodic natural blink even if backend blink_factor is 0
   const autoBlinkCycle = t % 4.2;
   const isBlinking = (liveState.blink_factor || 0) > 0.55 || (autoBlinkCycle > 0 && autoBlinkCycle < 0.13);
 
@@ -280,7 +271,6 @@ function renderOledFace(t, pointer) {
       ctx.stroke();
     }
   } else {
-    // Classic Midnight Studio Companion rounded pill eyes + warm smile (or live speaking mouth)
     for (const ex of [lx, rx]) {
       drawRoundRect(ctx, ex - 34, cy - 46, 68, 92, 32);
       ctx.fill();
@@ -314,7 +304,37 @@ function renderOledFace(t, pointer) {
 }
 
 // ---------------------------------------------------------------------------
-// Midnight Studio WebGL2 Scene (Exact Portfolio Lighting & Pedestal Reticle)
+// Bottom Acoustic Spectrum Renderer
+// ---------------------------------------------------------------------------
+const specCanvas = document.getElementById('audio-spectrum');
+const specCtx = specCanvas ? specCanvas.getContext('2d') : null;
+
+function renderAudioSpectrum(t) {
+  if (!specCtx || !specCanvas) return;
+  const w = specCanvas.width;
+  const h = specCanvas.height;
+  specCtx.clearRect(0, 0, w, h);
+
+  const micLvl = liveState.listening_level || 0;
+  const spkLvl = liveState.speaking_level || 0;
+  const active = micLvl > 0.03 || spkLvl > 0.03;
+  const col = micLvl >= spkLvl && micLvl > 0.03 ? '#38bdf8' : '#f6c37a';
+
+  const bars = 24;
+  const step = w / bars;
+  for (let i = 0; i < bars; i++) {
+    const centerBias = 1 - Math.abs(i - bars * 0.5) / (bars * 0.55);
+    const wave = active
+      ? (0.3 + 0.7 * Math.abs(Math.sin(t * 11 + i * 0.55))) * Math.min(1, Math.max(micLvl, spkLvl) * 1.9)
+      : (0.12 + 0.08 * Math.sin(t * 2.5 + i * 0.4));
+    const bh = Math.max(3, Math.round(wave * centerBias * (h - 4)));
+    specCtx.fillStyle = active ? col : 'rgba(246, 195, 122, 0.35)';
+    specCtx.fillRect(Math.round(i * step + 1), Math.round((h - bh) * 0.5), 4, bh);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// WebGL2 Studio Stage
 // ---------------------------------------------------------------------------
 const canvas = document.getElementById('webgl-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -340,7 +360,6 @@ controls.minDistance = 2.2;
 controls.maxDistance = 6.2;
 controls.maxPolarAngle = Math.PI * 0.58;
 
-// Warm Ceramic + Obsidian Studio Three-Point Lighting
 const hemi = new THREE.HemisphereLight(0xf8f9fc, 0x1c202b, 0.75);
 scene.add(hemi);
 
@@ -362,7 +381,6 @@ const rimWarm = new THREE.DirectionalLight(0xf6c37a, 0.72);
 rimWarm.position.set(0.4, 3.2, -4.5);
 scene.add(rimWarm);
 
-// Quiet Architectural Polar Reticle Behind Companion (Like Portfolio Stage 03)
 const reticleGroup = new THREE.Group();
 reticleGroup.position.set(0, 0.08, -0.92);
 for (const [r, op, hex] of [
@@ -380,14 +398,12 @@ for (const [r, op, hex] of [
 }
 scene.add(reticleGroup);
 
-// Very subtle bloom so ONLY the crisp OLED face glows lightly while ceramic stays sharp
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(new THREE.Vector2(800, 600), 0.16, 0.25, 0.90);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// Load Rigged Ceramic Companion GLB
 let robotRoot = null;
 let headGroup = null;
 let bodyGroup = null;
@@ -461,7 +477,6 @@ gltfLoader.load('/models/korusuke_robot.glb', (gltf) => {
   });
 });
 
-// Interactive Pointer Tracking + Click-to-Bounce / Diagnostic OLED
 const pointer = { x: 0, y: 0 };
 let downPos = null;
 const raycaster = new THREE.Raycaster();
@@ -517,7 +532,6 @@ window.addEventListener('resize', resizeStage);
 new ResizeObserver(resizeStage).observe(document.getElementById('stage-wrap'));
 resizeStage();
 
-// Spring Physics States
 const spYaw = makeSpring(0);
 const spPitch = makeSpring(0);
 const spRoll = makeSpring(0);
@@ -545,17 +559,16 @@ function animate() {
   }
 
   renderOledFace(t, pointer);
+  renderAudioSpectrum(t);
 
   let emo = (liveState.emotion || 'idle').toLowerCase();
   if (patReactTimer > 0) emo = pokeCount >= 3 ? 'excited' : (pokeCount === 2 ? 'love' : 'happy');
   const audioAmp = Math.max(liveState.listening_level || 0, liveState.speaking_level || 0);
 
-  // Bounce spring dynamics (applied gently to head / root while base stays grounded)
   bounceVel += -28 * bounceY * dt;
   bounceVel *= Math.exp(-6.2 * dt);
   bounceY += bounceVel * dt;
 
-  // Target head orientation
   let tgtYaw = pointer.x * 0.34 + (liveState.gaze_x || 0) * 0.14;
   let tgtPitch = -pointer.y * 0.16 - (liveState.gaze_y || 0) * 0.10;
   let tgtRoll = Math.sin(t * 0.8) * 0.025;
@@ -599,14 +612,12 @@ function animate() {
     headGroup.rotation.y = curYaw;
     headGroup.rotation.x = curPitch;
     headGroup.rotation.z = curRoll;
-    // Neck pivot sits at blender (0, 0, -0.22) -> glTF y = -0.22
     headGroup.position.y = -0.22 + curHeadY;
   }
   if (bodyGroup) {
     bodyGroup.rotation.y = curYaw * 0.16;
   }
 
-  // Floppy spring-driven champagne brass ears (react to tilt & bounce!)
   if (earStates.length > 0) {
     const earAccel = (-curRoll * 0.65 - bounceVel * 0.04 - earSpringZ) * 85 - earVelZ * 10;
     earVelZ += earAccel * dt;
@@ -628,7 +639,7 @@ function animate() {
 animate();
 
 // ---------------------------------------------------------------------------
-// Clean WebSocket Companion Link
+// Workstation Tabs, Telemetry & WebSocket Link
 // ---------------------------------------------------------------------------
 const chatEl = document.getElementById('chat-messages');
 const chatInput = document.getElementById('chat-input');
@@ -636,21 +647,31 @@ const streamingBanner = document.getElementById('streaming-banner');
 const streamingText = document.getElementById('streaming-text');
 const btnCancel = document.getElementById('btn-cancel-turn');
 const btnPtt = document.getElementById('btn-ptt');
+const btnDockPtt = document.getElementById('btn-dock-ptt');
 const btnEstop = document.getElementById('btn-estop');
 const pulseDot = document.getElementById('core-pulse-dot');
 const settingsModal = document.getElementById('settings-modal');
 const settingsOutput = document.getElementById('settings-output');
+const wsConsoleOutput = document.getElementById('ws-console-output');
 
 let ws = null;
 const cmdHistory = [];
 let cmdHistIdx = 0;
 
-function addMessage(role, text, pendingConf = []) {
+function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0) {
   const card = document.createElement('div');
   card.className = `msg-card ${role === 'user' ? 'user' : 'assistant'}`;
   const body = document.createElement('div');
   body.textContent = text;
   card.appendChild(body);
+
+  if (role !== 'user' && (route || latencyMs > 0)) {
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    const latPart = latencyMs > 0 ? ` · ${Math.round(latencyMs)}ms` : '';
+    meta.textContent = `${route || 'assistant'}${latPart}`;
+    card.appendChild(meta);
+  }
 
   if (Array.isArray(pendingConf) && pendingConf.length > 0) {
     for (const cid of pendingConf) {
@@ -675,6 +696,55 @@ function sendWs(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
+function resetCamera() {
+  camera.position.set(0.24, 0.52, 4.15);
+  controls.target.set(0, -0.08, 0);
+  controls.update();
+}
+
+function updateTelemetryUI(sys, st) {
+  if (sys && typeof sys.cpu_pct === 'number') {
+    document.getElementById('tel-cpu-val').textContent = `${sys.cpu_pct}%`;
+    document.getElementById('tel-cpu-bar').style.width = `${Math.min(100, Math.max(2, sys.cpu_pct))}%`;
+
+    document.getElementById('tel-ram-val').textContent = `${sys.ram_used_gb} / ${sys.ram_total_gb} GiB`;
+    document.getElementById('tel-ram-bar').style.width = `${Math.min(100, Math.max(4, sys.ram_pct))}%`;
+
+    if (sys.vram_total_mb > 0) {
+      const vp = Math.round((sys.vram_used_mb / sys.vram_total_mb) * 100);
+      document.getElementById('tel-vram-val').textContent = `${sys.vram_used_mb} / ${sys.vram_total_mb} MiB`;
+      document.getElementById('tel-vram-bar').style.width = `${Math.min(100, Math.max(4, vp))}%`;
+      document.getElementById('tel-gpu-name').textContent = (sys.gpu_name || 'GPU').replace('NVIDIA GeForce ', '');
+    }
+    if (sys.model) document.getElementById('tel-model-name').textContent = sys.model;
+  }
+
+  if (st) {
+    document.getElementById('tel-perf-mode').textContent = st.perf || 'balanced';
+    document.getElementById('tel-music-state').textContent = st.music || 'idle';
+    document.getElementById('tel-agent-state').textContent = st.agent || 'standby';
+
+    const pcProf = (st.pc_profile || 'standard').toUpperCase();
+    document.getElementById('chip-pc').textContent = `PC ${pcProf}`;
+    document.getElementById('ws-profile-badge').textContent = pcProf;
+    document.getElementById('ws-user-badge').textContent = (st.user || 'OWNER').toUpperCase();
+
+    const micSt = (st.mic || 'ready').toUpperCase();
+    const chipMic = document.getElementById('chip-mic');
+    chipMic.textContent = `MIC ${micSt}`;
+    chipMic.classList.toggle('live', micSt === 'LIVE' || micSt === 'WATCH');
+    document.getElementById('ws-voice-badge').textContent = micSt;
+
+    const chipStudy = document.getElementById('chip-study');
+    if (st.study && st.study !== 'off' && st.study !== 'idle') {
+      chipStudy.textContent = st.study.toUpperCase();
+      chipStudy.classList.remove('hidden');
+    } else {
+      chipStudy.classList.add('hidden');
+    }
+  }
+}
+
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/ws/ui`);
@@ -689,13 +759,19 @@ function connectWs() {
       const emo = (liveState.emotion || 'idle').toLowerCase();
       document.getElementById('emotion-badge').textContent = STATE_LABELS[emo] || 'Ready';
 
+      document.querySelectorAll('.exp-pill').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.emo === emo);
+      });
+
       const st = msg.status || {};
       const prov = (st.provider || 'ollama').toLowerCase();
       const tts = (st.tts || 'off').toLowerCase();
       document.getElementById('active-model-pill').textContent = `${prov} · voice ${tts}`;
 
-      btnPtt.classList.toggle('listening', !!msg.mic_listening);
-      pulseDot.classList.toggle('listening', !!msg.mic_listening);
+      const isMicLive = !!msg.mic_listening;
+      btnPtt.classList.toggle('listening', isMicLive);
+      btnDockPtt.classList.toggle('listening', isMicLive);
+      pulseDot.classList.toggle('listening', isMicLive);
       pulseDot.classList.toggle('error', emo === 'error' || !!msg.emergency_stopped);
 
       if (msg.emergency_stopped) btnEstop.classList.remove('hidden');
@@ -709,16 +785,48 @@ function connectWs() {
         streamingBanner.classList.add('hidden');
         btnCancel.classList.add('hidden');
       }
+
+      updateTelemetryUI(msg.sys, st);
     } else if (msg.type === 'turn_result') {
-      addMessage('assistant', msg.reply, msg.pending_confirmations || []);
+      if (typeof msg.latency_ms === 'number' && msg.latency_ms > 0) {
+        document.getElementById('tel-latency-val').textContent = `${Math.round(msg.latency_ms)} ms`;
+      }
+      addMessage('assistant', msg.reply, msg.pending_confirmations || [], msg.route || '', msg.latency_ms || 0);
     } else if (msg.type === 'slash_output') {
       settingsOutput.textContent = msg.reply;
+      if (wsConsoleOutput) wsConsoleOutput.textContent = msg.reply;
       if (msg.vram) document.getElementById('vram-sub').textContent = msg.vram;
     }
   };
   ws.onclose = () => setTimeout(connectWs, 1200);
 }
 connectWs();
+
+// Tab switching
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
+  });
+});
+
+// Stage Expression Selector Pills
+document.querySelectorAll('.exp-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sendWs({ type: 'emotion', emotion: btn.dataset.emo });
+  });
+});
+
+// Quick Prompt Chips
+document.querySelectorAll('.q-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const txt = btn.dataset.prompt;
+    if (!txt) return;
+    addMessage('user', txt);
+    sendWs({ type: 'chat', text: txt });
+  });
+});
 
 document.getElementById('chat-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -749,11 +857,8 @@ chatInput.addEventListener('keydown', (e) => {
   }
 });
 
-document.getElementById('btn-reset-cam').addEventListener('click', () => {
-  camera.position.set(0.24, 0.52, 4.15);
-  controls.target.set(0, -0.08, 0);
-  controls.update();
-});
+document.getElementById('btn-reset-cam').addEventListener('click', resetCamera);
+document.getElementById('btn-reset-cam-top').addEventListener('click', resetCamera);
 document.getElementById('btn-fullscreen-stage').addEventListener('click', () => {
   document.getElementById('app').classList.toggle('stage-fullscreen');
   setTimeout(resizeStage, 50);
@@ -762,18 +867,22 @@ document.getElementById('btn-settings').addEventListener('click', () => settings
 document.getElementById('btn-close-settings').addEventListener('click', () => settingsModal.classList.add('hidden'));
 document.getElementById('btn-clear-chat').addEventListener('click', () => { chatEl.innerHTML = ''; });
 btnPtt.addEventListener('click', () => sendWs({ type: 'ptt' }));
+btnDockPtt.addEventListener('click', () => sendWs({ type: 'ptt' }));
 btnCancel.addEventListener('click', () => sendWs({ type: 'cancel' }));
 btnEstop.addEventListener('click', () => sendWs({ type: 'estop', engaged: false }));
 document.getElementById('btn-modal-estop').addEventListener('click', () => {
   sendWs({ type: 'estop', engaged: true });
   settingsModal.classList.add('hidden');
 });
+document.getElementById('btn-ws-estop').addEventListener('click', () => sendWs({ type: 'estop', engaged: true }));
 
 document.querySelectorAll('.set-btn[data-slash]').forEach((b) => {
   b.addEventListener('click', () => sendWs({ type: 'slash', cmd: b.dataset.slash }));
 });
 document.getElementById('btn-toggle-mic').addEventListener('click', () => sendWs({ type: 'toggle_mic' }));
 document.getElementById('btn-toggle-tts').addEventListener('click', () => sendWs({ type: 'toggle_tts' }));
+document.getElementById('btn-ws-toggle-mic').addEventListener('click', () => sendWs({ type: 'toggle_mic' }));
+document.getElementById('btn-ws-toggle-tts').addEventListener('click', () => sendWs({ type: 'toggle_tts' }));
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'F10') { e.preventDefault(); sendWs({ type: 'ptt' }); }
@@ -786,8 +895,6 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     settingsModal.classList.toggle('hidden');
   } else if ((e.key === 'r' || e.key === 'R') && document.activeElement !== chatInput) {
-    camera.position.set(0.24, 0.52, 4.15);
-    controls.target.set(0, -0.08, 0);
-    controls.update();
+    resetCamera();
   }
 });
