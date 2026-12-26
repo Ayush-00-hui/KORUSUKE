@@ -274,6 +274,27 @@ def create_intelligence_api(
             "emergency_stopped": controller.permissions.is_emergency_stopped,
         }
 
+    @app.get("/v3/laptop/status")
+    def v3_laptop_status(
+        x_korusuke_device_id: str | None = Header(default=None),
+        x_korusuke_timestamp: str | None = Header(default=None),
+        x_korusuke_nonce: str | None = Header(default=None),
+        x_korusuke_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        dev = _require_v3_auth(x_korusuke_device_id, x_korusuke_timestamp, x_korusuke_nonce, x_korusuke_signature)
+        hw = intel.hardware_status()
+        return {
+            "protocol_version": PairingAuthGuard.PROTOCOL_VERSION,
+            "device_id": dev,
+            "laptop_bridge_enabled": bool(controller.config_manager.config.agent.robot_laptop_bridge_enabled),
+            "permission_profile": controller.permissions.profile.value,
+            "emergency_stopped": controller.permissions.is_emergency_stopped,
+            "pending_confirmations": [p[1] for p in controller.permissions.list_all_pending()],
+            "gpu_name": hw.gpu.name if hw.gpu else "none",
+            "gpu_vram_free_mb": hw.gpu.vram_free_mb if hw.gpu else None,
+            "ram_free_gb": hw.ram_free_gb,
+        }
+
     @app.post("/v3/turn")
     async def v3_turn(
         request: Request,
@@ -312,14 +333,143 @@ def create_intelligence_api(
                 "device_id": dev_id,
                 "emotion": client_view.get_device_state().emotion.value,
                 "emergency_stopped": controller.permissions.is_emergency_stopped,
+                "laptop_bridge_enabled": bool(controller.config_manager.config.agent.robot_laptop_bridge_enabled),
+                "permission_profile": controller.permissions.profile.value,
             }
         )
+
+        def _turn_payload(res: TurnResult, transcript_text: str = "") -> dict[str, Any]:
+            from korusuke.voice.tts import smooth_text_for_speech
+
+            return {
+                "type": "turn_result",
+                "transcript": transcript_text,
+                "reply": res.reply,
+                "spoken_text": smooth_text_for_speech(res.reply) if res.reply else "",
+                "emotion": res.emotion.value,
+                "route": res.route,
+                "provider": res.provider,
+                "task_results": [
+                    {
+                        "task": tr.task,
+                        "ok": tr.ok,
+                        "status": tr.status,
+                        "message": tr.message,
+                        "confirmation_id": tr.confirmation_id,
+                    }
+                    for tr in (res.task_results or [])
+                ],
+                "pending_confirmations": list(res.pending_confirmations or []),
+                "pending_consents": list(res.pending_consents or []),
+                "permission_profile": controller.permissions.profile.value,
+                "laptop_bridge_enabled": bool(controller.config_manager.config.agent.robot_laptop_bridge_enabled),
+                "emergency_stopped": controller.permissions.is_emergency_stopped,
+            }
+
         try:
             while True:
                 msg = await websocket.receive_json()
                 mtype = str(msg.get("type") or "").strip().lower()
                 if mtype == "ping":
                     await websocket.send_json({"type": "pong", "emotion": client_view.get_device_state().emotion.value})
+                    continue
+
+                if mtype == "laptop_status":
+                    hw = intel.hardware_status()
+                    await websocket.send_json(
+                        {
+                            "type": "laptop_status_ack",
+                            "laptop_bridge_enabled": bool(controller.config_manager.config.agent.robot_laptop_bridge_enabled),
+                            "permission_profile": controller.permissions.profile.value,
+                            "emergency_stopped": controller.permissions.is_emergency_stopped,
+                            "pending_confirmations": [p[1] for p in controller.permissions.list_all_pending()],
+                            "gpu_name": hw.gpu.name if hw.gpu else "none",
+                            "gpu_vram_free_mb": hw.gpu.vram_free_mb if hw.gpu else None,
+                            "ram_free_gb": hw.ram_free_gb,
+                        }
+                    )
+                    continue
+
+                if mtype == "laptop_bridge":
+                    enabled = bool(msg.get("enabled", True))
+                    controller.config_manager.config.agent.robot_laptop_bridge_enabled = enabled
+                    controller.memory.log_action(
+                        "robot_laptop_bridge",
+                        f"robot:{dev_id}",
+                        "executed",
+                        f"robot_laptop_bridge_enabled -> {enabled}",
+                    )
+                    await websocket.send_json(
+                        {
+                            "type": "laptop_bridge_ack",
+                            "ok": True,
+                            "laptop_bridge_enabled": enabled,
+                        }
+                    )
+                    continue
+
+                if mtype == "laptop_task":
+                    if not controller.config_manager.config.agent.robot_laptop_bridge_enabled:
+                        await websocket.send_json(
+                            {
+                                "type": "laptop_task_ack",
+                                "ok": False,
+                                "status": "blocked",
+                                "message": "Robot-to-laptop execution bridge is currently paused on this laptop.",
+                            }
+                        )
+                        continue
+                    from korusuke.models import ToolCallProposal
+
+                    tool_name = str(msg.get("tool") or "").strip().lower()
+                    tool_args = dict(msg.get("args") or {})
+                    tr = controller.permissions.tool_registry.execute_tool_call(
+                        ToolCallProposal(tool=tool_name, args=tool_args),
+                        source=f"robot:{dev_id}",
+                    )
+                    await websocket.send_json(
+                        {
+                            "type": "laptop_task_ack",
+                            "ok": tr.ok,
+                            "task": tr.task,
+                            "status": tr.status,
+                            "message": tr.message,
+                            "confirmation_id": tr.confirmation_id,
+                            "data": tr.data,
+                            "permission_profile": controller.permissions.profile.value,
+                        }
+                    )
+                    continue
+
+                if mtype == "confirm":
+                    cid = str(msg.get("id") or "").strip()
+                    approve = bool(msg.get("approve", True))
+                    if not controller.config_manager.config.agent.robot_laptop_bridge_enabled and approve:
+                        await websocket.send_json(
+                            {
+                                "type": "confirm_ack",
+                                "ok": False,
+                                "message": "Robot-to-laptop execution bridge is paused.",
+                            }
+                        )
+                        continue
+                    res_c = intel.process_text(f"/{'confirm' if approve else 'cancel'} {cid}")
+                    controller.memory.log_action(
+                        "robot_confirm" if approve else "robot_cancel",
+                        f"robot:{dev_id}",
+                        "executed",
+                        res_c.reply[:120],
+                    )
+                    await websocket.send_json(
+                        {
+                            "type": "confirm_ack",
+                            "ok": True,
+                            "id": cid,
+                            "approved": approve,
+                            "reply": res_c.reply,
+                            "emotion": res_c.emotion.value,
+                        }
+                    )
                     continue
 
                 if mtype == "estop":
@@ -385,31 +535,35 @@ def create_intelligence_api(
                         tx = controller.perception.voice_input.transcribe_pcm(pcm)  # type: ignore[attr-defined]
                         text = (tx.text or "").strip()
                         if text:
+                            if not controller.config_manager.config.agent.robot_laptop_bridge_enabled:
+                                await websocket.send_json(
+                                    {
+                                        "type": "turn_result",
+                                        "transcript": text,
+                                        "reply": "Connected laptop bridge is currently paused.",
+                                        "emotion": Emotion.CONCERNED.value,
+                                        "route": "bridge_paused",
+                                        "laptop_bridge_enabled": False,
+                                    }
+                                )
+                                continue
                             res = intel.process_text(text)
-                            await websocket.send_json(
-                                {
-                                    "type": "turn_result",
-                                    "transcript": text,
-                                    "reply": res.reply,
-                                    "emotion": res.emotion.value,
-                                    "route": res.route,
-                                }
-                            )
+                            controller.memory.log_action("robot_voice_turn", f"robot:{dev_id}", "executed", text[:80])
+                            await websocket.send_json(_turn_payload(res, transcript_text=text))
                             continue
                     await websocket.send_json({"type": "audio_ack", "bytes": len(pcm)})
                     continue
 
                 if mtype == "turn":
                     text = str(msg.get("text") or "").strip()
-                    res = intel.process_text(text)
-                    await websocket.send_json(
-                        {
-                            "type": "turn_result",
-                            "reply": res.reply,
-                            "emotion": res.emotion.value,
-                            "route": res.route,
-                        }
-                    )
+                    if not controller.config_manager.config.agent.robot_laptop_bridge_enabled and not text.startswith("/"):
+                        res = intel.process_text(text)
+                        # Still allow pure conversation if bridge paused cleanly, or inspect laptop_bridge_enabled in payload
+                        await websocket.send_json(_turn_payload(res))
+                    else:
+                        res = intel.process_text(text)
+                        controller.memory.log_action("robot_turn", f"robot:{dev_id}", "executed", text[:80])
+                        await websocket.send_json(_turn_payload(res))
                     continue
 
                 await websocket.send_json({"type": "error", "message": f"Unknown message type '{mtype}'."})

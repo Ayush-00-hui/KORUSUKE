@@ -74,6 +74,11 @@ class PiRobotClient:
         self.estop = SafetyStopController(self.twin)
         self.last_emotion: str = "idle"
         self.last_reply: str = ""
+        self.last_spoken_text: str = ""
+        self.last_task_results: list[dict[str, Any]] = []
+        self.pending_confirmations: list[str] = []
+        self.laptop_bridge_enabled: bool = True
+        self.laptop_permission_profile: str = "standard"
         self.last_dock_warning: bool = False
 
     def build_auth_headers(self) -> dict[str, str]:
@@ -86,6 +91,35 @@ class PiRobotClient:
             "x-korusuke-nonce": nonce,
             "x-korusuke-signature": sig,
         }
+
+    def build_turn_request(self, text: str) -> dict[str, Any]:
+        """Send a spoken or text user request from the robot to the paired laptop brain."""
+        return {
+            "type": "turn",
+            "device_id": self.config.device_id,
+            "text": text,
+        }
+
+    def build_laptop_task_request(self, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Request direct policy-gated laptop execution from the connected robot."""
+        return {
+            "type": "laptop_task",
+            "device_id": self.config.device_id,
+            "tool": tool,
+            "args": dict(args or {}),
+        }
+
+    def build_confirm_request(self, confirmation_id: str, approve: bool = True) -> dict[str, Any]:
+        """Hands-free approval or cancellation of a pending laptop confirmation from the robot."""
+        return {
+            "type": "confirm",
+            "device_id": self.config.device_id,
+            "id": confirmation_id,
+            "approve": bool(approve),
+        }
+
+    def build_laptop_status_request(self) -> dict[str, Any]:
+        return {"type": "laptop_status", "device_id": self.config.device_id}
 
     def build_telemetry_frame(self) -> dict[str, Any]:
         return {
@@ -121,6 +155,16 @@ class PiRobotClient:
                 self.display.render_emotion(emo)
         if payload.get("reply"):
             self.last_reply = str(payload["reply"])
+        if payload.get("spoken_text"):
+            self.last_spoken_text = str(payload["spoken_text"])
+        if isinstance(payload.get("task_results"), list):
+            self.last_task_results = list(payload["task_results"])
+        if isinstance(payload.get("pending_confirmations"), list):
+            self.pending_confirmations = [str(c) for c in payload["pending_confirmations"]]
+        if "laptop_bridge_enabled" in payload:
+            self.laptop_bridge_enabled = bool(payload["laptop_bridge_enabled"])
+        if payload.get("permission_profile"):
+            self.laptop_permission_profile = str(payload["permission_profile"])
         self.last_dock_warning = bool(payload.get("recommend_dock", False))
         if payload.get("emergency_stopped"):
             self.estop.trigger()

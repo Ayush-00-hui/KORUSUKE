@@ -237,6 +237,7 @@ class AgentSettings(BaseModel):
     trusted_categories: list[str] = Field(default_factory=lambda: list(DEFAULT_TRUSTED_CATEGORIES))
     portable_apps: dict[str, str] = Field(default_factory=dict)
     disabled_tools: list[str] = Field(default_factory=list)
+    robot_laptop_bridge_enabled: bool = True
     lan_enabled: bool = False
     tls_cert_path: str = ""
     tls_key_path: str = ""

@@ -727,10 +727,20 @@ class SlashCommandDispatcher:
             approved = [a for a in apps if self._exec.app_catalog.is_approved(a)]
             return (
                 f"PC Access Profile: {tr.permission_profile.value.upper()} | "
+                f"Robot-Laptop Bridge: {'ON' if self._cfg_mgr.config.agent.robot_laptop_bridge_enabled else 'PAUSED'} | "
                 f"Discovered apps: {len(apps)} ({len(approved)} approved) | "
                 f"Disabled tools: {len(tr.disabled_tools)} | "
                 f"Pending confirmations: {len(tr.list_pc_pending())}"
             )
+        if sub == "bridge":
+            mode = rest.strip().lower()
+            if mode in {"on", "off"}:
+                enabled = mode == "on"
+                self._cfg_mgr.config.agent.robot_laptop_bridge_enabled = enabled
+                self._cfg_mgr.save()
+                return f"Robot-to-laptop hands-free bridge {'ENABLED' if enabled else 'PAUSED'} (persisted)."
+            cur = "ON" if self._cfg_mgr.config.agent.robot_laptop_bridge_enabled else "PAUSED"
+            return f"Robot-to-laptop hands-free bridge is {cur}. Usage: /pc bridge <on|off>"
         if sub == "profile" and rest:
             try:
                 prof = self._perms.set_profile(rest)

@@ -17,10 +17,10 @@ To add a modular capability without enlarging `RobotController`:
 3. Add observable verification in `ActionVerifier._run_observable_probe()` ([verifier.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/core/verifier.py)).
 4. Wire permission tiering in [pc_policy.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/agent/pc_policy.py) and add deterministic unit & security bypass tests. Never enable dynamic untrusted `.py` loading.
 
-## 3. Hardware Deployment Roadmap
+## 3. Hardware & Connected Robot Deployment Topology
 | Node | Role | Configuration | Connectivity |
 | :--- | :--- | :--- | :--- |
-| **ASUS TUF A16 (RTX 5070 8GB)** | Primary Local Intelligence Server & Desktop Agent | `PERFORMANCE` / `BALANCED`, `qwen2.5:7b-instruct-q4_K_M`, `faster-whisper small`, `Kokoro-82M` CPU | Localhost `127.0.0.1` (`DesktopAgentServer` + `/v3/` API) |
-| **ASUS TUF F15 (GTX 1650 4GB)** | Secondary Laptop Target | `ECO` / `BALANCED`, `qwen2.5:3b` or `1.5b`, CPU `int8` STT | Localhost |
-| **Raspberry Pi 5 (8GB)** | Physical Robot Client (`RobotClientAdapter`) | Fullscreen `RobotFaceRenderer`, Mic/Speaker, `SimulatedRobotTwin` -> real actuator bridge with `SafetyInterlock` | LAN -> RTX 5070 `/v3/` API **only via `PairingAuthGuard` HMAC + TLS** |
-| **DGX Spark (Future)** | High-Context / Batch LoRA Server | Remote OpenAI-compatible or Ollama server | Encrypted authenticated tunnel; `PrivacyGuard` policy respected |
+| **Interactive Robot (Raspberry Pi 5 8GB)** | Physical Desk/Mobile Companion Body (`pi_client.py`) | Fullscreen `RobotFaceRenderer`, Mic, Speaker, Camera, Touch/Proximity Sensors, Motors/Servos + Hardware `SafetyStopController` | Encrypted LAN/USB link → Laptop `/v3/robot/ws` via **`PairingAuthGuard` HMAC + TLS** |
+| **Connected Windows Laptop (ASUS TUF A16 RTX 5070 8GB)** | Primary Local Intelligence Brain + **Hands-Free Laptop Execution Engine** | `BALANCED` / `PERFORMANCE`, `qwen2.5:7b-instruct-q4_K_M`, `VRAMOrchestrator`, `faster-whisper`, CPU `Kokoro-82M` & `all-MiniLM-L6-v2`, Full Windows PC Agent (`robot_laptop_bridge_enabled`) | Runs `/v3/robot/ws` + localhost `127.0.0.1` `DesktopAgentServer`; executes authorized robot requests hands-free on Windows |
+| **ASUS TUF F15 (GTX 1650 4GB)** | Secondary Laptop Target | `ECO` / `BALANCED`, `qwen2.5:3b` or `1.5b`, CPU `int8` STT | Localhost / Authenticated LAN |
+| **DGX Spark (Future)** | High-Context / Heavy VLM & Fine-Tuning Compute Node | Remote OpenAI-compatible or Ollama server | Encrypted authenticated tunnel; `PrivacyGuard` policy enforced |

@@ -20,7 +20,7 @@ from korusuke.pi_client import PiNodeConfig, PiRobotClient
 from korusuke.services import PairingAuthGuard, create_intelligence_api
 
 
-def _make_controller(tmp_path: Path) -> RobotController:
+def _make_controller(tmp_path: Path, approved_dirs: list[str] | None = None) -> RobotController:
     cfg = ConfigManager(tmp_path / "korusuke_cfg.json")
     cfg.config.memory.db_path = str(tmp_path / "memory.db")
     cfg.config.ai.provider = "mock"
@@ -28,6 +28,8 @@ def _make_controller(tmp_path: Path) -> RobotController:
     cfg.config.voice.tts_backend = "null"
     cfg.config.agent.enabled = False
     cfg.config.agent.permission_profile = PermissionProfile.STANDARD
+    if approved_dirs is not None:
+        cfg.config.agent.approved_dirs = approved_dirs
     cfg.save()
     return RobotController(cfg, start_worker=False)
 
@@ -229,5 +231,80 @@ def test_pi5_websocket_auth_telemetry_motion_interlocks_and_estop(tmp_path: Path
             m_estop = ws.receive_json()
             assert m_estop["ok"] is False
             assert "emergency stop" in m_estop["message"].lower()
+    finally:
+        ctrl.close()
+
+
+def test_connected_robot_executes_handsfree_laptop_tasks_and_confirmations(tmp_path: Path) -> None:
+    app_dir = tmp_path / "robot_work"
+    app_dir.mkdir()
+    ctrl = _make_controller(tmp_path, approved_dirs=[str(app_dir)])
+
+    guard = PairingAuthGuard(shared_secret="connected-robot-laptop-secret-012345")
+    guard.register_device("korusuke-pi5-01")
+    app = create_intelligence_api(ctrl, auth_guard=guard)
+    pi = PiRobotClient(PiNodeConfig(device_id="korusuke-pi5-01"), guard)
+
+    try:
+        client = TestClient(app)
+
+        # 1. Authenticated REST inspection of laptop bridge status
+        st_resp = client.get("/v3/laptop/status", headers=pi.build_auth_headers())
+        assert st_resp.status_code == 200
+        st_json = st_resp.json()
+        assert st_json["laptop_bridge_enabled"] is True
+        assert st_json["permission_profile"] == "standard"
+
+        with client.websocket_connect("/v3/robot/ws", headers=pi.build_auth_headers()) as ws:
+            hello = ws.receive_json()
+            assert hello["laptop_bridge_enabled"] is True
+
+            # 2. Robot user command executes laptop workflow hands-free
+            ws.send_json(pi.build_turn_request("Remember that my main project is INDRA"))
+            turn_mem = ws.receive_json()
+            assert turn_mem["type"] == "turn_result"
+            assert "INDRA" in turn_mem["reply"]
+            assert turn_mem["task_results"][0]["ok"] is True
+            pi.handle_server_event(turn_mem)
+            assert "INDRA" in pi.last_spoken_text
+
+            # 3. Robot directly invokes scoped laptop file creation + confirmation-gated deletion hands-free
+            target_file = app_dir / "robot_note.txt"
+            ws.send_json(
+                pi.build_laptop_task_request(
+                    "file_manage",
+                    {"action": "create_document", "path": str(target_file), "content": "Hands-free note from Pi 5"},
+                )
+            )
+            t_create = ws.receive_json()
+            assert t_create["ok"] is True
+            assert target_file.is_file()
+
+            # Request delete -> requires confirmation -> approve hands-free from robot!
+            ws.send_json(
+                pi.build_laptop_task_request(
+                    "file_manage",
+                    {"action": "delete", "path": str(target_file)},
+                )
+            )
+            t_del = ws.receive_json()
+            assert t_del["status"] == "pending_confirmation"
+            cid = t_del["confirmation_id"]
+            assert cid
+
+            ws.send_json(pi.build_confirm_request(cid, approve=True))
+            t_conf = ws.receive_json()
+            assert t_conf["type"] == "confirm_ack"
+            assert t_conf["ok"] is True
+            assert not target_file.exists()
+
+            # 4. Pausing laptop bridge blocks further remote PC execution cleanly
+            ws.send_json({"type": "laptop_bridge", "enabled": False})
+            b_ack = ws.receive_json()
+            assert b_ack["laptop_bridge_enabled"] is False
+
+            ws.send_json(pi.build_laptop_task_request("get_datetime", {}))
+            b_blk = ws.receive_json()
+            assert b_blk["ok"] is False and b_blk["status"] == "blocked"
     finally:
         ctrl.close()
