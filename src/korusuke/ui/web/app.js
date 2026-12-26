@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // ---------------------------------------------------------------------------
-// Spring-Damper Physics Helper for Organic Pixar/Desktop-Robot Motion
+// Spring-Damper Physics Helper for Organic Companion Motion
 // ---------------------------------------------------------------------------
 function makeSpring(initial = 0) {
   return { val: initial, vel: 0 };
@@ -22,33 +22,39 @@ function stepSpring(s, target, dt, stiffness = 110, damping = 14) {
   return s.val;
 }
 
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 // ---------------------------------------------------------------------------
-// Expressive 512x320 OLED Curved Visor Canvas (Luxury Ice-Blue & Warm Accents)
+// 768x480 Tactile OLED Display Canvas (Midnight Studio Aesthetic)
 // ---------------------------------------------------------------------------
 const oledCanvas = document.createElement('canvas');
-oledCanvas.width = 512;
-oledCanvas.height = 320;
+oledCanvas.width = 768;
+oledCanvas.height = 480;
 const oledCtx = oledCanvas.getContext('2d');
 const oledTexture = new THREE.CanvasTexture(oledCanvas);
-oledTexture.flipY = false;
+oledTexture.flipY = true;
 oledTexture.colorSpace = THREE.SRGBColorSpace;
 oledTexture.anisotropy = 4;
 
 const EMO_COLORS = {
-  idle: '#8be0ff',
-  happy: '#7dd3fc',
-  excited: '#bae6fd',
+  idle: '#f6c37a',
+  happy: '#34d399',
+  excited: '#fbbf24',
   listening: '#38bdf8',
-  speaking: '#93c5fd',
-  thinking: '#7dd3fc',
-  curious: '#a5f3fc',
-  concerned: '#fbbf24',
-  confused: '#7dd3fc',
-  error: '#fb7185',
-  sad: '#60a5fa',
-  angry: '#fb7185',
-  sleeping: '#38bdf8',
-  task_complete: '#6ee7b7',
+  speaking: '#f6c37a',
+  thinking: '#60a5fa',
+  curious: '#60a5fa',
+  concerned: '#f59e0b',
+  confused: '#f59e0b',
+  error: '#ef4444',
+  sad: '#38bdf8',
+  angry: '#ef4444',
+  sleeping: '#94a3b8',
+  task_complete: '#34d399',
+  love: '#fb7185',
 };
 
 const STATE_LABELS = {
@@ -66,6 +72,7 @@ const STATE_LABELS = {
   angry: 'Alert',
   sleeping: 'Resting',
   task_complete: 'Done',
+  love: 'Playful',
 };
 
 const liveState = {
@@ -83,11 +90,18 @@ const liveState = {
   mic_active: false,
 };
 
-let patReactTimer = 0; // playful reaction spring boost when clicked!
-let bootTimer = 0;
+let patReactTimer = 0;
+let diagnosticTimer = 0;
+let pokeCount = 0;
+let pokeResetTimer = 0;
+let bounceY = 0;
+let bounceVel = 0;
+let earSpringZ = 0;
+let earVelZ = 0;
 let saccadeTimer = 0;
 let saccadeX = 0;
 let saccadeY = 0;
+const eyeOffset = { x: 0, y: 0 };
 
 function drawRoundRect(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w / 2, h / 2);
@@ -101,228 +115,390 @@ function drawRoundRect(ctx, x, y, w, h, r) {
 }
 
 function renderOledFace(t, pointer) {
+  const ctx = oledCtx;
   const w = oledCanvas.width;
   const h = oledCanvas.height;
-  oledCtx.clearRect(0, 0, w, h);
 
-  const emo = patReactTimer > 0 ? 'happy' : (liveState.emotion || 'idle').toLowerCase();
-  const col = EMO_COLORS[emo] || '#8be0ff';
+  // Deep pure OLED obsidian background
+  ctx.fillStyle = '#050609';
+  ctx.fillRect(0, 0, w, h);
 
-  const cx = w / 2 + (liveState.gaze_x * 16 + pointer.x * 18 + saccadeX * 10);
-  const cy = h / 2 + (liveState.gaze_y * 10 - pointer.y * 10 + saccadeY * 6) - 6;
-
-  // Smooth blink + natural micro-squint
-  const blinkScale = Math.max(0.08, 1.0 - (liveState.blink_factor || 0) * 0.92);
-  let eyeW = 72;
-  let eyeH = 96 * blinkScale;
-  let gap = 74;
-
-  if (emo === 'sleeping') eyeH = 14;
-  else if (emo === 'listening') { eyeW = 76; eyeH = 108 * blinkScale; }
-  else if (emo === 'excited') { eyeW = 78; eyeH = 104 * blinkScale; }
-  else if (emo === 'happy' || emo === 'task_complete') { eyeH = 82 * blinkScale; }
-
-  oledCtx.save();
-  oledCtx.shadowColor = col;
-  oledCtx.shadowBlur = emo === 'sleeping' ? 10 : 28;
-  oledCtx.fillStyle = col;
-
-  for (const side of [-1, 1]) {
-    const ex = cx + side * gap;
-    let hThis = eyeH;
-    let tilt = 0;
-
-    if (emo === 'curious' && side === 1) hThis *= 1.14;
-    if (emo === 'angry' || emo === 'error') tilt = side * 0.22;
-    if (emo === 'sad' || emo === 'concerned') tilt = side * -0.18;
-    if (emo === 'confused') tilt = side === 1 ? -0.18 : 0.14;
-
-    oledCtx.save();
-    oledCtx.translate(ex, cy);
-    oledCtx.rotate(tilt);
-
-    drawRoundRect(oledCtx, -eyeW / 2, -hThis / 2, eyeW, hThis, Math.min(34, hThis * 0.48));
-    oledCtx.fill();
-
-    // Soft glass eye glint
-    if (hThis > 26 && liveState.blink_factor < 0.45) {
-      oledCtx.shadowBlur = 0;
-      oledCtx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-      drawRoundRect(oledCtx, -eyeW * 0.24, -hThis * 0.30, eyeW * 0.24, hThis * 0.14, 7);
-      oledCtx.fill();
-      oledCtx.fillStyle = col;
-      oledCtx.shadowBlur = 28;
-    }
-
-    // Happy / Task-Complete crescent cheek arch
-    if ((emo === 'happy' || emo === 'excited' || emo === 'task_complete') && hThis > 22) {
-      oledCtx.shadowBlur = 0;
-      oledCtx.fillStyle = '#020408';
-      oledCtx.beginPath();
-      oledCtx.ellipse(0, hThis * 0.56, eyeW * 0.68, hThis * 0.42, 0, 0, Math.PI * 2);
-      oledCtx.fill();
-      oledCtx.fillStyle = col;
-      oledCtx.shadowBlur = 28;
-    }
-    oledCtx.restore();
+  let emo = (liveState.emotion || 'idle').toLowerCase();
+  if (patReactTimer > 0) {
+    emo = pokeCount >= 3 ? 'excited' : (pokeCount === 2 ? 'love' : 'happy');
   }
 
-  // Minimal mouth / equalizer expression
-  if (emo === 'speaking' || liveState.speaking_level > 0.05) {
-    const lvl = Math.max(0.18, liveState.speaking_level);
-    const bars = 7;
-    for (let i = 0; i < bars; i++) {
-      const dist = Math.abs(i - 3) / 3;
-      const wave = 0.52 + 0.48 * Math.sin(t * 16 + i * 0.95);
-      const bh = 6 + 26 * lvl * (1 - dist * 0.5) * wave;
-      drawRoundRect(oledCtx, w / 2 + (i - 3) * 18 - 4.5, cy + 82 - bh / 2, 9, bh, 4.5);
-      oledCtx.fill();
+  // Diagnostic overlay briefly shown on clean tap
+  if (diagnosticTimer > 0 && emo !== 'angry' && emo !== 'error') {
+    ctx.fillStyle = '#4ADE80';
+    ctx.font = 'bold 28px "Consolas", "IBM Plex Mono", monospace';
+    ctx.fillText('SYS DIAGNOSTIC // OK', 74, 118);
+    ctx.fillStyle = '#E8E6E0';
+    ctx.font = 'bold 24px "Consolas", "IBM Plex Mono", monospace';
+    ctx.fillText('OLED BUS .... 60.0 HZ', 74, 192);
+    ctx.fillText('AI CORE ..... ARMED', 74, 246);
+    ctx.fillText('SERVOS ...... NOMINAL', 74, 300);
+    ctx.fillStyle = '#C49A62';
+    ctx.fillText('STATUS: READY', 74, 372);
+    oledTexture.needsUpdate = true;
+    return;
+  }
+
+  // Live audio bar strip when listening or microphone active
+  const micAmp = Math.max(liveState.listening_level || 0, liveState.mic_active ? 0.25 : 0);
+  if (micAmp > 0.03) {
+    const startX = (w - 494) * 0.5;
+    ctx.fillStyle = '#38bdf8';
+    for (let i = 0; i < 18; i++) {
+      const wave = 0.45 + 0.55 * Math.sin(t * 14 + i * 0.65);
+      const barH = Math.max(4, Math.round(Math.min(1, micAmp * 1.4) * wave * 48));
+      ctx.fillRect(startX + i * 28, h - 22 - barH, 18, barH);
     }
-  } else if (emo === 'thinking' || liveState.busy) {
-    for (let i = 0; i < 3; i++) {
-      const wave = 0.5 + 0.5 * Math.sin(t * 6.5 - i * 0.95);
-      oledCtx.beginPath();
-      oledCtx.arc(w / 2 + (i - 1) * 24, cy + 82 - wave * 5, 4 + wave * 2.5, 0, Math.PI * 2);
-      oledCtx.fill();
+  }
+
+  const col = EMO_COLORS[emo] || '#f6c37a';
+  const targetOx = Math.max(-1, Math.min(1, (liveState.gaze_x || 0) * 0.6 + pointer.x * 0.75 + saccadeX * 0.35));
+  const targetOy = Math.max(-1, Math.min(1, -(liveState.gaze_y || 0) * 0.5 + pointer.y * 0.65 + saccadeY * 0.25));
+  eyeOffset.x += (targetOx - eyeOffset.x) * 0.14;
+  eyeOffset.y += (targetOy - eyeOffset.y) * 0.14;
+
+  const dx = eyeOffset.x * 38;
+  const dy = -eyeOffset.y * 26;
+  const lx = 262 + dx;
+  const rx = 506 + dx;
+  const cy = 216 + dy;
+
+  // Periodic natural blink even if backend blink_factor is 0
+  const autoBlinkCycle = t % 4.2;
+  const isBlinking = (liveState.blink_factor || 0) > 0.55 || (autoBlinkCycle > 0 && autoBlinkCycle < 0.13);
+
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.fillStyle = col;
+  ctx.lineWidth = 16;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = col;
+  ctx.shadowBlur = emo === 'sleeping' ? 8 : 16;
+
+  if (isBlinking || emo === 'sleeping') {
+    for (const ex of [lx, rx]) {
+      ctx.beginPath();
+      ctx.arc(ex, cy + 12, 48, Math.PI * 0.12, Math.PI * 0.88);
+      ctx.stroke();
+    }
+    if (emo === 'sleeping') {
+      ctx.font = 'bold 42px monospace';
+      const drift = Math.sin(t * 2.1) * 10;
+      ctx.fillText('z', 595, 145 + drift);
+      ctx.font = 'bold 32px monospace';
+      ctx.fillText('z', 636, 108 - drift * 0.6);
     }
   } else if (emo === 'happy' || emo === 'task_complete') {
-    oledCtx.strokeStyle = col;
-    oledCtx.lineWidth = 6;
-    oledCtx.lineCap = 'round';
-    oledCtx.beginPath();
-    oledCtx.arc(w / 2, cy + 72, 22, 0.2 * Math.PI, 0.8 * Math.PI);
-    oledCtx.stroke();
+    for (const ex of [lx, rx]) {
+      ctx.beginPath();
+      ctx.arc(ex, cy + 18, 50, Math.PI * 1.14, Math.PI * 1.86);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(w / 2 + dx * 0.6, cy + 72, 42, Math.PI * 0.18, Math.PI * 0.82);
+    ctx.stroke();
+  } else if (emo === 'love') {
+    for (const ex of [lx, rx]) {
+      const pulse = 1 + Math.sin(t * 6) * 0.08;
+      ctx.save();
+      ctx.translate(ex, cy + 4);
+      ctx.scale(pulse * 1.42, pulse * 1.42);
+      ctx.beginPath();
+      ctx.moveTo(0, 22);
+      ctx.bezierCurveTo(-36, -6, -24, -36, 0, -14);
+      ctx.bezierCurveTo(24, -36, 36, -6, 0, 22);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(w / 2 + dx * 0.6, cy + 78, 36, Math.PI * 0.2, Math.PI * 0.8);
+    ctx.stroke();
+  } else if (emo === 'angry' || emo === 'error') {
+    for (const [idx, ex] of [lx, rx].entries()) {
+      ctx.beginPath();
+      ctx.ellipse(ex, cy + 10, 40, 31, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(ex - 54, cy - (idx === 0 ? 50 : 20));
+      ctx.lineTo(ex + 54, cy - (idx === 0 ? 20 : 50));
+      ctx.stroke();
+    }
+    ctx.lineWidth = 16;
+    ctx.beginPath();
+    ctx.arc(w / 2 + dx * 0.6, cy + 118, 38, Math.PI * 1.2, Math.PI * 1.8);
+    ctx.stroke();
+  } else if (emo === 'sad' || emo === 'concerned') {
+    for (const [idx, ex] of [lx, rx].entries()) {
+      ctx.beginPath();
+      ctx.ellipse(ex, cy + 16, 36, 28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(ex - 46, cy - (idx === 0 ? 20 : 42));
+      ctx.lineTo(ex + 46, cy - (idx === 0 ? 42 : 20));
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(w / 2 + dx * 0.6, cy + 124, 34, Math.PI * 1.22, Math.PI * 1.78);
+    ctx.stroke();
+  } else if (emo === 'excited') {
+    for (const ex of [lx, rx]) {
+      ctx.beginPath();
+      ctx.arc(ex, cy, 54, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ex, cy, 20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(w / 2 + dx * 0.6, cy + 78, 44, Math.PI * 0.12, Math.PI * 0.88);
+    ctx.stroke();
+  } else if (emo === 'curious' || emo === 'confused') {
+    ctx.beginPath();
+    ctx.arc(lx, cy, 48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(rx, cy - 10, 32, 0, Math.PI * 2);
+    ctx.fill();
+    if (emo === 'confused') {
+      ctx.font = 'bold 52px monospace';
+      ctx.fillText('?', 618, 132 + Math.sin(t * 3) * 6);
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 34 + dx * 0.5, cy + 96);
+      ctx.quadraticCurveTo(w / 2 + dx * 0.5, cy + 82, w / 2 + 34 + dx * 0.5, cy + 98);
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(w / 2 + dx * 0.6, cy + 76, 26, Math.PI * 0.24, Math.PI * 0.76);
+      ctx.stroke();
+    }
+  } else {
+    // Classic Midnight Studio Companion rounded pill eyes + warm smile (or live speaking mouth)
+    for (const ex of [lx, rx]) {
+      drawRoundRect(ctx, ex - 34, cy - 46, 68, 92, 32);
+      ctx.fill();
+    }
+    if (emo === 'speaking' || (liveState.speaking_level || 0) > 0.05) {
+      const spk = Math.max(0.22, liveState.speaking_level || 0);
+      for (let i = 0; i < 7; i++) {
+        const dist = Math.abs(i - 3) / 3;
+        const wave = 0.52 + 0.48 * Math.sin(t * 16 + i * 0.95);
+        const bh = 8 + 34 * spk * (1 - dist * 0.45) * wave;
+        drawRoundRect(ctx, w / 2 + dx * 0.5 + (i - 3) * 20 - 5, cy + 78 - bh * 0.5, 10, bh, 5);
+        ctx.fill();
+      }
+    } else if (emo === 'thinking' || liveState.busy) {
+      for (let i = 0; i < 3; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(t * 6.5 - i * 0.95);
+        ctx.beginPath();
+        ctx.arc(w / 2 + dx * 0.5 + (i - 1) * 26, cy + 80 - wave * 7, 5 + wave * 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(w / 2 + dx * 0.6, cy + 74, 26, Math.PI * 0.22, Math.PI * 0.78);
+      ctx.stroke();
+    }
   }
 
-  oledCtx.restore();
+  ctx.restore();
   oledTexture.needsUpdate = true;
 }
 
 // ---------------------------------------------------------------------------
-// Luxury Minimal Studio WebGL2 Scene
+// Midnight Studio WebGL2 Scene (Exact Portfolio Lighting & Pedestal Reticle)
 // ---------------------------------------------------------------------------
 const canvas = document.getElementById('webgl-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.24;
+scene.environmentIntensity = 0.42;
 
-const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 50);
-camera.position.set(0.28, 0.28, 3.85);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 40);
+camera.position.set(0.24, 0.52, 4.15);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
-controls.target.set(0, 0.16, 0);
+controls.target.set(0, -0.08, 0);
 controls.minDistance = 2.2;
-controls.maxDistance = 6.0;
-controls.maxPolarAngle = Math.PI * 0.70;
+controls.maxDistance = 6.2;
+controls.maxPolarAngle = Math.PI * 0.58;
 
-// Clean Overhead Key + Soft Ice Rim Lighting (Zero Garish Neon)
-scene.add(new THREE.AmbientLight(0x94a3b8, 0.28));
-const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.15);
-keyLight.position.set(2.4, 3.8, 3.2);
+// Warm Ceramic + Obsidian Studio Three-Point Lighting
+const hemi = new THREE.HemisphereLight(0xf8f9fc, 0x1c202b, 0.75);
+scene.add(hemi);
+
+const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.45);
+keyLight.position.set(3.4, 5.2, 4.5);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 0.5;
+keyLight.shadow.camera.far = 18;
+keyLight.shadow.bias = -0.0005;
+keyLight.shadow.normalBias = 0.02;
 scene.add(keyLight);
 
-const rimIce = new THREE.PointLight(0x7dd3fc, 2.2, 10);
-rimIce.position.set(-2.3, 1.3, -1.3);
-scene.add(rimIce);
+const fillLight = new THREE.DirectionalLight(0xc7ddff, 0.65);
+fillLight.position.set(-4.0, 2.8, 3.0);
+scene.add(fillLight);
 
-const rimWarm = new THREE.PointLight(0xf59e0b, 0.55, 8);
-rimWarm.position.set(2.4, -0.4, -1.4);
+const rimWarm = new THREE.DirectionalLight(0xf6c37a, 0.72);
+rimWarm.position.set(0.4, 3.2, -4.5);
 scene.add(rimWarm);
 
-// Minimal Studio Stage Floor Ring (Single Soft Pedestal Halo — No Busy Grid)
-const floorRingGeo = new THREE.RingGeometry(0.56, 0.575, 72);
-const floorRingMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide, transparent: true, opacity: 0.22 });
-const floorRing = new THREE.Mesh(floorRingGeo, floorRingMat);
-floorRing.position.y = -0.90;
-floorRing.rotation.x = -Math.PI / 2;
-scene.add(floorRing);
+// Quiet Architectural Polar Reticle Behind Companion (Like Portfolio Stage 03)
+const reticleGroup = new THREE.Group();
+reticleGroup.position.set(0, 0.08, -0.92);
+for (const [r, op, hex] of [
+  [1.42, 0.065, 0xf6c37a],
+  [1.92, 0.045, 0xffffff],
+]) {
+  const pts = [];
+  for (let i = 0; i <= 96; i++) {
+    const a = (i / 96) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0));
+  }
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity: op, depthWrite: false });
+  reticleGroup.add(new THREE.Line(geo, mat));
+}
+scene.add(reticleGroup);
 
-// Post-Processing: Crisp Subtle Luxury Bloom (Threshold 0.86 -> Only Real Lights Glow)
+// Very subtle bloom so ONLY the crisp OLED face glows lightly while ceramic stays sharp
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(800, 600), 0.48, 0.36, 0.86);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(800, 600), 0.16, 0.25, 0.90);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// Load Rigged Blender 5.3 GLB & Track Articulated Parts
+// Load Rigged Ceramic Companion GLB
 let robotRoot = null;
 let headGroup = null;
 let bodyGroup = null;
-let finLeft = null;
-let finRight = null;
-let hoverRing = null;
-const emissiveMats = [];
+const earStates = [];
+let pedestalRingMat = null;
 
 const gltfLoader = new GLTFLoader();
 gltfLoader.load('/models/korusuke_robot.glb', (gltf) => {
   robotRoot = gltf.scene;
-  robotRoot.scale.setScalar(0.86); // gentle boot spring scale-in
+  robotRoot.scale.setScalar(0.92);
   scene.add(robotRoot);
 
   robotRoot.traverse((obj) => {
     if (obj.name === 'HeadGroup') headGroup = obj;
     if (obj.name === 'BodyGroup') bodyGroup = obj;
-    if (obj.name.includes('FloatingFin_-1')) finLeft = obj;
-    if (obj.name.includes('FloatingFin_1')) finRight = obj;
-    if (obj.name.includes('HoverBaseRing')) hoverRing = obj;
 
     if (obj.isMesh && obj.material) {
-      if (obj.name.includes('VisorOLEDScreen') || (obj.material.name && obj.material.name.includes('VisorOLEDCanvas'))) {
-        obj.material = new THREE.MeshBasicMaterial({
-          map: oledTexture,
-          transparent: true,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          toneMapped: false,
-        });
-      } else if (obj.material.name && obj.material.name.includes('CyanNeonCore')) {
-        obj.material.color.set('#7dd3fc');
-        obj.material.emissive.set('#7dd3fc');
-        obj.material.emissiveIntensity = 1.45;
-        emissiveMats.push(obj.material);
-      } else if (obj.material.name && obj.material.name.includes('ObsidianTitanium')) {
-        // Satin Matte Graphite-Obsidian Titanium
-        obj.material.color.setHex(0x0b0f16);
-        obj.material.roughness = 0.34;
-        obj.material.metalness = 0.72;
-        obj.material.envMapIntensity = 0.42;
-      } else if (obj.material.name && obj.material.name.includes('BrushedGunmetal')) {
-        obj.material.color.setHex(0x1b2330);
-        obj.material.roughness = 0.28;
-        obj.material.metalness = 0.86;
-        obj.material.envMapIntensity = 0.50;
-      } else if (obj.material.name && obj.material.name.includes('SmokedGlassVisor')) {
-        obj.material.color.setHex(0x020408);
-        obj.material.roughness = 0.14;
-        obj.material.metalness = 0.15;
-        obj.material.clearcoat = 0.40;
-        obj.material.envMapIntensity = 0.28;
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+
+      if (obj.name.toLowerCase().includes('earpod')) {
+        earStates.push({ mesh: obj, baseRotZ: obj.rotation.z });
+      }
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        const mName = m.name || '';
+        if (obj.name.includes('VisorOLEDScreen') || mName.includes('VisorOLEDCanvas')) {
+          obj.material = new THREE.MeshBasicMaterial({
+            map: oledTexture,
+            transparent: false,
+            side: THREE.FrontSide,
+            toneMapped: false,
+          });
+          obj.castShadow = false;
+        } else if (mName.includes('Ceramic')) {
+          m.color.setHex(0xf0eee8);
+          m.roughness = 0.42;
+          m.metalness = 0.04;
+          m.envMapIntensity = 0.58;
+        } else if (mName.includes('BrushedBase')) {
+          m.color.setHex(0x23262f);
+          m.roughness = 0.34;
+          m.metalness = 0.82;
+          m.envMapIntensity = 0.85;
+        } else if (mName.includes('AmberTrim')) {
+          m.color.setHex(0xc49a62);
+          m.roughness = 0.28;
+          m.metalness = 0.78;
+          m.envMapIntensity = 0.90;
+          if (obj.name.includes('PedestalInlayRing')) pedestalRingMat = m;
+        } else if (mName.includes('PedestalSteel')) {
+          m.color.setHex(0x1a1d24);
+          m.roughness = 0.52;
+          m.metalness = 0.48;
+          m.envMapIntensity = 0.65;
+        } else if (mName.includes('VisorBezel')) {
+          m.color.setHex(0x0d0f13);
+          m.roughness = 0.24;
+          m.metalness = 0.35;
+        } else if (mName.includes('OLEDVisor')) {
+          m.color.setHex(0x050609);
+          m.roughness = 0.08;
+          m.metalness = 0.10;
+          m.clearcoat = 0.55;
+        }
+        m.needsUpdate = true;
       }
     }
   });
 });
 
-// Pointer Gaze + Friendly Click/Pat Reaction
+// Interactive Pointer Tracking + Click-to-Bounce / Diagnostic OLED
 const pointer = { x: 0, y: 0 };
 let downPos = null;
+const raycaster = new THREE.Raycaster();
+const ndcPointer = new THREE.Vector2();
+
 canvas.addEventListener('pointermove', (ev) => {
   const rect = canvas.getBoundingClientRect();
   pointer.x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
   pointer.y = -(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
 });
-canvas.addEventListener('pointerdown', (ev) => { downPos = { x: ev.clientX, y: ev.clientY }; });
+
+canvas.addEventListener('pointerdown', (ev) => {
+  downPos = { x: ev.clientX, y: ev.clientY };
+});
+
 canvas.addEventListener('pointerup', (ev) => {
   if (downPos) {
     const dist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
-    if (dist < 5) patReactTimer = 1.6; // quick tap triggers joyful bounce + happy eyes!
+    if (dist < 6) {
+      const rect = canvas.getBoundingClientRect();
+      ndcPointer.set(
+        ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+        -(((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1),
+      );
+      let hit = true;
+      if (robotRoot) {
+        raycaster.setFromCamera(ndcPointer, camera);
+        hit = raycaster.intersectObject(robotRoot, true).length > 0;
+      }
+      if (hit) {
+        pokeCount = (pokeCount % 3) + 1;
+        pokeResetTimer = 5.0;
+        patReactTimer = 2.0;
+        diagnosticTimer = pokeCount === 1 ? 1.65 : 0;
+        bounceVel = Math.max(bounceVel, 1.85);
+      }
+    }
   }
   downPos = null;
 });
@@ -345,111 +521,106 @@ resizeStage();
 const spYaw = makeSpring(0);
 const spPitch = makeSpring(0);
 const spRoll = makeSpring(0);
-const spHoverY = makeSpring(0);
-const spScale = makeSpring(0.86);
-const spFinSpread = makeSpring(0);
+const spHeadY = makeSpring(0);
+const spScale = makeSpring(0.92);
 
 const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
-  const dt = clock.getDelta();
+  const dt = Math.min(0.05, clock.getDelta());
   const t = clock.elapsedTime;
-  bootTimer += dt;
-  if (patReactTimer > 0) patReactTimer = Math.max(0, patReactTimer - dt);
 
-  // Subtle natural eye micro-saccades when idle/thinking
+  if (patReactTimer > 0) patReactTimer = Math.max(0, patReactTimer - dt);
+  if (diagnosticTimer > 0) diagnosticTimer = Math.max(0, diagnosticTimer - dt);
+  if (pokeResetTimer > 0) {
+    pokeResetTimer = Math.max(0, pokeResetTimer - dt);
+    if (pokeResetTimer === 0) pokeCount = 0;
+  }
+
   saccadeTimer -= dt;
   if (saccadeTimer <= 0) {
-    saccadeTimer = 1.6 + Math.random() * 2.4;
-    saccadeX = (Math.random() - 0.5) * 0.45;
-    saccadeY = (Math.random() - 0.5) * 0.30;
+    saccadeTimer = 1.8 + Math.random() * 2.5;
+    saccadeX = (Math.random() - 0.5) * 0.42;
+    saccadeY = (Math.random() - 0.5) * 0.25;
   }
 
   renderOledFace(t, pointer);
 
-  const emo = patReactTimer > 0 ? 'happy' : (liveState.emotion || 'idle').toLowerCase();
+  let emo = (liveState.emotion || 'idle').toLowerCase();
+  if (patReactTimer > 0) emo = pokeCount >= 3 ? 'excited' : (pokeCount === 2 ? 'love' : 'happy');
   const audioAmp = Math.max(liveState.listening_level || 0, liveState.speaking_level || 0);
 
-  // Expressive spring target poses
-  let tgtYaw = pointer.x * 0.28 + (liveState.gaze_x || 0) * 0.14;
-  let tgtPitch = -pointer.y * 0.15 - (liveState.gaze_y || 0) * 0.10;
-  let tgtRoll = 0;
-  let tgtFin = 0;
+  // Bounce spring dynamics (applied gently to head / root while base stays grounded)
+  bounceVel += -28 * bounceY * dt;
+  bounceVel *= Math.exp(-6.2 * dt);
+  bounceY += bounceVel * dt;
 
-  if (emo === 'curious') {
-    tgtRoll = 0.22;
-    tgtPitch -= 0.06;
-    tgtFin = 0.18;
-  } else if (emo === 'confused') {
-    tgtRoll = -0.22;
-    tgtYaw -= 0.16;
-    tgtFin = -0.06;
+  // Target head orientation
+  let tgtYaw = pointer.x * 0.34 + (liveState.gaze_x || 0) * 0.14;
+  let tgtPitch = -pointer.y * 0.16 - (liveState.gaze_y || 0) * 0.10;
+  let tgtRoll = Math.sin(t * 0.8) * 0.025;
+  let headLift = Math.sin(t * 1.45) * 0.012 + Math.max(0, bounceY) * 0.065;
+
+  if (emo === 'curious' || emo === 'confused') {
+    tgtRoll = -0.14;
+    if (emo === 'confused') tgtYaw -= 0.12;
   } else if (emo === 'thinking') {
-    tgtYaw += 0.20 + Math.sin(t * 1.4) * 0.05;
-    tgtPitch -= 0.14;
-    tgtFin = 0.08;
+    tgtYaw += 0.16 + Math.sin(t * 1.2) * 0.04;
+    tgtPitch -= 0.10;
   } else if (emo === 'sleeping') {
-    tgtPitch = 0.30 + Math.sin(t * 0.9) * 0.03;
-    tgtFin = -0.14;
+    tgtPitch = 0.24 + Math.sin(t * 0.9) * 0.02;
+    tgtRoll = Math.sin(t * 0.6) * 0.02;
   } else if (emo === 'listening') {
-    tgtPitch -= 0.08;
-    tgtRoll = Math.sin(t * 2.2) * 0.04;
-    tgtFin = 0.12 + audioAmp * 0.25;
+    tgtPitch -= 0.06;
+    headLift += audioAmp * 0.02;
   } else if (emo === 'speaking') {
-    tgtPitch += Math.sin(t * 12) * (0.04 + audioAmp * 0.10);
-    tgtRoll = Math.sin(t * 4.5) * 0.05;
-    tgtFin = 0.10 + audioAmp * 0.30;
-  } else if (emo === 'happy' || emo === 'excited' || emo === 'task_complete') {
-    tgtPitch -= 0.06 + Math.abs(Math.sin(t * 5.2)) * 0.08;
-    tgtRoll = Math.sin(t * 3.8) * 0.09;
-    tgtFin = 0.28 + Math.sin(t * 7.0) * 0.08;
+    tgtPitch += Math.sin(t * 11) * (0.02 + audioAmp * 0.07);
+    tgtRoll = Math.sin(t * 4.2) * 0.04;
+    headLift += audioAmp * 0.025;
+  } else if (emo === 'happy' || emo === 'excited' || emo === 'love' || emo === 'task_complete') {
+    tgtRoll = Math.sin(t * 3.8) * 0.08;
+    tgtPitch -= 0.04 + Math.abs(Math.sin(t * 4.8)) * 0.05;
+  } else if (emo === 'angry' || emo === 'error') {
+    tgtPitch -= 0.06;
+    tgtRoll = Math.sin(t * 18) * 0.03;
   }
 
-  const hoverTarget = Math.sin(t * 1.9) * 0.042 + (patReactTimer > 0 ? Math.abs(Math.sin(t * 9.0)) * 0.07 : 0);
-  const scaleTarget = 1.0 + (patReactTimer > 0 ? 0.04 : 0);
-
-  const curYaw = stepSpring(spYaw, tgtYaw, dt, 105, 13);
-  const curPitch = stepSpring(spPitch, tgtPitch, dt, 105, 13);
-  const curRoll = stepSpring(spRoll, tgtRoll, dt, 95, 11);
-  const curY = stepSpring(spHoverY, hoverTarget, dt, 90, 12);
-  const curScale = stepSpring(spScale, scaleTarget, dt, 120, 14);
-  const curFin = stepSpring(spFinSpread, tgtFin, dt, 130, 12);
+  const curYaw = stepSpring(spYaw, tgtYaw, dt, 100, 12);
+  const curPitch = stepSpring(spPitch, tgtPitch, dt, 100, 12);
+  const curRoll = stepSpring(spRoll, tgtRoll, dt, 90, 11);
+  const curHeadY = stepSpring(spHeadY, headLift, dt, 120, 13);
+  const curScale = stepSpring(spScale, 1.0 + Math.max(0, bounceY) * 0.025, dt, 120, 14);
 
   if (robotRoot) {
-    robotRoot.position.y = curY;
     robotRoot.scale.setScalar(curScale);
+    robotRoot.position.y = Math.max(0, bounceY) * 0.04;
   }
   if (headGroup) {
     headGroup.rotation.y = curYaw;
     headGroup.rotation.x = curPitch;
     headGroup.rotation.z = curRoll;
+    // Neck pivot sits at blender (0, 0, -0.22) -> glTF y = -0.22
+    headGroup.position.y = -0.22 + curHeadY;
   }
   if (bodyGroup) {
-    bodyGroup.rotation.y = curYaw * 0.28;
-    bodyGroup.rotation.z = curRoll * 0.25;
-  }
-  if (finLeft) {
-    finLeft.rotation.z = 0.31 + curFin;
-    finLeft.position.y = -0.15 + Math.sin(t * 2.4) * 0.015;
-  }
-  if (finRight) {
-    finRight.rotation.z = -0.31 - curFin;
-    finRight.position.y = -0.15 + Math.sin(t * 2.4 + 0.6) * 0.015;
-  }
-  if (hoverRing) {
-    hoverRing.rotation.y = t * 0.6;
+    bodyGroup.rotation.y = curYaw * 0.16;
   }
 
-  const targetColor = new THREE.Color(EMO_COLORS[emo] || '#8be0ff');
-  const boost = (emo === 'sleeping' ? 0.55 : 1.35) + audioAmp * 2.2 + (patReactTimer > 0 ? 0.7 : 0);
-  for (const m of emissiveMats) {
-    m.emissive.lerp(targetColor, 0.12);
-    m.color.lerp(targetColor, 0.12);
-    m.emissiveIntensity = THREE.MathUtils.lerp(m.emissiveIntensity, boost, 0.14);
+  // Floppy spring-driven champagne brass ears (react to tilt & bounce!)
+  if (earStates.length > 0) {
+    const earAccel = (-curRoll * 0.65 - bounceVel * 0.04 - earSpringZ) * 85 - earVelZ * 10;
+    earVelZ += earAccel * dt;
+    earSpringZ += earVelZ * dt;
+    for (let i = 0; i < earStates.length; i++) {
+      const es = earStates[i];
+      es.mesh.rotation.z = es.baseRotZ + earSpringZ * (i % 2 === 0 ? 1 : -1);
+    }
   }
-  rimIce.color.lerp(targetColor, 0.1);
-  floorRingMat.opacity = 0.18 + audioAmp * 0.35;
-  floorRing.scale.setScalar(1.0 + audioAmp * 0.14);
+
+  if (pedestalRingMat) {
+    const targetAccent = new THREE.Color(emo === 'idle' || emo === 'speaking' ? '#c49a62' : (EMO_COLORS[emo] || '#c49a62'));
+    pedestalRingMat.color.lerp(targetAccent, 0.08);
+  }
 
   controls.update();
   composer.render();
@@ -579,8 +750,8 @@ chatInput.addEventListener('keydown', (e) => {
 });
 
 document.getElementById('btn-reset-cam').addEventListener('click', () => {
-  camera.position.set(0.28, 0.28, 3.85);
-  controls.target.set(0, 0.16, 0);
+  camera.position.set(0.24, 0.52, 4.15);
+  controls.target.set(0, -0.08, 0);
   controls.update();
 });
 document.getElementById('btn-fullscreen-stage').addEventListener('click', () => {
@@ -615,8 +786,8 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     settingsModal.classList.toggle('hidden');
   } else if ((e.key === 'r' || e.key === 'R') && document.activeElement !== chatInput) {
-    camera.position.set(0.28, 0.28, 3.85);
-    controls.target.set(0, 0.16, 0);
+    camera.position.set(0.24, 0.52, 4.15);
+    controls.target.set(0, -0.08, 0);
     controls.update();
   }
 });
