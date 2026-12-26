@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Callable
 
+from korusuke.voice.aec import AcousticEchoCanceller
 from korusuke.voice.base import VoiceTranscript
 from korusuke.voice.state_machine import VoiceInteractionFSM, VoiceState
 from korusuke.voice.stt import AudioCaptureBackend, PushToTalkVoiceInput
@@ -33,6 +34,9 @@ class ContinuousVoiceListener:
         on_bare_wake: Callable[[], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         sample_rate: int = 16000,
+        aec: AcousticEchoCanceller | None = None,
+        full_duplex_barge_in: bool = False,
+        on_barge_in: Callable[[], None] | None = None,
     ) -> None:
         self._voice_input = voice_input
         self._vad = vad
@@ -45,6 +49,10 @@ class ContinuousVoiceListener:
         self._on_bare_wake = on_bare_wake
         self._on_error = on_error
         self._sample_rate = sample_rate
+        self._aec = aec
+        self._full_duplex_barge_in = bool(full_duplex_barge_in)
+        self._on_barge_in = on_barge_in
+        self._barge_in_active_until = 0.0
 
         self._lock = threading.RLock()
         self._running = False
@@ -135,13 +143,38 @@ class ContinuousVoiceListener:
             self._clear_buffers()
 
     def _on_audio_chunk(self, chunk: bytes, rms: float) -> None:
-        # Honest half-duplex echo guard: drop microphone frames while KORUSUKE is speaking or cooling down.
-        if self._is_echo_guarded() or self._voice_input.is_muted or self._pause_event.is_set():
+        if self._voice_input.is_muted or self._pause_event.is_set():
             with self._lock:
                 self._live_level = 0.0
                 self._speech_frames.clear()
                 self._in_speech = False
             return
+
+        now = time.monotonic()
+        if self._is_echo_guarded() and now >= self._barge_in_active_until:
+            if not (self._full_duplex_barge_in and self._aec is not None):
+                # Honest half-duplex echo guard: drop microphone frames while KORUSUKE is speaking or cooling down.
+                with self._lock:
+                    self._live_level = 0.0
+                    self._speech_frames.clear()
+                    self._in_speech = False
+                return
+            aec_res = self._aec.process_mic_chunk(chunk, mic_sample_rate=self._sample_rate)
+            chunk = aec_res.cleaned_pcm16
+            rms = aec_res.residual_rms
+            if not aec_res.barge_in_detected:
+                with self._lock:
+                    self._live_level = rms
+                return
+            self._barge_in_active_until = now + 1.2
+            if self._on_barge_in is not None:
+                try:
+                    self._on_barge_in()
+                except Exception:
+                    logger.debug("Barge-in callback error", exc_info=True)
+            self._fsm.on_start_listening()
+            with self._lock:
+                self._last_wake_state = "barge_in"
         with self._lock:
             self._live_level = rms
             ev = self._vad.process_chunk(chunk)
@@ -178,7 +211,7 @@ class ContinuousVoiceListener:
                 self._capture_released.set()
                 time.sleep(0.06)
                 continue
-            if self._is_echo_guarded():
+            if self._is_echo_guarded() and not (self._full_duplex_barge_in and self._aec is not None):
                 self._capture_released.set()
                 self._clear_buffers()
                 time.sleep(0.08)
@@ -206,7 +239,7 @@ class ContinuousVoiceListener:
         while not self._stop_event.is_set():
             if self._pause_event.is_set() or self._voice_input.is_muted or self._voice_input.is_listening:
                 return
-            if self._is_echo_guarded():
+            if self._is_echo_guarded() and not (self._full_duplex_barge_in and self._aec is not None):
                 self._clear_buffers()
                 time.sleep(0.08)
                 continue

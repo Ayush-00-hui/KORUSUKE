@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -317,3 +319,157 @@ class WindowsGrammarWakeWordBackend(WakeWordBackend):
                     os.remove(tmp_path)
                 except OSError:
                     pass
+
+
+class OpenWakeWordBackend(WakeWordBackend):
+    """Lightweight neural acoustic wake-word backend backed by OpenWakeWord (ONNX/TFLite, zero unapproved downloads)."""
+
+    name = "openwakeword"
+
+    def __init__(
+        self,
+        wake_phrase: str = "hey korusuke",
+        model_paths: list[str] | None = None,
+        models_dir: str | Path = "models/wakeword",
+        sensitivity: float = 0.6,
+        cooldown_seconds: float = 2.5,
+        inference_framework: str = "onnx",
+        clock=time.monotonic,
+        model_override: object | None = None,
+    ) -> None:
+        self.wake_phrase = wake_phrase.strip().lower()
+        self.sensitivity = max(0.1, min(0.95, float(sensitivity)))
+        self._cooldown_seconds = max(0.5, float(cooldown_seconds))
+        self._inference_framework = inference_framework
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._last_triggered_at = 0.0
+        self._model = model_override
+        self._model_paths = list(model_paths) if model_paths else self._discover_local_models(Path(models_dir))
+
+    @staticmethod
+    def _discover_local_models(models_dir: Path) -> list[str]:
+        found: list[str] = []
+        if models_dir.is_dir():
+            for p in sorted(models_dir.glob("*")):
+                if p.suffix.lower() in {".onnx", ".tflite"} and p.name.lower() not in {
+                    "melspectrogram.onnx",
+                    "embedding_model.onnx",
+                    "melspectrogram.tflite",
+                    "embedding_model.tflite",
+                }:
+                    found.append(str(p.resolve()))
+        if not found and importlib.util.find_spec("openwakeword") is not None:
+            try:
+                import openwakeword
+
+                for _k, meta in (getattr(openwakeword, "MODELS", {}) or {}).items():
+                    mp = Path(str(meta.get("model_path") or ""))
+                    if mp.is_file():
+                        found.append(str(mp))
+            except Exception:
+                pass
+        return found
+
+    def is_available(self) -> bool:
+        if self._model is not None:
+            return True
+        if importlib.util.find_spec("openwakeword") is None:
+            return False
+        if not self._model_paths:
+            return False
+        return self._ensure_loaded()
+
+    def _ensure_loaded(self) -> bool:
+        if self._model is not None:
+            return True
+        if importlib.util.find_spec("openwakeword") is None or not self._model_paths:
+            return False
+        with self._lock:
+            if self._model is not None:
+                return True
+            try:
+                from openwakeword.model import Model
+
+                self._model = Model(
+                    wakeword_models=self._model_paths,
+                    inference_framework=self._inference_framework,
+                )
+                return True
+            except Exception as exc:
+                logger.debug("OpenWakeWord model init deferred: %s", exc)
+                return False
+
+    def status_message(self) -> str:
+        if self._model is not None:
+            return f"OpenWakeWord active ({len(self._model_paths) or 1} model(s), thresh={self.threshold:.2f})."
+        if importlib.util.find_spec("openwakeword") is None:
+            return "OpenWakeWord package not installed."
+        if not self._model_paths:
+            return "OpenWakeWord installed, waiting for .onnx/.tflite model files in models/wakeword/."
+        return "OpenWakeWord assets discovered; ready to load."
+
+    @property
+    def threshold(self) -> float:
+        # Map higher sensitivity (0.1..0.95) to lower trigger threshold (0.65..0.25) cleanly.
+        return max(0.18, min(0.85, 0.72 - self.sensitivity * 0.48))
+
+    def detect_audio(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> WakeWordMatch:
+        t0 = time.perf_counter()
+        if not pcm16_bytes or len(pcm16_bytes) < 320 or not self._ensure_loaded():
+            return WakeWordMatch(detected=False, latency_ms=(time.perf_counter() - t0) * 1000.0)
+        try:
+            import numpy as np
+
+            arr = np.frombuffer(pcm16_bytes, dtype=np.int16)
+            if sample_rate != 16000 and arr.size > 0:
+                dst_len = max(1, int(round(arr.size * (16000.0 / float(sample_rate)))))
+                x_old = np.linspace(0.0, 1.0, num=arr.size, endpoint=False)
+                x_new = np.linspace(0.0, 1.0, num=dst_len, endpoint=False)
+                arr = np.interp(x_new, x_old, arr.astype(np.float32)).astype(np.int16)
+
+            chunk_size = 1280  # 80 ms @ 16 kHz required by OpenWakeWord feature pipeline
+            best_label = ""
+            best_score = 0.0
+            with self._lock:
+                for start in range(0, arr.size, chunk_size):
+                    frame = arr[start : start + chunk_size]
+                    if frame.size < chunk_size:
+                        frame = np.pad(frame, (0, chunk_size - frame.size))
+                    preds = self._model.predict(frame)  # type: ignore[union-attr]
+                    if isinstance(preds, dict):
+                        for label, score in preds.items():
+                            sc = float(score or 0.0)
+                            if sc > best_score:
+                                best_score = sc
+                                best_label = str(label)
+
+                if best_score < self.threshold:
+                    return WakeWordMatch(
+                        detected=False,
+                        phrase=best_label,
+                        confidence=round(best_score, 3),
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    )
+                now = self._clock()
+                if (now - self._last_triggered_at) < self._cooldown_seconds:
+                    return WakeWordMatch(
+                        detected=False,
+                        phrase=best_label or self.wake_phrase,
+                        confidence=round(best_score, 3),
+                        cooldown_blocked=True,
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    )
+                self._last_triggered_at = now
+                if hasattr(self._model, "reset"):
+                    self._model.reset()  # type: ignore[union-attr]
+            return WakeWordMatch(
+                detected=True,
+                phrase=best_label or self.wake_phrase,
+                confidence=round(best_score, 3),
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+        except Exception as exc:
+            logger.debug("OpenWakeWord detect error: %s", exc)
+            return WakeWordMatch(detected=False, latency_ms=(time.perf_counter() - t0) * 1000.0)
+

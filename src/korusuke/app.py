@@ -60,7 +60,7 @@ def run_gui(controller: RobotController) -> int:
         def _create_screen(full: bool) -> pygame.Surface:
             if full:
                 return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-            return pygame.display.set_mode((cfg.ui.width, cfg.ui.height), pygame.RESIZABLE)
+            return pygame.display.set_mode((max(1120, cfg.ui.width), max(720, cfg.ui.height)), pygame.RESIZABLE)
 
         screen = _create_screen(fullscreen_face)
         pygame.display.set_caption(cfg.ui.window_title)
@@ -95,6 +95,7 @@ def run_gui(controller: RobotController) -> int:
         }
 
         running = True
+        last_face_rect = pygame.Rect(0, 38, 600, 420)
         while running:
             dt = clock.tick(cfg.ui.target_fps) / 1000.0
 
@@ -125,6 +126,9 @@ def run_gui(controller: RobotController) -> int:
                         continue
                     if event.key == pygame.K_COMMA and (event.mod & pygame.KMOD_CTRL):
                         settings_panel.toggle()
+                        continue
+                    if event.key == pygame.K_3 and (event.mod & pygame.KMOD_CTRL) and renderer.renderer_3d.is_available:
+                        renderer.use_3d = not renderer.use_3d
                         continue
                     if event.key == pygame.K_c and (event.mod & pygame.KMOD_CTRL) and controller.is_busy:
                         msg = controller.cancel_active_turn()
@@ -158,9 +162,19 @@ def run_gui(controller: RobotController) -> int:
                 if settings_panel.handle_event(event):
                     continue
 
+                if renderer.handle_event(event, last_face_rect):
+                    continue
+
                 if show_chat and not fullscreen_face:
                     submitted = chat.handle_event(event)
                     if submitted:
+                        if submitted == "__PTT__":
+                            msg = controller.toggle_ptt()
+                            chat.add_entry("assistant", msg, emotion="listening")
+                            continue
+                        if submitted == "__SETTINGS__":
+                            settings_panel.toggle()
+                            continue
                         if submitted.lower() in {"/quit", "/exit"}:
                             running = False
                             break
@@ -176,33 +190,44 @@ def run_gui(controller: RobotController) -> int:
             w, h = screen.get_size()
 
             if fullscreen_face:
+                last_face_rect = pygame.Rect(0, 0, w, h)
                 renderer.draw(
                     screen,
-                    pygame.Rect(0, 0, w, h),
+                    last_face_rect,
                     face_state,
                     privacy_mic_active=(not controller.voice_input.is_muted and (controller.voice_input.is_listening or controller.live_mic_level > 0.0)),
                 )
                 if settings_panel.visible:
                     settings_panel.draw(screen, pygame.Rect(0, 0, w, h))
             else:
-                status_h = 34 if show_status else 0
-                chat_h = max(180, int(h * 0.40)) if show_chat else 0
-                face_h = max(120, h - status_h - chat_h)
+                status_h = 38 if show_status else 0
+                body_h = max(120, h - status_h)
 
                 if show_status:
                     status_rect = pygame.Rect(0, 0, w, status_h)
                     chat.draw_status_bar(screen, status_rect, controller.status_snapshot, clock.get_fps())
 
-                face_rect = pygame.Rect(0, status_h, w, face_h)
+                if show_chat and w >= 1020:
+                    face_w = int(w * 0.54)
+                    last_face_rect = pygame.Rect(0, status_h, face_w, body_h)
+                    chat_rect = pygame.Rect(face_w, status_h, w - face_w, body_h)
+                elif show_chat:
+                    chat_h = max(200, int(body_h * 0.42))
+                    face_h = max(140, body_h - chat_h)
+                    last_face_rect = pygame.Rect(0, status_h, w, face_h)
+                    chat_rect = pygame.Rect(0, status_h + face_h, w, body_h - face_h)
+                else:
+                    last_face_rect = pygame.Rect(0, status_h, w, body_h)
+                    chat_rect = pygame.Rect(0, 0, 0, 0)
+
                 renderer.draw(
                     screen,
-                    face_rect,
+                    last_face_rect,
                     face_state,
                     privacy_mic_active=(not controller.voice_input.is_muted and (controller.voice_input.is_listening or controller.live_mic_level > 0.0)),
                 )
 
                 if show_chat:
-                    chat_rect = pygame.Rect(0, status_h + face_h, w, h - status_h - face_h)
                     chat.draw(
                         screen,
                         chat_rect,
@@ -232,6 +257,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override AI provider for this session",
     )
     parser.add_argument("--fullscreen-face", action="store_true", help="Start in dedicated fullscreen robot-face mode")
+    parser.add_argument("--pygame", action="store_true", help="Force legacy Pygame window instead of WebGL 3D UI")
     parser.add_argument("--smoke-test", action="store_true", help="Initialize app, step briefly, and exit cleanly")
     return parser
 
@@ -266,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cli:
             return run_cli(controller)
+        if not args.pygame:
+            from korusuke.ui.web_server import run_web_ui
+
+            rc = run_web_ui(controller, open_browser_window=True)
+            if rc >= 0:
+                return rc
         return run_gui(controller)
     finally:
         controller.close()

@@ -1,45 +1,53 @@
-# KORUSUKE — Intelligent Personal AI Companion (Phase 2.1)
+# KORUSUKE — Interactive Robot & Connected Laptop AI Companion (Phases 1.0–4.2)
 
-A modular, responsive, security-hardened, voice-controlled Windows personal AI companion built for local GPU inference on **ASUS TUF A16 (RTX 5070 Laptop GPU)** with compatibility profiles for **ASUS TUF F15 (GTX 1650)**, **Raspberry Pi 5**, and **DGX Spark**.
+KORUSUKE is an interactive, voice-controlled personal companion designed around a **physical desktop/mobile robot body** paired with an **intelligent local GPU brain that operates your Windows laptop completely hands-free**.
+
+- **Interactive Robot Body (`src/korusuke/pi_client.py`)**: A lightweight Raspberry Pi 5 companion (microphone, speaker, expressive dark-cyan face display, camera, proximity/touch sensors, actuators, and hardware E-Stop) that interacts naturally with the user.
+- **Connected Laptop Brain & Full Hands-Free Execution (`src/korusuke/`)**: When your robot and laptop are connected over an authenticated, encrypted link (`/v3/robot/ws` via `PairingAuthGuard`), commands spoken to the robot run through the RTX 5070 Intelligence Brain (`Ollama` / `GoalPlanner` / `ToolRegistry`) to execute tasks **directly and hands-free on your Windows laptop** — launching apps, opening projects in VS Code, browsing and interacting with web pages via Playwright DOM, managing windows and files, inspecting accessible UI, composing drafts, and reporting verified outcomes back to the robot.
+- **Standalone Laptop Mode**: Works equally well directly on your laptop (`ASUS TUF A16 RTX 5070`) or secondary targets (`GTX 1650`, remote `DGX Spark`), with offline fallback whenever the LLM is unavailable.
 
 ---
 
-## Key Capabilities
-- **Real Local LLM Brain** (`src/korusuke/ai/`): Streaming `OllamaProvider` (`qwen2.5:7b-instruct-q4_K_M`), `LlamaCppProvider`, `RemoteServerProvider`, `DGXSparkProvider`, `CloudAPIProvider`, and `MockAIProvider`. Supports request cancellation, TTFT/TPS telemetry, configurable `num_ctx`, automatic context summarization, model switching, and offline fallback.
-- **Hybrid Intelligence Router** (`src/korusuke/router.py`, `tools.py`): Deterministic offline intents & user routines run with **0 LLM calls**; general Q&A, Hinglish, live web search, and multi-step tool workflows invoke validated, policy-gated tools.
-- **Phase 2.1 Advanced Windows Computer Control**:
-  - **Dynamic App Discovery** (`src/korusuke/agent/app_discovery.py`): Catalogs Start Menu, Registry/Uninstall entries, UWP/Microsoft Store apps, Steam games, portable apps, and configured projects with fuzzy matching, ambiguity clarification, and trusted-category or individual approval.
-  - **Window Management** (`src/korusuke/agent/app_manager.py`): List active windows, focus/switch, minimize, maximize, tile side-by-side, and `WM_CLOSE` with unsaved-work detection & confirmation.
-  - **Controlled File Management** (`src/korusuke/agent/file_assistant.py`): Search files/folders, open recent documents, create documents/folders, copy/move/rename, and recoverable Recycle Bin deletion (`send2trash`) strictly within `approved_dirs`, blocking executables/system dirs and requiring confirmation for overwrite/deletion.
-  - **Windows System Controls** (`src/korusuke/skills/system_controls.py`): Volume/mute, brightness (`screen_brightness_control`), media playback keys, battery/CPU/RAM/GPU/storage diagnostics, Wi-Fi status, `ms-settings:*` pages, lock screen, and confirmation-gated `sleep`/`restart`/`shutdown`.
-  - **Windows UI Automation** (`src/korusuke/agent/uia_controller.py`): Accessibility-based UI inspection, click, type, menu navigation, scrolling, and optional screenshot capture under `ADVANCED` permission profile with password/credential redaction.
-  - **PC Access Settings** (`src/korusuke/ui/settings_panel.py`): 4th Settings tab (`PC ACCESS`) managing `BASIC`/`STANDARD`/`ADVANCED` permission profiles, discovered/approved apps, allowed directories, tool switches, pending confirmations, audit history, and Emergency Stop.
-- **Multilingual Voice & Fixed Hands-Free Listening** (`src/korusuke/voice/`):
-  - **STT**: `faster-whisper` (`small`/`base`/`tiny`, CPU `int8` / CUDA fallback) supporting English, Hindi, Hinglish, auto language detection, pre-roll + speech-only VAD capture, and partial segments.
-  - **TTS**: `KokoroTTS` (when local weights configured), `PiperTTS` (when local `.onnx` configured), `WindowsOneCoreTTS` (sentence streaming, queue management, speech normalization), and `WindowsSapiTTS`.
-  - **Wake & Echo Guard**: `ContinuousVoiceListener` with `VoiceActivityDetector` pre-roll capture, `"Hey Korusuke"` / `"Korusuke"` / `"Suno Korusuke"` wake detection preserving spoken commands (e.g., `"Hey Korusuke, open Chrome"`), immediate follow-up listening, `F10` PTT handoff, and half-duplex speaker echo suppression.
-- **Intelligent Personal Memory & Productivity** (`src/korusuke/memory.py`, `comms.py`, `productivity.py`): Persistent SQLite store for conversations, facts, projects, routines, reminders, drafts, to-dos, notes, study timer, and `action_audit`.
-- **Premium Minimal UI & 14 Expressions** (`src/korusuke/ui/`, `animation/`): Black-and-cyan robot face with 14 smooth expressions, 4-tab Settings & Diagnostics (`Ctrl+,`), and Fullscreen Face mode (`Ctrl+F` / `Alt+Enter`).
+## Core Capabilities
+
+- **Connected Robot ↔ Laptop Hands-Free Control (`src/korusuke/services.py`, `pi_client.py`)**:
+  - Authenticated `/v3/robot/ws` & `/v3/laptop/status` bridge (`PairingAuthGuard` HMAC-SHA256 + replay defense + TLS for LAN pairing).
+  - Voice/text commands received on the robot trigger validated laptop workflows and return spoken replies, face expressions, task outcomes, and hands-free confirmation prompts (`/confirm <id>`) back to the robot.
+  - Toggleable live via `/pc bridge on|off|status` and instantly haltable via hardware or software Emergency Stop (`SafetyStopController` + `PermissionManager`).
+- **Local LLM Brain & RTX 5070 VRAM Orchestration (`src/korusuke/ai/`)**:
+  - Streaming `OllamaProvider` (`qwen2.5:7b-instruct-q4_K_M`), `LlamaCppProvider`, `RemoteServerProvider`, `DGXSparkProvider`, and offline `MockAIProvider`.
+  - `TieredModelRouter` (`/tier`) routes fast vs deep tasks cleanly, while `VRAMOrchestrator` (`/vram`) tracks live GPU memory + speech headroom and unloads idle models (`keep_alive=0`) before OOM.
+- **Multilingual Full-Duplex Voice Pipeline (`src/korusuke/voice/`)**:
+  - Offline **STT** (`faster-whisper`), natural **Neural TTS** (`Kokoro-82M` across 54 EN/Hindi voices + Piper/OneCore/SAPI fallback), **Semantic Turn-End VAD** (holds patiently on mid-thought hesitations), **Software NLMS AEC** + opt-in **Full-Duplex Barge-In**, and **Wake-Word** (`Transcript`, `WindowsGrammar`, `OpenWakeWordBackend`).
+- **Agentic Windows Control & Browser DOM Automation (`src/korusuke/agent/`, `tools.py`, `core/planner.py`)**:
+  - Multi-step `GoalPlanner` + `ActionVerifier` + `WorkingMemory` coreference & Hinglish correction handling.
+  - Dynamic Windows app discovery, window lifecycle (focus/minimize/maximize/tile/unsaved-work-guarded close), UI Automation (`WindowsUIAController`), scoped file management with Recycle Bin deletion, system telemetry/controls, opt-in `VisionService` screen inspection, and real **Playwright** DOM automation (`BrowserDOMController`).
+- **Next-Gen Cognitive Memory, Skills & MCP (`src/korusuke/core/`, `mcp_client.py`)**:
+  - CPU-only `all-MiniLM-L6-v2` + SQLite FTS5 BM25 **Hybrid RAG**, **Bi-Temporal Knowledge Graph** (`/kg`), **Sleep-Cycle Consolidation** (`/consolidate`), deterministic zero-LLM **Procedural Skill Replay** (`/skills_learned`), **Reflection Engine**, and a **Sandboxed MCP Client Host** (`stdio` / `http`).
+- **Multi-User Privacy, Affective Empathy & Embodied Safety (`core/users.py`, `core/empathy.py`, `core/proactive.py`, `hardware_twin.py`)**:
+  - Isolated `/user owner|guest` profiles (guest locks `BASIC` read-only permissions and isolates personal memory/files), `AffectiveEmpathyEngine` tone/pacing adaptation, Zoom/Teams meeting focus guard, and `SafetyInterlock` physical obstacle/dock/speed/E-Stop protection.
 
 ---
 
 ## Launch Commands
 
 ```powershell
-python run.py                          # Virtual robot companion (GUI)
-python run.py --fullscreen-face        # Fullscreen robot face mode (Raspberry Pi / display)
+python -m korusuke                     # Launch interactive AI companion GUI
+python run.py --fullscreen-face        # Fullscreen robot face display mode (Pi 5 / external display)
 python run.py --cli                    # Headless terminal chat mode
-python run_agent.py                    # Standalone localhost Desktop Agent
-python -m korusuke.voice.diagnostics   # Live microphone & STT diagnostic report
-python scripts/benchmark.py            # Core benchmark (--live-llm for Ollama benchmark)
+python run_agent.py                    # Standalone localhost Desktop Execution Agent
+python -m korusuke.voice.diagnostics   # Live microphone & STT diagnostic check
+python -m pytest -v                    # Full regression suite (106+ tests across Phases 1.0–4.2)
 ```
 
 ### Keyboard Shortcuts
-`F1`–`F8` expressions · `F9` toggle chat · `F10` push-to-talk / interrupt · `F11` mute mic · `F12` interrupt/mute TTS · **`Ctrl+,`** settings & diagnostics · **`Ctrl+F` / `Alt+Enter`** fullscreen face · **`Ctrl+C`** cancel active LLM request · `Esc` close / quit.
+`F1`–`F8` expressions · `F9` toggle chat · `F10` push-to-talk / interrupt · `F11` mute mic · `F12` fullscreen robot face / mute TTS · **`Ctrl+,`** settings & diagnostics · **`Ctrl+F` / `Alt+Enter`** fullscreen toggle · **`Ctrl+C`** cancel active LLM turn · `Esc` quit.
 
 ---
 
 ## Documentation
-- Installation, hardware profiles, benchmarks & limitations: [docs/BENCHMARKS_AND_INSTALL.md](docs/BENCHMARKS_AND_INSTALL.md)
-- Architecture & voice pipeline: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- Security & privacy policy: [docs/SECURITY.md](docs/SECURITY.md)
+- Verified capabilities & live benchmark PDF: [docs/KORUSUKE_Verified_Features_Report.pdf](file:///C:/Users/AYUSH/Desktop/Korusuke/docs/KORUSUKE_Verified_Features_Report.pdf)
+- Architecture & Robot-to-Laptop design: [docs/ARCHITECTURE.md](file:///C:/Users/AYUSH/Desktop/Korusuke/docs/ARCHITECTURE.md)
+- Cognitive systems, skills & hardware roadmap: [docs/COGNITIVE_ARCHITECTURE.md](file:///C:/Users/AYUSH/Desktop/Korusuke/docs/COGNITIVE_ARCHITECTURE.md)
+- Security & permission architecture: [docs/SECURITY.md](file:///C:/Users/AYUSH/Desktop/Korusuke/docs/SECURITY.md)
+- Installation & hardware baselines: [docs/BENCHMARKS_AND_INSTALL.md](file:///C:/Users/AYUSH/Desktop/Korusuke/docs/BENCHMARKS_AND_INSTALL.md)

@@ -42,6 +42,7 @@ class SlashCommandDispatcher:
         resolve_display_emotion: Callable[[], Emotion],
         get_active_provider: Callable[[], object],
         get_provider_name: Callable[[], str],
+        mcp_host: object | None = None,
     ) -> None:
         self._cfg_mgr = config_manager
         self._mem_svc = memory_service
@@ -57,6 +58,7 @@ class SlashCommandDispatcher:
         self._resolve_emo = resolve_display_emotion
         self._get_provider = get_active_provider
         self._get_provider_name = get_provider_name
+        self._mcp = mcp_host
 
     def dispatch(self, raw: str) -> TurnResult:
         parts = raw.split(maxsplit=1)
@@ -222,6 +224,63 @@ class SlashCommandDispatcher:
             for s in specs:
                 lines.append(f"  - {s.name} [{s.permission.value}]: {s.description}")
             return _reply("\n".join(lines))
+
+        if cmd == "/consolidate":
+            rep = self._mem_svc.consolidator.run_cycle()
+            return _reply(
+                f"Sleep-cycle consolidation complete ({rep.elapsed_ms} ms): "
+                f"scanned={rep.messages_scanned}, episodes={rep.episodes_added}, "
+                f"graph_edges={rep.graph_edges_added}, duplicates_merged={rep.duplicates_merged}, "
+                f"expired_pruned={rep.expired_pruned}."
+            )
+
+        if cmd == "/kg":
+            if not arg:
+                return _reply("Usage: /kg <entity or keyword>")
+            edges = self._mem_svc.knowledge_graph.query_entity(arg, include_history=True)
+            if not edges:
+                return _reply(f"No knowledge graph edges found matching '{arg}'.")
+            lines = [f"Knowledge Graph for '{arg}':"]
+            for e in edges[:15]:
+                st = "current" if e.is_current else f"until {e.valid_to}"
+                lines.append(f"  - [{st}] {e.subject} --{e.predicate}--> {e.object_val}")
+            return _reply("\n".join(lines))
+
+        if cmd == "/skills_learned":
+            skills = self._mem_svc.procedural_skills.list_skills()
+            if not skills:
+                return _reply("No procedural skills learned yet. Complete a multi-step task and say 'Save this workflow as <name>'.")
+            lines = ["Learned Procedural Skills:"]
+            for sk in skills:
+                lines.append(f"  - {sk.name} ({len(sk.steps)} steps, ok={sk.success_count}, fail={sk.failure_count}, conf={sk.confidence:.2f})")
+            return _reply("\n".join(lines))
+
+        if cmd == "/mcp":
+            if self._mcp is None:
+                return _reply("MCP host is not initialized.")
+            sub_parts = arg.split(maxsplit=1) if arg else ["list"]
+            sub = sub_parts[0].lower()
+            rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+            if sub == "list":
+                srvs = self._mcp.list_servers()
+                if not srvs:
+                    return _reply("No MCP servers configured. Add servers under 'mcp.servers' in config/settings.yaml.")
+                lines = [f"MCP Host (enabled={self._mcp.enabled}, sdk={self._mcp.sdk_available()}):"]
+                for sv in srvs:
+                    lines.append(f"  - {sv['name']} [{sv['transport']}] enabled={sv['enabled']} connected={sv['connected']} tools={sv['tool_count']}")
+                return _reply("\n".join(lines))
+            if sub == "connect" and rest:
+                _, msg = self._mcp.connect_server(rest)
+                return _reply(msg)
+            if sub == "disconnect" and rest:
+                _, msg = self._mcp.disconnect_server(rest)
+                return _reply(msg)
+            if sub == "tools":
+                tools = self._mcp.list_tools()
+                if not tools:
+                    return _reply("No MCP tools connected.")
+                return _reply("Connected MCP Tools:\n" + "\n".join(f"  - {t.namespaced_name} [{t.permission.value}]: {t.description}" for t in tools[:30]))
+            return _reply("Usage: /mcp [list|connect <name>|disconnect <name>|tools]")
 
         if cmd == "/music":
             tokens = arg.split(maxsplit=1) if arg else ["status"]
@@ -454,6 +513,59 @@ class SlashCommandDispatcher:
                 lines.append(f"  - {name} ({size}): {note}")
             return _reply("\n".join(lines))
 
+        if cmd == "/vram":
+            from korusuke.ai.model_manager import VRAMOrchestrator
+
+            vo = VRAMOrchestrator()
+            prov = self._get_provider()
+            if arg.lower().startswith("unload"):
+                target_m = arg[6:].strip()
+                if hasattr(prov, "unload_model"):
+                    ok_u, msg_u = prov.unload_model(target_m)  # type: ignore[attr-defined]
+                    return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+                return _reply("Active provider does not support GPU model unloading.", Emotion.CONCERNED)
+            return _reply(vo.format_status(prov, performance_mode=self._cfg_mgr.config.robot.performance_mode))
+
+        if cmd == "/tier":
+            from korusuke.ai.model_manager import TieredModelRouter
+
+            prov = self._get_provider()
+            installed = prov.list_models() if hasattr(prov, "list_models") else []  # type: ignore[attr-defined]
+            tr = TieredModelRouter()
+            base_m = str(getattr(prov, "model", self._get_provider_name()))
+            fast_s = tr.select_model("conversation", installed_models=installed, default_model=base_m)
+            deep_s = tr.select_model("reasoning", installed_models=installed, default_model=base_m)
+            return _reply(
+                f"Tiered Routing (installed={len(installed)}):\n"
+                f"  - FAST/CONVERSATION -> {fast_s.model} [{fast_s.tier.value}] ({fast_s.reason})\n"
+                f"  - REASONING/ACTION  -> {deep_s.model} [{deep_s.tier.value}] ({deep_s.reason})"
+            )
+
+        if cmd == "/user":
+            users = getattr(self._mem_svc, "users", None)
+            if users is None:
+                return _reply("Multi-user session manager not initialized.", Emotion.CONCERNED)
+            tokens = arg.split(maxsplit=2) if arg else ["status"]
+            sub = tokens[0].lower()
+            if sub == "status":
+                ap = users.active_profile
+                profs = ", ".join(f"{p.user_id}({p.role.value})" for p in users.list_profiles())
+                return _reply(
+                    f"Active user: {ap.display_name} [{ap.role.value}] | pc={self._perms.profile.value.upper()} | "
+                    f"namespace={users.memory_namespace} | profiles={profs}"
+                )
+            if sub in {"owner", "guest"}:
+                ok_u, msg_u = users.switch_user(sub, tool_registry=self._perms.tool_registry)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            if sub == "switch" and len(tokens) >= 2:
+                ok_u, msg_u = users.switch_user(tokens[1], tool_registry=self._perms.tool_registry)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            if sub == "add" and len(tokens) >= 2:
+                role = tokens[2] if len(tokens) >= 3 else "guest"
+                ok_u, msg_u = users.add_profile(tokens[1], role=role)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            return _reply("Usage: /user [status | owner | guest | switch <id> | add <id> [guest|owner]]")
+
         if cmd == "/sleep":
             self._perc.speech_output.stop()
             self._pers_mgr.set_expression(Emotion.SLEEPING, manual=True)
@@ -615,10 +727,20 @@ class SlashCommandDispatcher:
             approved = [a for a in apps if self._exec.app_catalog.is_approved(a)]
             return (
                 f"PC Access Profile: {tr.permission_profile.value.upper()} | "
+                f"Robot-Laptop Bridge: {'ON' if self._cfg_mgr.config.agent.robot_laptop_bridge_enabled else 'PAUSED'} | "
                 f"Discovered apps: {len(apps)} ({len(approved)} approved) | "
                 f"Disabled tools: {len(tr.disabled_tools)} | "
                 f"Pending confirmations: {len(tr.list_pc_pending())}"
             )
+        if sub == "bridge":
+            mode = rest.strip().lower()
+            if mode in {"on", "off"}:
+                enabled = mode == "on"
+                self._cfg_mgr.config.agent.robot_laptop_bridge_enabled = enabled
+                self._cfg_mgr.save()
+                return f"Robot-to-laptop hands-free bridge {'ENABLED' if enabled else 'PAUSED'} (persisted)."
+            cur = "ON" if self._cfg_mgr.config.agent.robot_laptop_bridge_enabled else "PAUSED"
+            return f"Robot-to-laptop hands-free bridge is {cur}. Usage: /pc bridge <on|off>"
         if sub == "profile" and rest:
             try:
                 prof = self._perms.set_profile(rest)

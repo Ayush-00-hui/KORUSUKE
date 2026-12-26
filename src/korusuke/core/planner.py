@@ -152,6 +152,7 @@ class GoalPlanner:
         tool_registry: Any = None,
         memory: Any = None,
         event_bus: EventBus | None = None,
+        reflection: Any = None,
     ) -> None:
         self.workflows = workflow_runner
         self.permissions = permissions
@@ -159,8 +160,10 @@ class GoalPlanner:
         self.tools = tool_registry
         self.memory = memory
         self._bus = event_bus
+        self.reflection = reflection
         self._lock = threading.RLock()
         self._plans: dict[str, ExecutionPlan] = {}
+        self.last_completed_plan: ExecutionPlan | None = None
 
     def run_plan(self, name: str, steps: list[WorkflowStep]) -> tuple[WorkflowResult, list[ActionVerification]]:
         """Backward-compatible single-call bounded workflow runner."""
@@ -258,6 +261,8 @@ class GoalPlanner:
 
         self._transition(plan, PlanLifecycleState.APPROVED_WHERE_REQUIRED)
         self._transition(plan, PlanLifecycleState.EXECUTING)
+        if self.reflection is not None and hasattr(self.reflection, "apply_mitigations"):
+            self.reflection.apply_mitigations(plan.goal, plan.steps)
         plan.started_at = time.monotonic()
 
         def _default_runner(step: PlanStep, resolved_args: dict[str, Any]) -> TaskResult:
@@ -335,10 +340,15 @@ class GoalPlanner:
         ok_count = sum(1 for v in plan.verifications if v.ok)
         if plan.verifications and ok_count == len(plan.verifications):
             self._transition(plan, PlanLifecycleState.COMPLETED)
+            self.last_completed_plan = plan
         elif ok_count > 0:
             self._transition(plan, PlanLifecycleState.PARTIAL)
+            if self.reflection is not None and hasattr(self.reflection, "record_plan_outcome"):
+                self.reflection.record_plan_outcome(plan)
         else:
             self._transition(plan, PlanLifecycleState.FAILED)
+            if self.reflection is not None and hasattr(self.reflection, "record_plan_outcome"):
+                self.reflection.record_plan_outcome(plan)
         return plan
 
     def replan_after_failure(self, plan: ExecutionPlan, fallback_steps: list[PlanStep]) -> ExecutionPlan:
@@ -719,6 +729,7 @@ class GoalPlanner:
         from korusuke.ai.base import AIContext
 
         wm_ctx = working_memory.format_for_prompt() if working_memory is not None else ""
+        ref_ctx = self.reflection.format_for_prompt(text) if self.reflection is not None and hasattr(self.reflection, "format_for_prompt") else ""
         allowed_tools = [s.name for s in self.tools.list_specs()]
         tools_doc = self.tools.describe_for_prompt()
         sys_prompt = (
@@ -728,7 +739,8 @@ class GoalPlanner:
             "2. Never invent shell commands, file paths outside user intent, or execute sending/deleting without confirmation.\n"
             "3. When launching an app/browser and acting inside it, include wait_for_app and verify_window steps.\n"
             "4. Keep movie/song titles containing 'and' (like 'Tom and Jerry') as a single search query.\n"
-            f"Session Context:\n{wm_ctx or 'none'}\n\n"
+            f"Session Context:\n{wm_ctx or 'none'}\n"
+            f"{(ref_ctx + chr(10)) if ref_ctx else ''}\n"
             f"Permitted tools:\n{tools_doc}\n\n"
             "Output ONLY raw JSON matching:\n"
             '{"goal": "...", "clarification": "", "steps": [{"id": "s1", "name": "...", "tool": "tool_name", "args": {}, "depends_on": [], "expected_outcome": "..."}]}'

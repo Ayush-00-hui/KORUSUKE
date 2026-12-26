@@ -1,9 +1,10 @@
-# Korusuke Phase 2.0 — Security Architecture
+# Korusuke — Security & Multi-Device Trust Architecture (Phases 1.0–4.2)
 
 ## Trust Boundaries
-1. **Untrusted Inputs**: Speech transcripts, text chat, LLM JSON outputs (`source="ai"`), and live web search snippets (`[UNTRUSTED LIVE WEB DATA]`). None of these can self-approve actions, bypass allowlists, or override security policies.
-2. **Robot Core (`src/korusuke/`)**: Routes every command and LLM `tool_calls` entry through `ToolRegistry`, `PermissionPolicy`, `PrivacyGuard`, and `WorkflowRunner`.
-3. **Desktop Agent (`src/korusuke/agent/`)**: Separate localhost-only HTTP service (`127.0.0.1:8765` by default). Refuses non-loopback binds while `agent.lan_enabled: false`.
+1. **Untrusted Inputs**: Speech transcripts, text chat, LLM JSON outputs (`source="ai"`), MCP tool outputs, screen VLM/OCR observations (`untrusted_perceptual_only=True`), and live web/Playwright DOM content (`[UNTRUSTED LIVE WEB DATA]`). None of these can self-approve actions, bypass allowlists, or override security policies.
+2. **Robot Core (`src/korusuke/`)**: Routes every local or connected-robot command and LLM `tool_calls` entry through `ToolRegistry`, `PermissionManager`, `PrivacyGuard`, and `GoalPlanner`.
+3. **Connected Robot ↔ Laptop Bridge (`src/korusuke/services.py`, `pi_client.py`)**: Paired physical robots authenticate via `PairingAuthGuard` (HMAC-SHA256 + timestamp skew + nonce replay protection) over `/v3/robot/ws`. Authenticated paired robots can execute authorized hands-free tasks on the connected laptop (audit-logged as `robot:<device_id>`), subject to `robot_laptop_bridge_enabled`, active `UserSessionManager` (`owner` vs read-only `guest`), `PermissionProfile`, confirmation gates (`/confirm <id>`), and instant E-Stop. LAN exposure beyond `127.0.0.1` is blocked unless `PairingAuthGuard` + TLS are enabled (`validate_api_bind_host`).
+4. **Desktop Agent (`src/korusuke/agent/`)**: Localhost HTTP execution service (`127.0.0.1:8765` by default). Refuses non-loopback binds while `agent.lan_enabled: false`.
 
 ## Tool & LLM Safety
 - **No Unrestricted Shell**: `PROHIBITED_COMMAND_NAMES` blocks `run_shell`, `shell`, `exec`, `eval`, `bash`, `powershell`, `cmd`, `subprocess`, `write_file`, `modify_file`, `send_email`, `send_whatsapp`, `remote_desktop`, etc. File operations use explicit typed commands (`file_manage`) scoped to `approved_dirs` with Recycle Bin preference and explicit confirmation.

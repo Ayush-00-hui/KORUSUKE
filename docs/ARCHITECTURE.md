@@ -1,39 +1,39 @@
-# KORUSUKE Architecture (Phase 3.0–3.3)
+# KORUSUKE Architecture (Phases 1.0–4.2)
 
-## Cognitive Architecture Overview (`src/korusuke/core/`)
-Across Phases 3.0–3.3, the monolithic `RobotController` (`1,877` lines) was decomposed into clean single-responsibility subsystems while keeping `RobotController` as a backward-compatible facade for UI, CLI, tests, and distributed services.
+## Embodied Robot ↔ Connected Laptop Brain Model
+KORUSUKE combines a **small interactive physical robot** (Raspberry Pi 5 body client) with an **AI Brain & Desktop Execution Engine** running on the user's **Windows Laptop (RTX 5070)**. When both devices are connected over an authenticated, encrypted link (`/v3/robot/ws`), spoken or text commands received by the robot drive **full hands-free task execution directly on the laptop** under strict permission policies, confirmation gates, and emergency stop controls.
 
 ```mermaid
 flowchart TB
-    UI[Pygame UI / CLI / Authenticated v3 API] --> RC[RobotController Facade]
-    RC --> CTX[ContextManager + WorkingMemory]
+    PI[Interactive Pi 5 Robot Body<br/>Mic · Speaker · Face Display · Sensors · Actuators] <-->|Authenticated Encrypted /v3/robot/ws + /v3/turn| API[Intelligence Service Bridge]
+    UI[Desktop / Fullscreen Face UI / CLI] --> RC[RobotController Facade]
+    API --> RC
+    RC --> CTX[ContextManager + WorkingMemory + Empathy]
     RC --> EB[EventBus]
     CTX --> COG[CognitiveEngine]
     COG --> CMD[SlashCommandDispatcher]
-    COG --> FB[FeedbackManager]
-    COG --> IR[IntentRouter -> HybridIntelligenceRouter]
-    IR --> MODE[ModeSelector: FAST / CONV / REASONING / ACTION / CLARIFY / OFFLINE]
-    IR --> DET[OfflineIntentEngine]
-    IR --> RAG[LocalKnowledgeBase RAG]
-    IR --> WEB[GroundedWebResearcher]
-    IR --> LLM[ConversationEngine -> ModelManager / Ollama / Mock]
+    COG --> IR[HybridIntelligenceRouter]
+    IR --> DET[OfflineIntentEngine & Procedural Skills]
+    IR --> RAG[Hybrid Semantic+BM25 RAG + Bi-Temporal KG]
+    IR --> LLM[ConversationEngine -> TieredModelRouter / VRAMOrchestrator / Ollama]
+    LLM --> PLAN[GoalPlanner + ActionVerifier]
+    PLAN --> TOOLS[ToolRegistry + Playwright DOM + Sandboxed MCP Host]
     DET --> EXEC[TaskExecutor]
-    LLM --> TOOLS[ToolRegistry]
-    EXEC --> PERM[PermissionManager + ActionHash & Single-Use Confirmations]
+    EXEC --> PERM[PermissionManager + UserSessionManager + Confirmation Gates]
     TOOLS --> PERM
-    EXEC --> VER[ActionVerifier + Live Probes]
-    TOOLS --> PLAN[GoalPlanner + SQLite task_plans]
-    RC --> PERC[PerceptionManager + AdaptiveMicCalibrator]
-    RC --> MEM[MemoryManager SQLite v2 + FTS5 Unicode61]
-    RC --> PRO[ProactiveAssistant Opt-In]
+    PERM --> PC[Hands-Free Windows Laptop Control<br/>Apps · Windows · UIA · Scoped Files · Browser]
+    RC --> PERC[PerceptionManager + KokoroTTS + Faster-Whisper + NLMS AEC]
+    RC --> PRO[ProactiveAssistant + Meeting Focus Guard]
     RC --> VIS[VisionService Disabled-by-Default]
     RC --> TWIN[SimulatedRobotTwin + SafetyInterlock]
 ```
 
 ## Module Responsibilities
-- **Core Cognitive Layer (`src/korusuke/core/`)**: `event_bus.py`, `permissions.py`, `context.py`, `working_memory.py`, `mode_selector.py`, `cognitive_engine.py`, `commands.py`, `perception.py`, `task_executor.py`, `verifier.py`, `planner.py`, `rag.py`, `feedback.py`, `internet.py`, `proactive.py`, `vision.py`, `memory_service.py`, `personality_manager.py`.
-- **LLM & Evaluation Layer (`src/korusuke/ai/`)**: `model_manager.py` (VRAM-headroom profiles, real `num_ctx` token budgeting), `evaluator.py`, `ollama_provider.py` (native `tools` calling, `/api/show` capability cache, health TTL cache, concurrency lock, bounded transient retry).
-- **Embodiment & Distributed Boundaries**:
+- **Core Cognitive & Social Layer (`src/korusuke/core/`)**: `event_bus.py`, `permissions.py`, `users.py` (owner/guest isolation), `empathy.py` (affective pacing & tone), `context.py`, `working_memory.py`, `mode_selector.py`, `cognitive_engine.py`, `commands.py`, `perception.py`, `task_executor.py`, `verifier.py`, `planner.py`, `rag.py` (MiniLM + FTS5 RRF), `knowledge_graph.py`, `consolidator.py`, `procedural_skills.py`, `reflection.py`, `proactive.py` (meeting guard), `vision.py`, `memory_service.py`, `personality_manager.py`.
+- **LLM, Tiering & VRAM Layer (`src/korusuke/ai/`)**: `model_manager.py` (`TieredModelRouter`, `VRAMOrchestrator`, real `num_ctx` token budgeting), `ollama_provider.py` (native `tools`, streaming, `/api/ps`, `keep_alive=0` unload), `evaluator.py`, `remote_provider.py`, `cloud_provider.py`.
+- **Hands-Free Laptop & Browser Execution (`src/korusuke/agent/`, `tools.py`, `skills/`)**: Dynamic app discovery, window controls, Windows UIA (`uia_controller.py`), Playwright DOM (`browser_dom.py`), scoped file operations (`file_assistant.py`), permission tiers (`pc_policy.py`), and sandboxed external tools (`mcp_client.py`).
+- **Voice Pipeline (`src/korusuke/voice/`)**: `stt.py` (`faster-whisper`), `tts.py` (`Kokoro-82M` ONNX + SAPI/Piper fallback), `aec.py` (NLMS echo cancellation & barge-in), `vad.py` (`SemanticTurnDetector`), `wakeword.py` (`Transcript`, `WindowsGrammar`, `OpenWakeWordBackend`), `listener.py`, `diagnostics.py`.
+- **Embodiment & Robot-to-Laptop Bridge (`src/korusuke/`)**:
+  - [services.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/services.py): Versioned `/v2/` & HMAC-SHA256 replay-protected `/v3/` REST + WebSocket endpoints (`/v3/robot/ws`, `/v3/laptop/status`) bridging robot commands directly to authorized laptop tools and hands-free `/confirm` approval.
+  - [pi_client.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/pi_client.py): Zero-GPU Raspberry Pi 5 robot client node (`PiRobotClient`, `SafetyStopController`) streaming sensor/audio frames and syncing display & laptop task outcomes.
   - [hardware_twin.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/hardware_twin.py): Abstract physical robot hardware interfaces + `SimulatedRobotTwin(is_simulated=True)` gated by `SafetyInterlock`.
-  - [services.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/services.py): Versioned `/v2/` & HMAC-SHA256 replay-protected `/v3/` distributed brain endpoints (`PairingAuthGuard`, `validate_api_bind_host`).
-  - [plugin_system.py](file:///C:/Users/AYUSH/Desktop/Korusuke/src/korusuke/skills/plugin_system.py): Typed skill adapters (`PluginManager`) refusing dynamic untrusted `.py` code execution.

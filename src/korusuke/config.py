@@ -195,6 +195,10 @@ class VoiceSettings(BaseModel):
     vad_sensitivity: float = Field(default=0.6, ge=0.0, le=1.0)
     echo_guard_seconds: float = Field(default=0.55, ge=0.0, le=3.0)
     half_duplex_echo_guard: bool = True
+    full_duplex_barge_in: bool = False
+    barge_in_threshold: float = Field(default=0.032, ge=0.01, le=0.25)
+    smart_endpointing: bool = True
+    wake_backend: str = "auto"  # auto | grammar | openwakeword | transcript | null
     # Wake word & continuous conversation
     wake_word_enabled: bool = False
     wake_phrase: str = "hey korusuke"
@@ -233,6 +237,7 @@ class AgentSettings(BaseModel):
     trusted_categories: list[str] = Field(default_factory=lambda: list(DEFAULT_TRUSTED_CATEGORIES))
     portable_apps: dict[str, str] = Field(default_factory=dict)
     disabled_tools: list[str] = Field(default_factory=list)
+    robot_laptop_bridge_enabled: bool = True
     lan_enabled: bool = False
     tls_cert_path: str = ""
     tls_key_path: str = ""
@@ -258,6 +263,24 @@ class LoggingSettings(BaseModel):
     backup_count: int = Field(default=3, ge=1, le=10)
 
 
+class MCPServerConfig(BaseModel):
+    name: str
+    transport: Literal["stdio", "http"] = "stdio"
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    url: str = ""
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = False
+    allowed_tools: list[str] = Field(default_factory=list)
+    require_confirmation_tools: list[str] = Field(default_factory=list)
+    timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+
+
+class MCPSettings(BaseModel):
+    enabled: bool = False
+    servers: list[MCPServerConfig] = Field(default_factory=list)
+
+
 class AppConfig(BaseModel):
     """Top-level validated configuration object."""
 
@@ -275,6 +298,7 @@ class AppConfig(BaseModel):
     ui: UISettings = Field(default_factory=UISettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    mcp: MCPSettings = Field(default_factory=MCPSettings)
 
 
 def _load_dotenv_file(env_path: Path) -> None:

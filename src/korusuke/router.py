@@ -8,7 +8,9 @@ import threading
 from typing import Callable
 
 from korusuke.ai.base import TokenCallback
+from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
 from korusuke.conversation import ConversationEngine
+from korusuke.core.empathy import AffectiveEmpathyEngine
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
 from korusuke.core.mode_selector import (
@@ -85,6 +87,9 @@ class HybridIntelligenceRouter:
         knowledge_base: LocalKnowledgeBase | None = None,
         feedback: FeedbackManager | None = None,
         planner: GoalPlanner | None = None,
+        memory_service: object | None = None,
+        tier_router: TieredModelRouter | None = None,
+        vram_orchestrator: VRAMOrchestrator | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -102,7 +107,12 @@ class HybridIntelligenceRouter:
         self.knowledge_base = knowledge_base
         self.feedback = feedback
         self.planner = planner
+        self.memory_service = memory_service
+        self.tier_router = tier_router or TieredModelRouter()
+        self.vram_orchestrator = vram_orchestrator or VRAMOrchestrator()
+        self.empathy = AffectiveEmpathyEngine()
         self.last_mode: CognitiveMode = CognitiveMode.FAST
+        self.last_model_tier: str = "balanced"
 
     def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
         result.mode = mode.value
@@ -262,6 +272,88 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
+        # 1.5 Procedural Skill saving & deterministic zero-LLM replay (Phase 4.1 Group B)
+        if self.memory_service is not None and self.planner is not None:
+            proc_store = getattr(self.memory_service, "procedural_skills", None)
+            if proc_store is not None:
+                save_name = proc_store.parse_save_skill_request(cleaned)
+                if save_name:
+                    last_p = getattr(self.planner, "last_completed_plan", None)
+                    if last_p is None or not last_p.steps:
+                        return self._finalize_turn(
+                            raw_input,
+                            TurnResult(
+                                user_text=cleaned,
+                                reply="No completed multi-step workflow is available yet to save.",
+                                emotion=Emotion.CONFUSED,
+                                provider="procedural_skills",
+                                route="clarification",
+                            ),
+                            CognitiveMode.CLARIFICATION,
+                        )
+                    saved_sk = proc_store.save_plan_as_skill(save_name, last_p)
+                    self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=f"Saved verified workflow '{saved_sk.name}' ({len(saved_sk.steps)} steps). Say 'run {saved_sk.name}' anytime.",
+                            emotion=Emotion.HAPPY,
+                            provider="procedural_skills",
+                            route="procedural_save",
+                        ),
+                        CognitiveMode.FAST,
+                    )
+
+                matched_skill = proc_store.match_command(cleaned)
+                if matched_skill is not None:
+                    replay_plan = proc_store.build_replay_plan(matched_skill, self.planner)
+                    if on_tool_phase is not None:
+                        on_tool_phase()
+                    executed = self.planner.execute_plan(
+                        replay_plan,
+                        cancel_event=cancel_event,
+                        on_progress=on_progress,
+                        approved=not any(s.requires_approval for s in replay_plan.steps),
+                    )
+                    ok_run = executed.state == PlanLifecycleState.COMPLETED
+                    proc_store.record_outcome(matched_skill.skill_id, ok_run)
+                    step_results = [executed.step_results[s.id] for s in executed.steps if s.id in executed.step_results]
+                    emo = Emotion.TASK_COMPLETE if ok_run else Emotion.CONCERNED
+                    self.emotion.set_emotion(emo, duration_seconds=10.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=self.planner.format_plan_outcome(executed),
+                            emotion=emo,
+                            task_results=step_results,
+                            provider="procedural_skills",
+                            route="procedural_replay",
+                        ),
+                        CognitiveMode.ACTION,
+                    )
+
+        # 1.7 Bi-Temporal Knowledge Graph factual triple extraction (when non-question & non-command, owner only)
+        guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
+        if self.memory_service is not None and not guest_mode and "?" not in cleaned and not is_informational_question(cleaned):
+            kg = getattr(self.memory_service, "knowledge_graph", None)
+            if kg is not None:
+                edges_added = kg.extract_and_record(cleaned, source="user")
+                if edges_added and not cleaned.lower().startswith(("remember ", "open ", "search ")):
+                    self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=8.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply="Understood — I've updated my knowledge graph with that change.",
+                            emotion=Emotion.HAPPY,
+                            provider="knowledge_graph",
+                            route="memory",
+                        ),
+                        CognitiveMode.FAST,
+                    )
+
         # 2. Natural-language memory save / update / forget / open-main-project
         m_main = _REMEMBER_MAIN_PROJ_RE.search(cleaned)
         if m_main:
@@ -279,6 +371,18 @@ class HybridIntelligenceRouter:
             )
 
         if _OPEN_MAIN_PROJ_RE.search(cleaned):
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner personal projects and memories are isolated.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                )
             main = self.memory.get_main_project()
             if not main:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
@@ -354,6 +458,10 @@ class HybridIntelligenceRouter:
             and not is_informational_question(cleaned)
             and (is_multi_action_or_contextual(cleaned) or ref_meta.get("reference") == "user_correction")
         ):
+            if ref_meta.get("reference") == "user_correction" and self.memory_service is not None:
+                refl = getattr(self.memory_service, "reflection", None)
+                if refl is not None:
+                    refl.record_user_correction(ref_meta.get("original_text", raw_input), cleaned)
             plan = self.planner.build_compound_plan(cleaned, working_memory=self.working_memory)
             if plan is None:
                 plan = self.planner.plan_from_llm(cleaned, self.conversation, working_memory=self.working_memory)
@@ -576,8 +684,20 @@ class HybridIntelligenceRouter:
                 CognitiveMode.OFFLINE,
             )
 
-        # 4.5 Local Approved Document RAG ("explain unit 3 from my DBMS notes")
+        # 4.5 Local Approved Document RAG ("explain unit 3 from my DBMS notes", owner only)
         if self.knowledge_base is not None and _RAG_DOC_QUERY_RE.search(cleaned):
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner private documents and notes are isolated.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                )
             if on_progress:
                 on_progress("Searching approved local documents...")
             chunks = self.knowledge_base.query(cleaned, top_k=4)
@@ -626,14 +746,41 @@ class HybridIntelligenceRouter:
                 CognitiveMode.REASONING,
             )
 
-        # 5. Select Cognitive Mode for LLM Turn (CONVERSATION / REASONING / OFFLINE / ACTION)
+        # 5. Select Cognitive Mode + Affective Empathy Guidance + Tiered Model / VRAM Budget Fit
+        guidance = self.empathy.analyze_turn(cleaned)
+        if guidance.recommended_emotion != Emotion.IDLE:
+            self.emotion.set_emotion(guidance.recommended_emotion, duration_seconds=6.0)
         decision = select_cognitive_mode(cleaned, provider_available=True)
+        chosen_override = ""
+        prov = self.conversation.provider
+        if self.conversation.provider_name == "ollama" and hasattr(prov, "list_models"):
+            installed = []
+            try:
+                cap = prov.discover_capabilities()  # type: ignore[attr-defined]
+                installed = list(getattr(cap, "installed_models", []) or [])
+            except Exception:
+                installed = []
+            if installed:
+                tier_sel = self.tier_router.select_model(
+                    decision.mode.value,
+                    installed_models=installed,
+                    default_model=getattr(prov, "model", ""),
+                    has_tools=bool(decision.mode in {CognitiveMode.ACTION, CognitiveMode.REASONING}),
+                )
+                self.last_model_tier = tier_sel.tier.value
+                chosen_override = tier_sel.model if tier_sel.switched else ""
+                if chosen_override or getattr(prov, "model", ""):
+                    self.vram_orchestrator.ensure_fit(prov, chosen_override or getattr(prov, "model", ""))
+
         llm_res = self.conversation.process_turn(
             cleaned,
             on_token=on_token,
             cancel_event=cancel_event,
             on_tool_progress=on_progress,
             on_tool_phase=on_tool_phase,
+            model_override=chosen_override,
+            isolate_memory=guest_mode,
+            empathy_note=guidance.prompt_note,
         )
         if llm_res.route == "fallback_mock":
             final_mode = CognitiveMode.OFFLINE

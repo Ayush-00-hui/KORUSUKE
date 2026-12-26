@@ -29,7 +29,7 @@ from korusuke.privacy import redact_secrets
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~।॥]+", re.UNICODE)
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 MEMORY_CATEGORIES = ("episodic", "semantic", "procedural", "preference", "project")
 
 
@@ -68,14 +68,18 @@ def _trigram_cosine(a: str, b: str) -> float:
 class MemoryManager:
     """Thread-safe SQLite storage for conversations, preferences, facts, projects, routines, and reminders."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, embedder: Any = None) -> None:
         self.db_path = Path(db_path)
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._embedder = embedder
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    def set_embedder(self, embedder: Any) -> None:
+        self._embedder = embedder
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -242,6 +246,58 @@ class MemoryManager:
                     opted_in INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS kg_edges (
+                    id TEXT PRIMARY KEY,
+                    subject TEXT NOT NULL,
+                    predicate TEXT NOT NULL,
+                    object_val TEXT NOT NULL,
+                    valid_from TEXT NOT NULL,
+                    valid_to TEXT NOT NULL DEFAULT '',
+                    learned_at TEXT NOT NULL,
+                    invalidated_at TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    source TEXT NOT NULL DEFAULT 'user',
+                    is_current INTEGER NOT NULL DEFAULT 1
+                );
+
+                CREATE TABLE IF NOT EXISTS memory_vectors (
+                    mem_id TEXT PRIMARY KEY,
+                    backend TEXT NOT NULL,
+                    vector_blob BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS doc_chunk_vectors (
+                    chunk_id INTEGER PRIMARY KEY,
+                    backend TEXT NOT NULL,
+                    vector_blob BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS procedural_skills (
+                    skill_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    trigger_phrases_json TEXT NOT NULL DEFAULT '[]',
+                    steps_json TEXT NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failure_count INTEGER NOT NULL DEFAULT 0,
+                    last_used_at TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 1.0,
+                    approved INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS reflection_lessons (
+                    id TEXT PRIMARY KEY,
+                    goal_pattern TEXT NOT NULL,
+                    failed_tool TEXT NOT NULL DEFAULT '',
+                    failure_reason TEXT NOT NULL,
+                    lesson TEXT NOT NULL,
+                    mitigation_json TEXT NOT NULL DEFAULT '{}',
+                    hits INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             self._fts_enabled = False
@@ -287,12 +343,12 @@ class MemoryManager:
             self._conn.commit()
 
     def _run_migrations_locked(self) -> None:
-        cur_v = self._conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
-        if int(cur_v) < CURRENT_SCHEMA_VERSION:
+        cur_v = int(self._conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0])
+        if cur_v < 2:
             self._conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
                 (
-                    CURRENT_SCHEMA_VERSION,
+                    2,
                     "Categorized long_term_memories, Unicode FTS5 indexes, doc_chunks RAG, feedback_dataset",
                     _now_iso(),
                 ),
@@ -314,6 +370,15 @@ class MemoryManager:
                         (mid, r["key"], r["value"], r["updated_at"] or now, r["updated_at"] or now),
                     )
                     self._fts_upsert_locked(mid, "semantic", r["key"], r["value"])
+        if cur_v < CURRENT_SCHEMA_VERSION:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                (
+                    CURRENT_SCHEMA_VERSION,
+                    "Bi-temporal kg_edges, semantic memory/doc vectors, procedural_skills, reflection_lessons",
+                    _now_iso(),
+                ),
+            )
 
     def _fts_upsert_locked(self, mem_id: str, category: str, mem_key: str, mem_value: str) -> None:
         if not self._fts_enabled:
@@ -543,7 +608,34 @@ class MemoryManager:
             ),
         )
         self._fts_upsert_locked(new_id, cat, ckey, cval)
+        self._vector_upsert_locked(new_id, f"{ckey} {cval}")
         return new_id
+
+    def _vector_upsert_locked(self, mem_id: str, text: str) -> None:
+        if self._embedder is None:
+            return
+        try:
+            from korusuke.core.embeddings import pack_vector
+
+            vec = self._embedder.encode_one(text)
+            if not vec:
+                return
+            self._conn.execute(
+                """
+                INSERT INTO memory_vectors (mem_id, backend, vector_blob, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(mem_id) DO UPDATE SET backend=excluded.backend, vector_blob=excluded.vector_blob, updated_at=excluded.updated_at
+                """,
+                (mem_id, str(self._embedder.backend_name), pack_vector(vec), _now_iso()),
+            )
+        except Exception:
+            pass
+
+    def _vector_delete_locked(self, mem_id: str) -> None:
+        try:
+            self._conn.execute("DELETE FROM memory_vectors WHERE mem_id = ?", (mem_id,))
+        except sqlite3.OperationalError:
+            pass
 
     def save_memory_item(
         self,
@@ -689,6 +781,7 @@ class MemoryManager:
             for r in mem_rows:
                 old_val = old_val or str(r["mem_value"])
                 self._fts_delete_locked(r["id"])
+                self._vector_delete_locked(r["id"])
             self._conn.execute(
                 "UPDATE long_term_memories SET is_active = 0, deleted_at = ?, updated_at = ? WHERE mem_key = ?",
                 (now, now, clean_key),
@@ -880,8 +973,39 @@ class MemoryManager:
         fts_map = self._fts_hits(query, limit=max(12, limit * 3))
         scored: list[tuple[float, str]] = []
 
-        # 1. Categorized verified long_term_memories (semantic, preference, episodic, project, procedural)
+        # 1. Categorized verified long_term_memories (hybrid BM25 + semantic embeddings + RRF)
         ltm_items = self.list_memories(verified_only=not include_unverified)
+        sem_scores: dict[str, float] = {}
+        if self._embedder is not None and query.strip() and ltm_items:
+            try:
+                from korusuke.core.embeddings import cosine_similarity, pack_vector, unpack_vector
+
+                q_vec = self._embedder.encode_one(query)
+                b_name = str(self._embedder.backend_name)
+                with self._lock:
+                    vrows = self._conn.execute(
+                        "SELECT mem_id, backend, vector_blob FROM memory_vectors WHERE backend = ?",
+                        (b_name,),
+                    ).fetchall()
+                vec_map = {str(vr["mem_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
+                missing_items = [it for it in ltm_items if it["id"] not in vec_map]
+                if missing_items:
+                    new_vecs = self._embedder.encode([f"{m['mem_key']} {m['mem_value']}" for m in missing_items])
+                    with self._lock:
+                        for m, nv in zip(missing_items, new_vecs):
+                            vec_map[m["id"]] = nv
+                            self._conn.execute(
+                                "INSERT OR REPLACE INTO memory_vectors (mem_id, backend, vector_blob, updated_at) VALUES (?, ?, ?, ?)",
+                                (m["id"], b_name, pack_vector(nv), _now_iso()),
+                            )
+                        self._conn.commit()
+                for it in ltm_items:
+                    v = vec_map.get(it["id"], [])
+                    if v:
+                        sem_scores[it["id"]] = max(0.0, cosine_similarity(q_vec, v))
+            except Exception:
+                pass
+
         for idx, item in enumerate(ltm_items):
             if item["category"] == "semantic" and not item.get("verified", 1) and not include_unverified:
                 continue
@@ -890,12 +1014,37 @@ class MemoryManager:
             overlap = len(q_tokens & tokens)
             trigram = _trigram_cosine(query, text)
             fts_bonus = fts_map.get(item["id"], 0.0)
+            sem_sim = sem_scores.get(item["id"], 0.0)
             recency_bonus = max(0.0, 0.35 - idx * 0.02)
             base_weight = 0.4 if item["mem_key"] in {"user_name", "main_project"} else 0.05
-            score = overlap * 1.8 + trigram * 2.2 + fts_bonus + (recency_bonus if (overlap or trigram > 0.12 or not q_tokens) else 0.0) + (base_weight if item["verified"] else 0.0)
+            score = (
+                overlap * 1.8
+                + trigram * 2.0
+                + fts_bonus
+                + (sem_sim * 3.2 if sem_sim >= 0.28 else 0.0)
+                + (recency_bonus if (overlap or trigram > 0.12 or sem_sim >= 0.32 or not q_tokens) else 0.0)
+                + (base_weight if item["verified"] else 0.0)
+            )
             if score >= min_score or (not q_tokens and item["verified"]):
                 tag = "pref" if item["category"] == "preference" else ("fact" if item["category"] == "semantic" else item["category"])
                 scored.append((score, f"[{tag}] {item['mem_key']}: {item['mem_value']}"))
+
+        # 1.5 Bi-Temporal Knowledge Graph Edges
+        with self._lock:
+            kg_rows = self._conn.execute(
+                "SELECT subject, predicate, object_val, valid_to, is_current FROM kg_edges ORDER BY is_current DESC, learned_at DESC LIMIT 80"
+            ).fetchall()
+        wants_hist = bool(re.search(r"\b(?:before|previously|earlier|used\s+to|history|moved\s+from)\b", query, re.IGNORECASE))
+        for kr in kg_rows:
+            if not wants_hist and not kr["is_current"]:
+                continue
+            ktxt = f"{kr['subject']} {str(kr['predicate']).replace('_', ' ')} {kr['object_val']}"
+            kov = len(q_tokens & _tokenize(ktxt))
+            ktri = _trigram_cosine(query, ktxt)
+            kscore = kov * 2.1 + ktri * 1.8 + (0.4 if kr["is_current"] else 0.0)
+            if kscore >= min_score:
+                st = "current" if kr["is_current"] else f"past until {kr['valid_to']}"
+                scored.append((kscore, f"[graph:{st}] {ktxt}"))
 
         # 2. Projects & routines
         for p in self.list_projects():
@@ -1419,6 +1568,11 @@ class MemoryManager:
                 DELETE FROM long_term_memories;
                 DELETE FROM doc_chunks;
                 DELETE FROM feedback_dataset;
+                DELETE FROM kg_edges;
+                DELETE FROM memory_vectors;
+                DELETE FROM doc_chunk_vectors;
+                DELETE FROM procedural_skills;
+                DELETE FROM reflection_lessons;
                 """
             )
             if self._fts_enabled:
