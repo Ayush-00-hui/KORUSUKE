@@ -73,6 +73,13 @@ class ChatPanel:
         self._history_index: int = 0
         self._cursor_timer: float = 0.0
         self._last_input_rect = pygame.Rect(0, 0, 1, 1)
+        self._chip_rects: list[tuple[pygame.Rect, str]] = []
+        self._chips: tuple[tuple[str, str], ...] = (
+            ("F10 Voice", "__PTT__"),
+            ("VRAM", "/vram"),
+            ("Hardware", "/hw"),
+            ("Settings", "__SETTINGS__"),
+        )
 
     def add_entry(self, role: str, text: str, emotion: str | None = None) -> None:
         self.entries.append(ChatEntry(role=role, text=text, emotion=emotion))
@@ -87,6 +94,9 @@ class ChatPanel:
     def handle_event(self, event: pygame.event.Event) -> str | None:
         """Process input/scroll events. Returns submitted text on Enter, else None."""
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for crect, cmd_val in self._chip_rects:
+                if crect.collidepoint(event.pos):
+                    return cmd_val
             self.input_focused = self._last_input_rect.collidepoint(event.pos)
             return None
 
@@ -154,11 +164,13 @@ class ChatPanel:
         status: dict[str, str],
         fps: float,
     ) -> None:
-        surface.fill(self.panel_bg, rect)
-        pygame.draw.line(surface, self.border, rect.bottomleft, rect.bottomright, 1)
+        surface.fill((6, 10, 16), rect)
+        pygame.draw.line(surface, (14, 42, 54), rect.bottomleft, rect.bottomright, 1)
 
-        title = self.font_bold.render(f"●  {self.robot_name.upper()}", True, self.cyan)
-        surface.blit(title, (rect.left + 14, rect.centery - title.get_height() // 2))
+        # Glowing status dot + title
+        pygame.draw.circle(surface, self.cyan, (rect.left + 16, rect.centery), 4)
+        title = self.font_bold.render(f"{self.robot_name.upper()} · 3D COMPANION", True, self.text_primary)
+        surface.blit(title, (rect.left + 26, rect.centery - title.get_height() // 2))
 
         pills = [
             f"FACE: {status.get('emotion', 'idle').upper()}",
@@ -179,13 +191,21 @@ class ChatPanel:
             pills.append(f"PENDING: {pending_cnt}")
         pills.append(f"{int(fps)} FPS")
 
-        x = rect.right - 14
+        x = rect.right - 12
         for text in reversed(pills):
-            color = self.cyan if any(tag in text for tag in ("LIVE", "SPEAK", "PENDING:", "MUSIC: PLAY", "AGENT: ON", "STUDY:")) else self.text_muted
-            rendered = self.font_small.render(text, True, color)
-            x -= rendered.get_width()
-            surface.blit(rendered, (x, rect.centery - rendered.get_height() // 2))
-            x -= 12
+            active = any(tag in text for tag in ("LIVE", "SPEAK", "PENDING:", "MUSIC: PLAY", "AGENT: ON", "STUDY:", "OLLAMA"))
+            fg = self.cyan if active else self.text_muted
+            rendered = self.font_small.render(text, True, fg)
+            pw = rendered.get_width() + 14
+            ph = 22
+            x -= pw
+            if x <= rect.left + 210:
+                break
+            p_rect = pygame.Rect(x, rect.centery - ph // 2, pw, ph)
+            pygame.draw.rect(surface, (11, 22, 30) if active else (9, 15, 22), p_rect, border_radius=11)
+            pygame.draw.rect(surface, self.cyan_soft if active else (20, 42, 52), p_rect, width=1, border_radius=11)
+            surface.blit(rendered, (p_rect.left + 7, p_rect.centery - rendered.get_height() // 2))
+            x -= 6
 
     def draw(
         self,
@@ -197,11 +217,13 @@ class ChatPanel:
         streaming_text: str = "",
     ) -> None:
         self._cursor_timer += dt
-        surface.fill(self.panel_bg, rect)
-        pygame.draw.line(surface, self.border, rect.topleft, rect.topright, 1)
+        surface.fill((7, 12, 18), rect)
+        pygame.draw.line(surface, (16, 48, 60), rect.topleft, rect.topright, 1)
+        pygame.draw.line(surface, (16, 48, 60), rect.topleft, rect.bottomleft, 1)
 
         pad_x = 16
-        input_h = 40
+        chip_row_h = 26
+        input_h = 44
         input_rect = pygame.Rect(
             rect.left + pad_x,
             rect.bottom - input_h - 12,
@@ -210,25 +232,49 @@ class ChatPanel:
         )
         self._last_input_rect = input_rect
 
-        # History viewport above input box.
+        # Quick-action translucent chips directly above input capsule
+        self._chip_rects.clear()
+        cx = rect.left + pad_x
+        cy = input_rect.top - chip_row_h - 6
+        for label, cmd_val in self._chips:
+            lbl_s = self.font_small.render(label, True, self.cyan)
+            cw = lbl_s.get_width() + 18
+            if cx + cw > rect.right - pad_x:
+                break
+            c_rect = pygame.Rect(cx, cy, cw, 22)
+            pygame.draw.rect(surface, (11, 23, 32), c_rect, border_radius=11)
+            pygame.draw.rect(surface, (22, 68, 84), c_rect, width=1, border_radius=11)
+            surface.blit(lbl_s, (c_rect.left + 9, c_rect.centery - lbl_s.get_height() // 2))
+            self._chip_rects.append((c_rect, cmd_val))
+            cx += cw + 8
+
+        # History viewport above chips + input box.
         hist_rect = pygame.Rect(
             rect.left + pad_x,
             rect.top + 10,
             rect.width - pad_x * 2,
-            max(10, input_rect.top - rect.top - 18),
+            max(10, cy - rect.top - 16),
         )
         self._draw_messages(surface, hist_rect, busy, listening, streaming_text)
 
-        # Input field.
-        border_color = self.cyan if self.input_focused else self.border
-        pygame.draw.rect(surface, (6, 10, 14), input_rect, border_radius=8)
-        pygame.draw.rect(surface, border_color, input_rect, width=1, border_radius=8)
+        # Glowing glass input capsule
+        border_color = self.cyan if self.input_focused else (22, 54, 68)
+        pygame.draw.rect(surface, (5, 9, 14), input_rect, border_radius=12)
+        pygame.draw.rect(surface, border_color, input_rect, width=1, border_radius=12)
+        if self.input_focused:
+            pygame.draw.line(
+                surface,
+                self.cyan_soft,
+                (input_rect.left + 12, input_rect.top + 1),
+                (input_rect.right - 12, input_rect.top + 1),
+                1,
+            )
 
-        placeholder = "Say something (English / Hinglish) or type /help ..."
+        placeholder = "Ask anything (EN / Hinglish), drag 3D robot, or /help ..."
         prompt_text = self.input_text if self.input_text else placeholder
         prompt_color = self.text_primary if self.input_text else self.text_muted
 
-        clip_rect = input_rect.inflate(-20, -6)
+        clip_rect = input_rect.inflate(-22, -6)
         prev_clip = surface.get_clip()
         surface.set_clip(clip_rect)
 
@@ -245,8 +291,8 @@ class ChatPanel:
             pygame.draw.line(
                 surface,
                 self.cyan,
-                (caret_x, input_rect.top + 10),
-                (caret_x, input_rect.bottom - 10),
+                (caret_x, input_rect.top + 11),
+                (caret_x, input_rect.bottom - 11),
                 2,
             )
 
@@ -278,8 +324,8 @@ class ChatPanel:
 
         for entry in items:
             lines = _wrap_text(entry.text, self.font, max_bubble_w - pad_x * 2)
-            bw = max(60, max(self.font.size(line)[0] for line in lines) + pad_x * 2)
-            bh = len(lines) * line_h + pad_y * 2
+            bw = max(90, max(self.font.size(line)[0] for line in lines) + pad_x * 2 + 8)
+            bh = len(lines) * line_h + pad_y * 2 + 14
             blocks.append((entry.role, lines, bw, bh, entry.emotion))
             total_h += bh + gap
 
@@ -298,23 +344,32 @@ class ChatPanel:
             if y <= rect.bottom + 10:
                 if role == "user":
                     bx = rect.right - bw
-                    bg_color = self.user_bubble
+                    bg_color = (14, 34, 46)
                     border_color = self.cyan_soft
+                    accent_col = self.cyan
+                    tag_text = "YOU"
                     text_color = self.text_primary
                 else:
                     bx = rect.left
-                    bg_color = self.robot_bubble
-                    border_color = self.border
-                    text_color = (205, 244, 250)
+                    bg_color = (10, 20, 28)
+                    border_color = (20, 56, 70)
+                    accent_col = self.cyan if emo != "error" else (255, 92, 92)
+                    tag_text = f"{self.robot_name.upper()} · {(emo or 'ready').upper()}"
+                    text_color = (214, 246, 252)
 
                 b_rect = pygame.Rect(bx, y, bw, bh)
-                pygame.draw.rect(surface, bg_color, b_rect, border_radius=9)
-                pygame.draw.rect(surface, border_color, b_rect, width=1, border_radius=9)
+                pygame.draw.rect(surface, bg_color, b_rect, border_radius=10)
+                pygame.draw.rect(surface, border_color, b_rect, width=1, border_radius=10)
+                strip_x = b_rect.right - 4 if role == "user" else b_rect.left + 1
+                pygame.draw.rect(surface, accent_col, pygame.Rect(strip_x, b_rect.top + 6, 3, bh - 12), border_radius=2)
 
-                ly = y + pad_y
+                tag_s = self.font_small.render(tag_text, True, accent_col)
+                surface.blit(tag_s, (bx + pad_x + 2, y + pad_y - 2))
+
+                ly = y + pad_y + 14
                 for line in lines:
                     surf = self.font.render(line, True, text_color)
-                    surface.blit(surf, (bx + pad_x, ly))
+                    surface.blit(surf, (bx + pad_x + 2, ly))
                     ly += line_h
             y -= gap
 
