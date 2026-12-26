@@ -10,6 +10,7 @@ from typing import Callable
 from korusuke.ai.base import TokenCallback
 from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
 from korusuke.conversation import ConversationEngine
+from korusuke.core.empathy import AffectiveEmpathyEngine
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
 from korusuke.core.mode_selector import (
@@ -109,6 +110,7 @@ class HybridIntelligenceRouter:
         self.memory_service = memory_service
         self.tier_router = tier_router or TieredModelRouter()
         self.vram_orchestrator = vram_orchestrator or VRAMOrchestrator()
+        self.empathy = AffectiveEmpathyEngine()
         self.last_mode: CognitiveMode = CognitiveMode.FAST
         self.last_model_tier: str = "balanced"
 
@@ -332,8 +334,9 @@ class HybridIntelligenceRouter:
                         CognitiveMode.ACTION,
                     )
 
-        # 1.7 Bi-Temporal Knowledge Graph factual triple extraction (when non-question & non-command)
-        if self.memory_service is not None and "?" not in cleaned and not is_informational_question(cleaned):
+        # 1.7 Bi-Temporal Knowledge Graph factual triple extraction (when non-question & non-command, owner only)
+        guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
+        if self.memory_service is not None and not guest_mode and "?" not in cleaned and not is_informational_question(cleaned):
             kg = getattr(self.memory_service, "knowledge_graph", None)
             if kg is not None:
                 edges_added = kg.extract_and_record(cleaned, source="user")
@@ -368,6 +371,18 @@ class HybridIntelligenceRouter:
             )
 
         if _OPEN_MAIN_PROJ_RE.search(cleaned):
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner personal projects and memories are isolated.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                )
             main = self.memory.get_main_project()
             if not main:
                 self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
@@ -669,8 +684,20 @@ class HybridIntelligenceRouter:
                 CognitiveMode.OFFLINE,
             )
 
-        # 4.5 Local Approved Document RAG ("explain unit 3 from my DBMS notes")
+        # 4.5 Local Approved Document RAG ("explain unit 3 from my DBMS notes", owner only)
         if self.knowledge_base is not None and _RAG_DOC_QUERY_RE.search(cleaned):
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner private documents and notes are isolated.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                )
             if on_progress:
                 on_progress("Searching approved local documents...")
             chunks = self.knowledge_base.query(cleaned, top_k=4)
@@ -719,7 +746,10 @@ class HybridIntelligenceRouter:
                 CognitiveMode.REASONING,
             )
 
-        # 5. Select Cognitive Mode for LLM Turn + Tiered Model / VRAM Budget Fit
+        # 5. Select Cognitive Mode + Affective Empathy Guidance + Tiered Model / VRAM Budget Fit
+        guidance = self.empathy.analyze_turn(cleaned)
+        if guidance.recommended_emotion != Emotion.IDLE:
+            self.emotion.set_emotion(guidance.recommended_emotion, duration_seconds=6.0)
         decision = select_cognitive_mode(cleaned, provider_available=True)
         chosen_override = ""
         prov = self.conversation.provider
@@ -749,6 +779,8 @@ class HybridIntelligenceRouter:
             on_tool_progress=on_progress,
             on_tool_phase=on_tool_phase,
             model_override=chosen_override,
+            isolate_memory=guest_mode,
+            empathy_note=guidance.prompt_note,
         )
         if llm_res.route == "fallback_mock":
             final_mode = CognitiveMode.OFFLINE

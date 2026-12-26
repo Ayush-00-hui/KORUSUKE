@@ -10,6 +10,7 @@ from korusuke.core.embeddings import SemanticEmbedder
 from korusuke.core.knowledge_graph import BiTemporalKnowledgeGraph
 from korusuke.core.procedural_skills import ProceduralSkillStore
 from korusuke.core.reflection import ReflectionEngine
+from korusuke.core.users import UserSessionManager
 from korusuke.memory import MemoryManager
 from korusuke.models import ChatMessage
 from korusuke.privacy import PrivacyGuard
@@ -28,6 +29,7 @@ class MemoryService:
         self.consolidator = MemoryConsolidator(self.memory, self.knowledge_graph, self.embedder)
         self.procedural_skills = ProceduralSkillStore(self.memory)
         self.reflection = ReflectionEngine(self.memory)
+        self.users = UserSessionManager()
         self.sync_configured_projects()
 
     def sync_configured_projects(self) -> None:

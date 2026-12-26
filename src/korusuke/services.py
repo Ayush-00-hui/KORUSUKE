@@ -19,6 +19,12 @@ from korusuke.voice.state_machine import VoiceState
 if TYPE_CHECKING:
     from korusuke.controller import RobotController
 
+try:
+    from fastapi import WebSocket, WebSocketDisconnect
+except ImportError:  # pragma: no cover
+    WebSocket = Any  # type: ignore[misc,assignment]
+    WebSocketDisconnect = Exception  # type: ignore[misc,assignment]
+
 logger = logging.getLogger(__name__)
 
 
@@ -281,6 +287,134 @@ def create_intelligence_api(
         _require_v3_auth(x_korusuke_device_id, x_korusuke_timestamp, x_korusuke_nonce, x_korusuke_signature, raw)
         res = intel.process_text(body.text)
         return res.model_dump(mode="json")
+
+    @app.websocket("/v3/robot/ws")
+    async def v3_robot_ws(websocket: WebSocket) -> None:
+        """Authenticated Raspberry Pi 5 <-> Brain full-duplex telemetry, audio, motion & chat channel."""
+        hdrs = {k.lower(): v for k, v in websocket.headers.items()}
+        ok, reason = guard.verify_request(
+            device_id=hdrs.get("x-korusuke-device-id", ""),
+            timestamp=hdrs.get("x-korusuke-timestamp", ""),
+            nonce=hdrs.get("x-korusuke-nonce", ""),
+            signature=hdrs.get("x-korusuke-signature", ""),
+            body="",
+        )
+        if not ok:
+            await websocket.close(code=4401, reason=reason[:120])
+            return
+
+        dev_id = hdrs.get("x-korusuke-device-id", "pi5")
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "type": "hello",
+                "protocol_version": PairingAuthGuard.PROTOCOL_VERSION,
+                "device_id": dev_id,
+                "emotion": client_view.get_device_state().emotion.value,
+                "emergency_stopped": controller.permissions.is_emergency_stopped,
+            }
+        )
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                mtype = str(msg.get("type") or "").strip().lower()
+                if mtype == "ping":
+                    await websocket.send_json({"type": "pong", "emotion": client_view.get_device_state().emotion.value})
+                    continue
+
+                if mtype == "estop":
+                    engaged = bool(msg.get("engaged", True))
+                    if engaged:
+                        controller.permissions.activate_emergency_stop(reason=f"pi5:{dev_id}")
+                        controller.digital_twin.set_emergency_stop(True)
+                    else:
+                        controller.permissions.resume_emergency_stop()
+                        controller.digital_twin.set_emergency_stop(False)
+                    await websocket.send_json(
+                        {
+                            "type": "estop_ack",
+                            "emergency_stopped": controller.permissions.is_emergency_stopped,
+                            "velocity": list(controller.digital_twin.velocity),
+                        }
+                    )
+                    continue
+
+                if mtype == "telemetry":
+                    if "battery" in msg:
+                        controller.digital_twin.set_battery(int(msg["battery"]))
+                    if "docked" in msg:
+                        controller.digital_twin.set_docked(bool(msg["docked"]))
+                    if "proximity_cm" in msg:
+                        controller.digital_twin.set_proximity(float(msg["proximity_cm"]))
+                    if msg.get("touch_zone"):
+                        controller.digital_twin.trigger_touch(str(msg["touch_zone"]))
+                    bat = controller.digital_twin.battery_percent()
+                    await websocket.send_json(
+                        {
+                            "type": "telemetry_ack",
+                            "battery": bat,
+                            "docked": controller.digital_twin.is_docked(),
+                            "proximity_cm": controller.digital_twin.distance_cm(),
+                            "recommend_dock": bool(bat <= 20 and not controller.digital_twin.is_docked()),
+                        }
+                    )
+                    continue
+
+                if mtype == "motion":
+                    lin = float(msg.get("linear_mps", 0.0))
+                    ang = float(msg.get("angular_rps", 0.0))
+                    controller.digital_twin.set_emergency_stop(controller.permissions.is_emergency_stopped)
+                    ok_m, note_m = controller.digital_twin.move(lin, ang)
+                    await websocket.send_json(
+                        {
+                            "type": "motion_ack",
+                            "ok": ok_m,
+                            "message": note_m,
+                            "velocity": list(controller.digital_twin.velocity),
+                            "emergency_stopped": controller.permissions.is_emergency_stopped,
+                        }
+                    )
+                    continue
+
+                if mtype == "audio_pcm16_b64":
+                    import base64
+
+                    raw_b64 = str(msg.get("pcm16_b64") or "")
+                    pcm = base64.b64decode(raw_b64.encode("ascii")) if raw_b64 else b""
+                    if pcm and hasattr(controller.perception.voice_input, "transcribe_pcm"):
+                        tx = controller.perception.voice_input.transcribe_pcm(pcm)  # type: ignore[attr-defined]
+                        text = (tx.text or "").strip()
+                        if text:
+                            res = intel.process_text(text)
+                            await websocket.send_json(
+                                {
+                                    "type": "turn_result",
+                                    "transcript": text,
+                                    "reply": res.reply,
+                                    "emotion": res.emotion.value,
+                                    "route": res.route,
+                                }
+                            )
+                            continue
+                    await websocket.send_json({"type": "audio_ack", "bytes": len(pcm)})
+                    continue
+
+                if mtype == "turn":
+                    text = str(msg.get("text") or "").strip()
+                    res = intel.process_text(text)
+                    await websocket.send_json(
+                        {
+                            "type": "turn_result",
+                            "reply": res.reply,
+                            "emotion": res.emotion.value,
+                            "route": res.route,
+                        }
+                    )
+                    continue
+
+                await websocket.send_json({"type": "error", "message": f"Unknown message type '{mtype}'."})
+        except WebSocketDisconnect:
+            return
 
     app.state.auth_guard = guard
     return app

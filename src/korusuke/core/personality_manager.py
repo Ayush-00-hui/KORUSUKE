@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from korusuke.animation.engine import AnimationEngine, FaceState
+from korusuke.core.empathy import AffectiveEmpathyEngine, AffectiveGuidance
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.emotion import EmotionEngine
 from korusuke.models import Emotion, PersonalityMode
@@ -23,7 +24,17 @@ class PersonalityManager:
         self.personality = personality
         self.emotion = emotion
         self.animation = animation or AnimationEngine(initial_emotion=self.emotion.current)
+        self.empathy = AffectiveEmpathyEngine()
+        self.last_guidance: AffectiveGuidance | None = None
         self._bus = event_bus
+
+    def adapt_to_user_turn(self, text: str, *, vocal_rms: float = 0.0, speech_duration_s: float = 0.0) -> AffectiveGuidance:
+        g = self.empathy.analyze_turn(text, vocal_rms=vocal_rms, speech_duration_s=speech_duration_s)
+        self.last_guidance = g
+        if g.recommended_emotion != Emotion.IDLE:
+            self.emotion.set_emotion(g.recommended_emotion, duration_seconds=6.0, manual=False)
+            self.animation.set_emotion(self.emotion.current)
+        return g
 
     def set_expression(self, emotion: Emotion | str, manual: bool = True) -> Emotion:
         emo = self.emotion.set_emotion(emotion, manual=manual)

@@ -541,6 +541,31 @@ class SlashCommandDispatcher:
                 f"  - REASONING/ACTION  -> {deep_s.model} [{deep_s.tier.value}] ({deep_s.reason})"
             )
 
+        if cmd == "/user":
+            users = getattr(self._mem_svc, "users", None)
+            if users is None:
+                return _reply("Multi-user session manager not initialized.", Emotion.CONCERNED)
+            tokens = arg.split(maxsplit=2) if arg else ["status"]
+            sub = tokens[0].lower()
+            if sub == "status":
+                ap = users.active_profile
+                profs = ", ".join(f"{p.user_id}({p.role.value})" for p in users.list_profiles())
+                return _reply(
+                    f"Active user: {ap.display_name} [{ap.role.value}] | pc={self._perms.profile.value.upper()} | "
+                    f"namespace={users.memory_namespace} | profiles={profs}"
+                )
+            if sub in {"owner", "guest"}:
+                ok_u, msg_u = users.switch_user(sub, tool_registry=self._perms.tool_registry)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            if sub == "switch" and len(tokens) >= 2:
+                ok_u, msg_u = users.switch_user(tokens[1], tool_registry=self._perms.tool_registry)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            if sub == "add" and len(tokens) >= 2:
+                role = tokens[2] if len(tokens) >= 3 else "guest"
+                ok_u, msg_u = users.add_profile(tokens[1], role=role)
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            return _reply("Usage: /user [status | owner | guest | switch <id> | add <id> [guest|owner]]")
+
         if cmd == "/sleep":
             self._perc.speech_output.stop()
             self._pers_mgr.set_expression(Emotion.SLEEPING, manual=True)
