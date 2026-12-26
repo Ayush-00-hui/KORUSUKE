@@ -91,6 +91,20 @@ class OllamaProvider(AIProvider):
         except httpx.HTTPError:
             return []
 
+    def unload_model(self, model_name: str = "") -> tuple[bool, str]:
+        target = (model_name or self.model).strip()
+        if not target:
+            return False, "No model specified to unload."
+        try:
+            resp = self._client.post(
+                f"{self.base_url}/api/chat",
+                json={"model": target, "messages": [], "keep_alive": 0, "stream": False},
+            )
+            resp.raise_for_status()
+            return True, f"Unloaded '{target}' from GPU/RAM (keep_alive=0)."
+        except httpx.HTTPError as exc:
+            return False, f"Failed to unload '{target}': {exc}"
+
     def switch_model(self, model: str) -> tuple[bool, str]:
         target = model.strip()
         if not target:
@@ -226,8 +240,9 @@ class OllamaProvider(AIProvider):
 
     def _generate_sync(self, context: AIContext) -> AIResponse:
         use_native_tools = bool(context.tool_schemas and context.allow_tools)
+        target_model = context.model_override.strip() or self.model
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": target_model,
             "messages": self._build_messages(context),
             "stream": False,
             "keep_alive": self.keep_alive,
@@ -259,7 +274,7 @@ class OllamaProvider(AIProvider):
             raw_content,
             provider_name=self.name,
             latency_ms=latency_ms,
-            model_used=self.model,
+            model_used=target_model,
             ttft_ms=latency_ms,
             tokens_per_second=tps,
             eval_count=eval_count,
@@ -303,8 +318,9 @@ class OllamaProvider(AIProvider):
             self._active_cancel = ev
 
         use_native_tools = bool(context.tool_schemas and context.allow_tools)
+        target_model = context.model_override.strip() or self.model
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": target_model,
             "messages": self._build_messages(context),
             "stream": True,
             "keep_alive": self.keep_alive,
@@ -393,7 +409,7 @@ class OllamaProvider(AIProvider):
             raw_content,
             provider_name=self.name,
             latency_ms=latency_ms,
-            model_used=self.model,
+            model_used=target_model,
             ttft_ms=ttft_ms or latency_ms,
             tokens_per_second=tps,
             eval_count=eval_count,

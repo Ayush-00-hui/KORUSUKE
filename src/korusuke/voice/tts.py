@@ -348,6 +348,7 @@ class KokoroTTS(SpeechOutputInterface):
 
         self._on_start: SpeechCallback | None = None
         self._on_end: SpeechCallback | None = None
+        self._on_audio_frame = None
         self.last_synth_ms: float = 0.0
 
     def is_available(self) -> bool:
@@ -389,6 +390,10 @@ class KokoroTTS(SpeechOutputInterface):
         with self._lock:
             self._on_start = on_start
             self._on_end = on_end
+
+    def set_audio_frame_callback(self, on_audio_frame=None) -> None:
+        with self._lock:
+            self._on_audio_frame = on_audio_frame
 
     def set_muted(self, muted: bool) -> None:
         with self._lock:
@@ -726,11 +731,17 @@ class KokoroTTS(SpeechOutputInterface):
                 import sounddevice as sd
 
                 block = 1024  # ~42 ms at 24 kHz -> sub-45ms interrupt response
+                on_frame = self._on_audio_frame
                 with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
                     for i in range(0, scaled.size, block):
                         if seq != self._cancel_seq or self._muted:
                             return
                         chunk = scaled[i : i + block]
+                        if on_frame is not None:
+                            try:
+                                on_frame(chunk, sr)
+                            except Exception:
+                                pass
                         stream.write(chunk.reshape(-1, 1))
                 return
             except Exception as exc:
@@ -852,6 +863,10 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
         with self._lock:
             self._on_start = on_start
             self._on_end = on_end
+
+    def set_audio_frame_callback(self, on_audio_frame=None) -> None:
+        with self._lock:
+            self._on_audio_frame = on_audio_frame
 
     def set_muted(self, muted: bool) -> None:
         with self._lock:
@@ -1199,6 +1214,10 @@ class WindowsSapiTTS(SpeechOutputInterface):
         with self._lock:
             self._on_start = on_start
             self._on_end = on_end
+
+    def set_audio_frame_callback(self, on_audio_frame=None) -> None:
+        with self._lock:
+            self._on_audio_frame = on_audio_frame
 
     def set_muted(self, muted: bool) -> None:
         with self._lock:

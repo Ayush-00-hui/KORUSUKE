@@ -51,6 +51,7 @@ class AIContext:
     tools_description: str = ""
     tool_schemas: list[dict[str, Any]] = field(default_factory=list)
     allow_tools: bool = True
+    model_override: str = ""
     on_token: TokenCallback | None = None
     cancel_event: threading.Event | None = None
 

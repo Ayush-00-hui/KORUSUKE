@@ -11,14 +11,18 @@ import time
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from korusuke.agent.app_manager import DesktopAppManager
+from korusuke.agent.browser_dom import BrowserDOMController
 from korusuke.agent.file_assistant import ScopedFileAssistant
 from korusuke.agent.pc_policy import PermissionProfile, is_tool_permitted
 from korusuke.agent.schemas import AgentCommandName
 from korusuke.agent.uia_controller import WindowsUIAController
 from korusuke.comms.engine import CommunicationEngine
+
+if TYPE_CHECKING:
+    from korusuke.core.vision import VisionService
 from korusuke.memory import MemoryManager
 from korusuke.models import PermissionLevel, TaskCommand, TaskName, TaskResult, ToolCallProposal
 from korusuke.privacy import PrivacyGuard
@@ -83,6 +87,8 @@ class ToolRegistry:
         disabled_tools: set[str] | None = None,
         emergency_check: Callable[[], bool] | None = None,
         mcp_host: Any = None,
+        browser_dom: BrowserDOMController | None = None,
+        vision_service: VisionService | None = None,
     ) -> None:
         self.tasks = tasks
         self.memory = memory
@@ -102,6 +108,13 @@ class ToolRegistry:
         self.disabled_tools: set[str] = {t.lower() for t in (disabled_tools or set())}
         self._emergency_check = emergency_check or (lambda: False)
         self._mcp_host = mcp_host
+        self._browser_dom = browser_dom or BrowserDOMController()
+        if vision_service is None:
+            from korusuke.core.vision import VisionService as _VisionService
+
+            self._vision = _VisionService()
+        else:
+            self._vision = vision_service
         self._session_id = uuid.uuid4().hex[:10]
         self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
         self._consumed_pc_ids: set[str] = set()
@@ -114,7 +127,8 @@ class ToolRegistry:
             ToolSpec("system_status", "Read CPU, RAM, GPU, battery, storage stats", '{"metric":"all|cpu|ram|gpu|disk|battery"}', PermissionLevel.READ_ONLY),
             ToolSpec("web_search", "Search live web for current info", '{"query":"...","max_results":5}', PermissionLevel.READ_ONLY),
             ToolSpec("open_url", "Open public http/https URL in browser", '{"url":"https://..."}', PermissionLevel.LOW_RISK),
-            ToolSpec("browser_action", "Open specific browser (brave/chrome/edge), search Google, YouTube, or open site", '{"action":"search|youtube|open_site","query":"...","browser":"brave|chrome|edge|default","same_tab":false}', PermissionLevel.LOW_RISK),
+            ToolSpec("browser_action", "Open specific browser (brave/chrome/edge), search Google/YouTube, read_page, verify_dom, youtube_play, or click", '{"action":"search|youtube|open_site|read_page|dom_search|youtube_play|verify_dom|click","query":"...","url":"https://...","target":"...","browser":"brave|chrome|edge|default","same_tab":false}', PermissionLevel.LOW_RISK),
+            ToolSpec("vision_inspect", "Opt-in only on-demand screen inspection via local VLM/OCR (disabled by default)", '{"prompt":"Describe visible screen content"}', PermissionLevel.READ_ONLY),
             ToolSpec("open_app", f"Open configured app ({apps})", '{"app":"calculator|notepad|explorer"}', PermissionLevel.LOW_RISK),
             ToolSpec("open_discovered_app", "Open any discovered approved Windows/Store app", '{"app":"discord|chrome|brave|spotify|whatsapp|steam|..."}', PermissionLevel.LOW_RISK),
             ToolSpec("wait_for_app", "Wait until an application window becomes ready", '{"app":"brave|spotify|chrome|...","timeout_seconds":6.0}', PermissionLevel.READ_ONLY),
@@ -339,6 +353,7 @@ class ToolRegistry:
             "uia_type": lambda a, s, c: self._exec_uia_action({**a, "action": "type"}, s, user_confirmed=c),
             "uia_scroll": lambda a, s, c: self._exec_uia_action({**a, "action": "scroll"}, s, user_confirmed=c),
             "browser_action": lambda a, s, c: self._exec_browser_action(a),
+            "vision_inspect": lambda a, s, c: self._exec_vision_inspect(a),
             "spotify_control": lambda a, s, c: self._spotify.execute(a),
             "wait_for_app": lambda a, s, c: self._exec_wait_for_app(a),
             "verify_window": lambda a, s, c: self._exec_verify_window(a),
@@ -409,12 +424,98 @@ class ToolRegistry:
             return TaskResult(ok=False, task="open_url", status="rejected", permission=PermissionLevel.LOW_RISK, message=str(clean_or_err))
         return self.open_url.execute(clean_or_err)  # type: ignore[arg-type]
 
+    def _exec_vision_inspect(self, args: dict[str, Any]) -> TaskResult:
+        prompt = str(args.get("prompt") or "Describe what is visible on screen clearly.").strip()
+        obs = self._vision.inspect_screen_on_demand(prompt=prompt)
+        if not obs.ok:
+            return TaskResult(
+                ok=False,
+                task="vision_inspect",
+                status="rejected",
+                permission=PermissionLevel.READ_ONLY,
+                message=obs.error or "Vision inspection blocked by policy.",
+            )
+        return TaskResult(
+            ok=True,
+            task="vision_inspect",
+            status="executed",
+            permission=PermissionLevel.READ_ONLY,
+            message=obs.description,
+            data={"modality": obs.modality, "image_path": obs.image_path, "untrusted_perceptual_only": obs.untrusted_perceptual_only},
+        )
+
     def _exec_browser_action(self, args: dict[str, Any]) -> TaskResult:
         act = str(args.get("action") or "search").strip().lower()
         query = str(args.get("query") or "").strip()
         url = str(args.get("url") or "").strip()
         browser = str(args.get("browser") or "").strip().lower()
         same_tab = bool(args.get("same_tab", False))
+        headless = bool(args.get("headless", True))
+
+        if act in {"read_page", "dom_search", "youtube_play", "click", "verify_dom"}:
+            if not self._browser_dom.is_available():
+                return TaskResult(
+                    ok=False,
+                    task="browser_action",
+                    status="failed",
+                    message="Playwright DOM automation requires the 'playwright' package.",
+                )
+            if act == "youtube_play":
+                dom_res = self._browser_dom.youtube_top_result(
+                    query,
+                    browser=browser or "auto",
+                    headless=headless,
+                    click_first=bool(args.get("click_first", True)),
+                )
+                msg = (
+                    f"YouTube DOM verified: '{dom_res.get('top_title')}' ({dom_res.get('top_url')})."
+                    if dom_res.get("ok")
+                    else str(dom_res.get("error") or "YouTube DOM action failed.")
+                )
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+            if act == "click":
+                dom_res = self._browser_dom.click_element(
+                    url,
+                    str(args.get("target") or query),
+                    browser=browser or "auto",
+                    headless=headless,
+                )
+                msg = (
+                    f"Clicked '{dom_res.get('clicked')}' -> {dom_res.get('title') or dom_res.get('url')}."
+                    if dom_res.get("ok")
+                    else str(dom_res.get("error") or "DOM click failed.")
+                )
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+            if act == "dom_search":
+                search_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}" if query else "https://www.google.com"
+                dom_res = self._browser_dom.read_page(search_url, browser=browser or "auto", headless=headless)
+                msg = (
+                    f"DOM search '{dom_res.get('title')}': {dom_res.get('text_excerpt', '')[:240]}"
+                    if dom_res.get("ok")
+                    else str(dom_res.get("error") or "DOM search failed.")
+                )
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+            if act == "verify_dom":
+                dom_res = self._browser_dom.verify_dom(
+                    url,
+                    expected_text=str(args.get("expected_text") or query),
+                    browser=browser or "auto",
+                    headless=headless,
+                )
+                msg = (
+                    f"Verified DOM '{dom_res.get('title')}' ({dom_res.get('url')})."
+                    if dom_res.get("ok")
+                    else str(dom_res.get("error") or "DOM verification failed.")
+                )
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+            # read_page
+            dom_res = self._browser_dom.read_page(url, browser=browser or "auto", headless=headless)
+            msg = (
+                f"Page '{dom_res.get('title')}': {dom_res.get('text_excerpt', '')[:260]}"
+                if dom_res.get("ok")
+                else str(dom_res.get("error") or "Page read failed.")
+            )
+            return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
 
         if act == "youtube":
             target = (

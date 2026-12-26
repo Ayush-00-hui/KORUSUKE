@@ -513,6 +513,34 @@ class SlashCommandDispatcher:
                 lines.append(f"  - {name} ({size}): {note}")
             return _reply("\n".join(lines))
 
+        if cmd == "/vram":
+            from korusuke.ai.model_manager import VRAMOrchestrator
+
+            vo = VRAMOrchestrator()
+            prov = self._get_provider()
+            if arg.lower().startswith("unload"):
+                target_m = arg[6:].strip()
+                if hasattr(prov, "unload_model"):
+                    ok_u, msg_u = prov.unload_model(target_m)  # type: ignore[attr-defined]
+                    return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+                return _reply("Active provider does not support GPU model unloading.", Emotion.CONCERNED)
+            return _reply(vo.format_status(prov, performance_mode=self._cfg_mgr.config.robot.performance_mode))
+
+        if cmd == "/tier":
+            from korusuke.ai.model_manager import TieredModelRouter
+
+            prov = self._get_provider()
+            installed = prov.list_models() if hasattr(prov, "list_models") else []  # type: ignore[attr-defined]
+            tr = TieredModelRouter()
+            base_m = str(getattr(prov, "model", self._get_provider_name()))
+            fast_s = tr.select_model("conversation", installed_models=installed, default_model=base_m)
+            deep_s = tr.select_model("reasoning", installed_models=installed, default_model=base_m)
+            return _reply(
+                f"Tiered Routing (installed={len(installed)}):\n"
+                f"  - FAST/CONVERSATION -> {fast_s.model} [{fast_s.tier.value}] ({fast_s.reason})\n"
+                f"  - REASONING/ACTION  -> {deep_s.model} [{deep_s.tier.value}] ({deep_s.reason})"
+            )
+
         if cmd == "/sleep":
             self._perc.speech_output.stop()
             self._pers_mgr.set_expression(Emotion.SLEEPING, manual=True)

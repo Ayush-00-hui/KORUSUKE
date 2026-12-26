@@ -11,14 +11,16 @@ from korusuke.config import ConfigManager
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.emotion import EmotionEngine
 from korusuke.models import Emotion, TurnResult
+from korusuke.voice.aec import AcousticEchoCanceller
 from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
 from korusuke.voice.listener import ContinuousVoiceListener
 from korusuke.voice.state_machine import VoiceInteractionFSM
 from korusuke.voice.stt import PushToTalkVoiceInput, create_stt_backend
 from korusuke.voice.tts import create_tts_backend
-from korusuke.voice.vad import VoiceActivityDetector
+from korusuke.voice.vad import SemanticTurnDetector, VoiceActivityDetector
 from korusuke.voice.wakeword import (
     NullWakeWordBackend,
+    OpenWakeWordBackend,
     TranscriptWakeWordDetector,
     WakeWordBackend,
     WindowsGrammarWakeWordBackend,
@@ -55,43 +57,70 @@ class PerceptionManager:
         self._state_lock = threading.RLock()
         self._ptt_thread: threading.Thread | None = None
 
+        self.aec = AcousticEchoCanceller(
+            sample_rate=cfg.voice.stt_sample_rate,
+            barge_in_threshold=cfg.voice.barge_in_threshold,
+        )
         self.voice_input: VoiceInputInterface = voice_input or create_stt_backend(cfg.voice)
         self.speech_output: SpeechOutputInterface = speech_output or create_tts_backend(cfg.voice)
         self.speech_output.set_callbacks(
             on_start=self._on_speech_start,
             on_end=self._on_speech_end,
         )
+        self.speech_output.set_audio_frame_callback(self._on_tts_audio_frame)
 
         self.voice_fsm = VoiceInteractionFSM(
             conversation_timeout_seconds=cfg.voice.conversation_timeout_seconds,
             continuous_mode=cfg.voice.continuous_mode,
         )
+        self.semantic_turn = SemanticTurnDetector(enabled=cfg.voice.smart_endpointing)
         self.vad = VoiceActivityDetector(
             sensitivity=cfg.voice.vad_sensitivity,
             end_silence_seconds=cfg.voice.stt_end_silence_seconds,
             max_utterance_seconds=cfg.voice.stt_max_seconds,
+            semantic_turn=self.semantic_turn,
         )
         self.wake_detector = TranscriptWakeWordDetector(
             wake_phrase=cfg.voice.wake_phrase,
             sensitivity=cfg.voice.wake_sensitivity,
             cooldown_seconds=cfg.voice.wake_cooldown_seconds,
         )
-        self.wake_backend: WakeWordBackend = (
-            WindowsGrammarWakeWordBackend(
-                wake_phrase=cfg.voice.wake_phrase,
-                sensitivity=cfg.voice.wake_sensitivity,
-                cooldown_seconds=cfg.voice.wake_cooldown_seconds,
-                silence_rms=cfg.voice.stt_silence_rms,
-            )
-            if cfg.voice.wake_word_enabled
-            else NullWakeWordBackend()
-        )
+        self.wake_backend: WakeWordBackend = self._build_wake_backend()
 
         self.voice_listener: ContinuousVoiceListener | None = None
         if start_listener and isinstance(self.voice_input, PushToTalkVoiceInput):
             self.voice_listener = self._build_listener()
             if (cfg.voice.wake_word_enabled or cfg.voice.continuous_mode) and not cfg.voice.stt_muted:
                 self.voice_listener.start()
+
+    def _build_wake_backend(self) -> WakeWordBackend:
+        vs = self._cfg_mgr.config.voice
+        if not vs.wake_word_enabled or vs.wake_backend == "null":
+            return NullWakeWordBackend()
+        mode = (vs.wake_backend or "auto").strip().lower()
+        if mode in {"openwakeword", "auto"}:
+            oww = OpenWakeWordBackend(
+                wake_phrase=vs.wake_phrase,
+                sensitivity=vs.wake_sensitivity,
+                cooldown_seconds=vs.wake_cooldown_seconds,
+            )
+            if oww.is_available() or mode == "openwakeword":
+                return oww
+        return WindowsGrammarWakeWordBackend(
+            wake_phrase=vs.wake_phrase,
+            sensitivity=vs.wake_sensitivity,
+            cooldown_seconds=vs.wake_cooldown_seconds,
+            silence_rms=vs.stt_silence_rms,
+        )
+
+    def _on_tts_audio_frame(self, chunk, sr: int) -> None:
+        self.aec.feed_reference(chunk, sr)
+
+    def _on_barge_in(self) -> None:
+        self.interrupt_speech()
+        self._echo_guard_until = 0.0
+        self._emotion.wake()
+        self._emotion.set_emotion(Emotion.LISTENING, duration_seconds=6.0)
 
     def _build_listener(self) -> ContinuousVoiceListener:
         assert isinstance(self.voice_input, PushToTalkVoiceInput)
@@ -106,6 +135,9 @@ class PerceptionManager:
             on_wake=self._on_continuous_wake,
             on_bare_wake=self._on_continuous_bare_wake,
             sample_rate=self._cfg_mgr.config.voice.stt_sample_rate,
+            aec=self.aec,
+            full_duplex_barge_in=self._cfg_mgr.config.voice.full_duplex_barge_in,
+            on_barge_in=self._on_barge_in,
         )
 
     @property
@@ -130,6 +162,7 @@ class PerceptionManager:
     def _on_speech_end(self) -> None:
         self._emotion.touch()
         self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
+        self.aec.reset()
         self.voice_fsm.on_finished_speaking()
         if self._bus:
             self._bus.publish(EventTopics.SPEECH_ENDED, {}, source="perception")
@@ -195,6 +228,7 @@ class PerceptionManager:
         self.speech_output.stop()
         new_tts = create_tts_backend(vs)
         new_tts.set_callbacks(on_start=self._on_speech_start, on_end=self._on_speech_end)
+        new_tts.set_audio_frame_callback(self._on_tts_audio_frame)
         self.speech_output = new_tts
         return new_tts
 

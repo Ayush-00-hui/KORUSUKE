@@ -168,6 +168,10 @@ class SpeechOutputInterface(ABC):
     ) -> None:
         pass
 
+    def set_audio_frame_callback(self, on_audio_frame: Callable | None = None) -> None:
+        """Optional callback receiving `(float32_samples, sample_rate)` during playback for AEC."""
+        pass
+
     def status_message(self) -> str:
         return f"{self.name}: available={self.is_available()}"
 

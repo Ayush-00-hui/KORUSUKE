@@ -152,6 +152,7 @@ class ConversationEngine:
         on_tool_progress: Callable[[str], None] | None = None,
         on_tool_phase: Callable[[], None] | None = None,
         allow_tools: bool = True,
+        model_override: str = "",
     ) -> TurnResult:
         raw_input = user_text.strip()
         if not raw_input:
@@ -242,6 +243,7 @@ class ConversationEngine:
             tools_description=tools_desc,
             tool_schemas=tool_schemas,
             allow_tools=allow_tools,
+            model_override=model_override,
             on_token=on_token,
             cancel_event=cancel_event,
         )

@@ -1,7 +1,7 @@
 # KORUSUKE Development Status
 
 Updated: 2026-12-26
-Active Branch: `feat/phase-4-1-memory-skills-mcp`
+Active Branch: `feat/phase-4-0-realtime-voice-browser-vlm`
 
 ## Completed Phases
 | Phase | Scope | Status | Primary Branch / Report |
@@ -17,6 +17,7 @@ Active Branch: `feat/phase-4-1-memory-skills-mcp`
 | **Final Gate** | **Section 27–28: v1→v2 Migration Gate, `.github/workflows/ci.yml`, `COGNITIVE_ARCHITECTURE.md`, `SECURITY_AUDIT.md`, `FUTURE_FINE_TUNING_PLAN.md`, Implementation & Evaluation Reports** | **Complete** | `feat/phase-3-0-cognitive-intelligence` (`docs/PHASE_3_0_EVALUATION_REPORT.md`) |
 | **Phase 3.4** | **Multi-Step Agentic Brain Upgrade: Clause-aware GoalPlanner, Verified Browser/Spotify Workflows, Session Working Memory, 588-Command Dev/Held-Out Eval (100% Held-Out Intent/Plan), Live Windows & RTX 5070 Benchmarks** | **Complete** | `main` / `feat/phase-3-4-agentic-brain` (`docs/PHASE_3_4_REPORT.md`) |
 | **Phase 4.1** | **Next-Gen Cognitive Memory, Skill Learning & MCP Ecosystem: CPU `all-MiniLM-L6-v2` + BM25 RRF Hybrid RAG, Bi-Temporal Knowledge Graph, Sleep Consolidation, Procedural Skill Store, Reflection Engine, Sandboxed MCP Host (`stdio`/`http`)** | **Complete** | `feat/phase-4-1-memory-skills-mcp` (`docs/PHASE_4_1_REPORT.md`) |
+| **Phase 4.0** | **Real-Time Voice, Full-Duplex Audio, Playwright Browser DOM, Screen VLM Fallback & RTX 5070 VRAM Orchestrator: NLMS Software AEC & Barge-In, OpenWakeWord Backend, Semantic Turn-End VAD, Playwright `BrowserDOMController`, Opt-In Ollama VLM / PIL Screen Inspection, `TieredModelRouter` & `/vram` `/tier` Orchestration** | **Complete** | `feat/phase-4-0-realtime-voice-browser-vlm` (`docs/PHASE_4_0_REPORT.md`) |
 
 ## Next Action Required
-- User review of branch `feat/phase-4-1-memory-skills-mcp` (`docs/PHASE_4_1_REPORT.md`), then merge/push or proceed to Phase 4.0 / Phase 4.2.
+- User review of branch `feat/phase-4-0-realtime-voice-browser-vlm` (`docs/PHASE_4_0_REPORT.md`) before merging/pushing or proceeding to Phase 4.2.

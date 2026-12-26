@@ -68,6 +68,7 @@ STANDARD_TOOLS: frozenset[str] = BASIC_TOOLS | frozenset(
         "compose_whatsapp",
         "delete_reminder",
         "reset_memory",
+        "vision_inspect",
     }
 )
 

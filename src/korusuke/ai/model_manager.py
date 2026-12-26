@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from enum import Enum
+from typing import Any, Iterable
 
+from korusuke.hardware import PerformanceMode, detect_gpu
 from korusuke.models import ChatMessage
 
 
@@ -154,3 +157,227 @@ def select_best_model_for_vram(
         if p.name.lower() == preferred_baseline.lower():
             return p
     return fitting[0]
+
+
+class ModelTier(str, Enum):
+    """Logical model routing tiers matched to request complexity and VRAM budget."""
+
+    FAST = "fast"
+    BALANCED = "balanced"
+    DEEP = "deep"
+    VISION = "vision"
+
+
+@dataclass(frozen=True)
+class TierSelection:
+    """Result returned by `TieredModelRouter.select_model`."""
+
+    model: str
+    tier: ModelTier
+    reason: str
+    switched: bool = False
+
+
+class TieredModelRouter:
+    """Selects fast compact local models for simple turns and deep models for planning/reasoning.
+
+    Never auto-downloads models; cleanly falls back to `default_model` if a tier isn't pulled.
+    """
+
+    FAST_CANDIDATES: tuple[str, ...] = (
+        "qwen2.5:1.5b-instruct-q4_K_M",
+        "qwen2.5:3b-instruct-q4_K_M",
+        "llama3.2:3b",
+        "llama3.2:1b",
+        "gemma2:2b",
+        "phi3:mini",
+    )
+    DEEP_CANDIDATES: tuple[str, ...] = (
+        "qwen2.5:7b-instruct-q4_K_M",
+        "qwen2.5:7b",
+        "llama3.1:8b",
+        "mistral:7b",
+    )
+    VISION_CANDIDATES: tuple[str, ...] = (
+        "qwen2.5vl",
+        "qwen2-vl",
+        "moondream",
+        "llava",
+        "llama3.2-vision",
+        "minicpm-v",
+    )
+
+    @staticmethod
+    def _match_installed(candidates: tuple[str, ...], installed_models: Iterable[str]) -> str | None:
+        installed = [m.strip() for m in installed_models if m and m.strip()]
+        low_map = {m.lower(): m for m in installed}
+        for c in candidates:
+            cl = c.lower()
+            if cl in low_map:
+                return low_map[cl]
+            prefix = cl.split(":")[0]
+            for il, orig in low_map.items():
+                if il == prefix or il.startswith(prefix + ":"):
+                    if ":1.5b" in cl and ":1.5b" not in il:
+                        continue
+                    if ":3b" in cl and ":3b" not in il:
+                        continue
+                    if ":7b" in cl and ":7b" not in il:
+                        continue
+                    return orig
+        return None
+
+    def select_model(
+        self,
+        cognitive_mode: str,
+        *,
+        installed_models: Iterable[str],
+        default_model: str,
+        has_tools: bool = False,
+        requires_vision: bool = False,
+    ) -> TierSelection:
+        installed = [m.strip() for m in installed_models if m and m.strip()]
+        mode = (cognitive_mode or "").strip().lower()
+
+        if requires_vision:
+            vlm = self._match_installed(self.VISION_CANDIDATES, installed)
+            if vlm:
+                return TierSelection(model=vlm, tier=ModelTier.VISION, reason="vision model matched", switched=(vlm != default_model))
+            return TierSelection(model=default_model, tier=ModelTier.DEEP, reason="no local VLM pulled; baseline retained")
+
+        if mode in {"fast", "conversation"} and not has_tools:
+            fast = self._match_installed(self.FAST_CANDIDATES, installed)
+            if fast:
+                return TierSelection(
+                    model=fast,
+                    tier=ModelTier.FAST,
+                    reason=f"lightweight '{fast}' selected for {mode} turn",
+                    switched=(fast != default_model),
+                )
+            return TierSelection(
+                model=default_model,
+                tier=ModelTier.BALANCED,
+                reason="fast-tier model not pulled locally; using baseline",
+                switched=False,
+            )
+
+        deep = self._match_installed(self.DEEP_CANDIDATES, installed) or default_model
+        return TierSelection(
+            model=deep,
+            tier=ModelTier.DEEP,
+            reason=f"deep model '{deep}' selected for {mode or 'reasoning'} turn",
+            switched=(deep != default_model),
+        )
+
+
+@dataclass(frozen=True)
+class VRAMBudgetSnapshot:
+    """Live RTX/GPU memory budget combined with currently loaded Ollama models."""
+
+    gpu_name: str
+    total_vram_mb: int
+    free_vram_mb: int
+    used_vram_mb: int
+    speech_headroom_mb: int
+    running_models: list[dict[str, object]] = field(default_factory=list)
+
+
+class VRAMOrchestrator:
+    """Actively monitors GPU VRAM budget and evicts idle Ollama models before OOM/shared-RAM spill."""
+
+    _PARAM_RE = re.compile(r":(\d+(?:\.\d+)?)b\b", re.IGNORECASE)
+
+    def __init__(
+        self,
+        *,
+        safety_margin_mb: int = 450,
+        speech_headroom_mb: int = 750,
+        gpu_detector=detect_gpu,
+    ) -> None:
+        self.safety_margin_mb = max(128, int(safety_margin_mb))
+        self.speech_headroom_mb = max(0, int(speech_headroom_mb))
+        self._detect_gpu = gpu_detector
+
+    def estimate_model_vram_mb(self, model_name: str) -> int:
+        low = (model_name or "").strip().lower()
+        for prof in DEFAULT_MODEL_PROFILES:
+            if prof.name.lower() == low:
+                return prof.approx_vram_mb
+        m = self._PARAM_RE.search(low)
+        if m:
+            params_b = float(m.group(1))
+            return max(700, int(round(params_b * 720)))
+        return 4800
+
+    def snapshot(self, provider: object | None = None, *, performance_mode: PerformanceMode = PerformanceMode.BALANCED) -> VRAMBudgetSnapshot:
+        gpu = self._detect_gpu()
+        running: list[dict[str, object]] = []
+        if provider is not None and hasattr(provider, "list_running_models"):
+            try:
+                running = list(provider.list_running_models())  # type: ignore[attr-defined]
+            except Exception:
+                running = []
+
+        total_mb = int(gpu.vram_total_mb) if (gpu and gpu.vram_total_mb) else 0
+        free_mb = int(gpu.vram_free_mb) if (gpu and gpu.vram_free_mb is not None) else 0
+        used_mb = max(0, total_mb - free_mb) if total_mb > 0 else 0
+        headroom = 0 if performance_mode == PerformanceMode.ECO else self.speech_headroom_mb
+        return VRAMBudgetSnapshot(
+            gpu_name=gpu.name if gpu else "CPU / Integrated",
+            total_vram_mb=total_mb,
+            free_vram_mb=free_mb,
+            used_vram_mb=used_mb,
+            speech_headroom_mb=headroom,
+            running_models=running,
+        )
+
+    def ensure_fit(
+        self,
+        provider: object,
+        target_model: str,
+        *,
+        performance_mode: PerformanceMode = PerformanceMode.BALANCED,
+        auto_unload: bool = True,
+    ) -> tuple[bool, list[str], str]:
+        """Verify `target_model` fits inside active VRAM budget; unload idle other Ollama models if needed."""
+        snap = self.snapshot(provider, performance_mode=performance_mode)
+        running_names = [str(m.get("name") or m.get("model") or "").strip() for m in snap.running_models]
+        running_names = [n for n in running_names if n]
+        if target_model in running_names:
+            return True, [], f"'{target_model}' already resident in VRAM ({snap.free_vram_mb} MiB free)."
+
+        req_mb = self.estimate_model_vram_mb(target_model)
+        needed = req_mb + self.safety_margin_mb + (snap.speech_headroom_mb if snap.total_vram_mb > 0 else 0)
+        unloaded: list[str] = []
+
+        if snap.total_vram_mb > 0 and snap.free_vram_mb < needed and auto_unload and hasattr(provider, "unload_model"):
+            for loaded in running_names:
+                if loaded.lower() == target_model.lower():
+                    continue
+                ok_u, _ = provider.unload_model(loaded)  # type: ignore[attr-defined]
+                if ok_u:
+                    unloaded.append(loaded)
+
+        post = self.snapshot(provider, performance_mode=performance_mode) if unloaded else snap
+        if post.total_vram_mb > 0 and post.free_vram_mb < (req_mb + self.safety_margin_mb):
+            return (
+                False,
+                unloaded,
+                f"Tight VRAM for '{target_model}' (~{req_mb} MiB est vs {post.free_vram_mb} MiB free on {post.gpu_name}).",
+            )
+        ev_note = f" Unloaded idle: {', '.join(unloaded)}." if unloaded else ""
+        return True, unloaded, f"'{target_model}' fits safely (~{req_mb} MiB est, {post.free_vram_mb} MiB free).{ev_note}"
+
+    def format_status(self, provider: object | None = None, *, performance_mode: PerformanceMode = PerformanceMode.BALANCED) -> str:
+        snap = self.snapshot(provider, performance_mode=performance_mode)
+        loaded_str = ", ".join(
+            f"{m.get('name', m.get('model', '?'))} ({round(float(m.get('size_vram', 0) or 0) / (1024 * 1024))} MiB)"
+            for m in snap.running_models
+        ) or "none"
+        if snap.total_vram_mb <= 0:
+            return f"GPU: {snap.gpu_name} | Loaded Ollama models: {loaded_str}"
+        return (
+            f"GPU: {snap.gpu_name} | VRAM: {snap.used_vram_mb}/{snap.total_vram_mb} MiB used "
+            f"({snap.free_vram_mb} MiB free, speech reserve {snap.speech_headroom_mb} MiB) | "
+            f"Loaded Ollama models: {loaded_str}"
+        )

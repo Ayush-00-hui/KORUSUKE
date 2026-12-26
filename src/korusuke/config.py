@@ -195,6 +195,10 @@ class VoiceSettings(BaseModel):
     vad_sensitivity: float = Field(default=0.6, ge=0.0, le=1.0)
     echo_guard_seconds: float = Field(default=0.55, ge=0.0, le=3.0)
     half_duplex_echo_guard: bool = True
+    full_duplex_barge_in: bool = False
+    barge_in_threshold: float = Field(default=0.032, ge=0.01, le=0.25)
+    smart_endpointing: bool = True
+    wake_backend: str = "auto"  # auto | grammar | openwakeword | transcript | null
     # Wake word & continuous conversation
     wake_word_enabled: bool = False
     wake_phrase: str = "hey korusuke"

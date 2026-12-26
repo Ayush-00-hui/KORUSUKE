@@ -8,6 +8,7 @@ import threading
 from typing import Callable
 
 from korusuke.ai.base import TokenCallback
+from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
 from korusuke.conversation import ConversationEngine
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
@@ -86,6 +87,8 @@ class HybridIntelligenceRouter:
         feedback: FeedbackManager | None = None,
         planner: GoalPlanner | None = None,
         memory_service: object | None = None,
+        tier_router: TieredModelRouter | None = None,
+        vram_orchestrator: VRAMOrchestrator | None = None,
     ) -> None:
         self.intents = intents
         self.conversation = conversation
@@ -104,7 +107,10 @@ class HybridIntelligenceRouter:
         self.feedback = feedback
         self.planner = planner
         self.memory_service = memory_service
+        self.tier_router = tier_router or TieredModelRouter()
+        self.vram_orchestrator = vram_orchestrator or VRAMOrchestrator()
         self.last_mode: CognitiveMode = CognitiveMode.FAST
+        self.last_model_tier: str = "balanced"
 
     def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
         result.mode = mode.value
@@ -713,14 +719,36 @@ class HybridIntelligenceRouter:
                 CognitiveMode.REASONING,
             )
 
-        # 5. Select Cognitive Mode for LLM Turn (CONVERSATION / REASONING / OFFLINE / ACTION)
+        # 5. Select Cognitive Mode for LLM Turn + Tiered Model / VRAM Budget Fit
         decision = select_cognitive_mode(cleaned, provider_available=True)
+        chosen_override = ""
+        prov = self.conversation.provider
+        if self.conversation.provider_name == "ollama" and hasattr(prov, "list_models"):
+            installed = []
+            try:
+                cap = prov.discover_capabilities()  # type: ignore[attr-defined]
+                installed = list(getattr(cap, "installed_models", []) or [])
+            except Exception:
+                installed = []
+            if installed:
+                tier_sel = self.tier_router.select_model(
+                    decision.mode.value,
+                    installed_models=installed,
+                    default_model=getattr(prov, "model", ""),
+                    has_tools=bool(decision.mode in {CognitiveMode.ACTION, CognitiveMode.REASONING}),
+                )
+                self.last_model_tier = tier_sel.tier.value
+                chosen_override = tier_sel.model if tier_sel.switched else ""
+                if chosen_override or getattr(prov, "model", ""):
+                    self.vram_orchestrator.ensure_fit(prov, chosen_override or getattr(prov, "model", ""))
+
         llm_res = self.conversation.process_turn(
             cleaned,
             on_token=on_token,
             cancel_event=cancel_event,
             on_tool_progress=on_progress,
             on_tool_phase=on_tool_phase,
+            model_override=chosen_override,
         )
         if llm_res.route == "fallback_mock":
             final_mode = CognitiveMode.OFFLINE

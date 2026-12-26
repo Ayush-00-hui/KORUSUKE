@@ -122,6 +122,50 @@ class AudioRingBuffer:
             self._size = 0
 
 
+_HESITATION_FILLERS = {
+    "um", "uh", "er", "erm", "hmm", "hm", "like", "so", "and", "then",
+    "or", "but", "for", "with", "to", "a", "an", "the", "matlab", "aur",
+    "ya", "toh", "wait", "actually", "basically",
+}
+
+_INCOMPLETE_START_VERBS = {
+    "open", "search", "play", "find", "launch", "start", "close",
+    "kholo", "bajao", "chalao", "dhundo", "send", "draft",
+}
+
+
+class SemanticTurnDetector:
+    """Adaptive endpoint heuristic distinguishing mid-thought hesitations from finished turns."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = bool(enabled)
+
+    def recommended_silence_seconds(
+        self,
+        base_silence_seconds: float,
+        partial_text: str = "",
+        speech_duration_seconds: float = 0.0,
+    ) -> float:
+        base = max(0.3, float(base_silence_seconds))
+        if not self.enabled:
+            return base
+        cleaned = (partial_text or "").strip()
+        if cleaned:
+            low = cleaned.lower()
+            if low.endswith(("...", ",", "-", "—")):
+                return min(3.0, round(base * 2.1, 2))
+            words = [w.strip(".,!?") for w in low.split() if w.strip(".,!?")]
+            if words:
+                last = words[-1]
+                if last in _HESITATION_FILLERS or (len(words) <= 2 and last in _INCOMPLETE_START_VERBS):
+                    return min(3.0, round(base * 2.0, 2))
+                if cleaned.endswith((".", "!", "?", "।")) and len(words) >= 2:
+                    return max(0.45, round(base * 0.85, 2))
+        if 0.05 < speech_duration_seconds < 0.45:
+            return min(2.4, round(base * 1.4, 2))
+        return base
+
+
 class VoiceActivityDetector:
     """Adaptive RMS Voice Activity Detector with noise-burst rejection and endpointing."""
 
@@ -133,6 +177,7 @@ class VoiceActivityDetector:
         max_utterance_seconds: float = 12.0,
         base_noise_floor: float = 0.005,
         clock=time.monotonic,
+        semantic_turn: SemanticTurnDetector | None = None,
     ) -> None:
         self._sensitivity = max(0.0, min(1.0, float(sensitivity)))
         self.end_silence_seconds = max(0.3, float(end_silence_seconds))
@@ -140,6 +185,8 @@ class VoiceActivityDetector:
         self.max_utterance_seconds = max(1.0, float(max_utterance_seconds))
         self._noise_floor = max(0.002, float(base_noise_floor))
         self._clock = clock
+        self._semantic_turn = semantic_turn
+        self._partial_text = ""
 
         self._speech_active = False
         self._speech_started_at: float | None = None
@@ -168,12 +215,16 @@ class VoiceActivityDetector:
         margin = 0.003 + (1.0 - self._sensitivity) * 0.015
         return max(0.008, self._noise_floor * (1.3 + (1.0 - self._sensitivity) * 1.1) + margin)
 
+    def set_partial_text(self, text: str) -> None:
+        self._partial_text = (text or "").strip()
+
     def reset(self) -> None:
         now = self._clock()
         self._speech_active = False
         self._speech_started_at = None
         self._last_voice_at = None
         self._capture_started_at = now
+        self._partial_text = ""
 
     def process_chunk(self, pcm16_chunk: bytes) -> str:
         """Process one PCM16 chunk and return event: 'silence' | 'speech' | 'endpoint' | 'timeout'."""
@@ -200,11 +251,20 @@ class VoiceActivityDetector:
 
         speech_dur = (
             (self._last_voice_at - self._speech_started_at)
-            if (self._last_voice_at and self._speech_started_at)
+            if (self._last_voice_at is not None and self._speech_started_at is not None)
             else 0.0
         )
-        silent_for = (now - self._last_voice_at) if self._last_voice_at else 0.0
-        if silent_for >= self.end_silence_seconds:
+        silent_for = (now - self._last_voice_at) if self._last_voice_at is not None else 0.0
+        effective_end = (
+            self._semantic_turn.recommended_silence_seconds(
+                self.end_silence_seconds,
+                partial_text=self._partial_text,
+                speech_duration_seconds=speech_dur,
+            )
+            if self._semantic_turn is not None
+            else self.end_silence_seconds
+        )
+        if silent_for >= effective_end:
             if speech_dur >= self.min_speech_seconds:
                 return "endpoint"
             self._speech_active = False
