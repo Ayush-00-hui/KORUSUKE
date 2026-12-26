@@ -1,17 +1,14 @@
-# Active local configuration for Korusuke Phase 2.0
 robot:
-  name: "Korusuke"
-  default_language: "auto"
+  name: Korusuke
+  default_language: auto
   idle_sleep_seconds: 120.0
   context_window: 12
-  performance_mode: "balanced"
-  hardware_profile: "auto"
-
+  performance_mode: balanced
+  hardware_profile: auto
 personality:
-  mode: "friendly"
-
+  mode: friendly
 ai:
-  provider: "ollama"
+  provider: ollama
   fallback_to_mock: true
   timeout_seconds: 60.0
   max_tokens: 512
@@ -19,33 +16,31 @@ ai:
   stream: true
   summarize_after_messages: 16
   ollama:
-    base_url: "http://127.0.0.1:11434"
-    model: "qwen2.5:7b-instruct-q4_K_M"
-    num_ctx: 4096
-    keep_alive: "5m"
+    base_url: http://127.0.0.1:11434
+    model: korusuke-hinglish:3b
+    num_ctx: 2048
+    keep_alive: 5m
     stream: true
   llamacpp:
-    base_url: "http://127.0.0.1:8080/v1"
-    model: "local-model"
+    base_url: http://127.0.0.1:8080/v1
+    model: local-model
     api_key_env: null
   remote:
-    base_url: "http://127.0.0.1:8000/v1"
-    model: "local-model"
-    api_key_env: "REMOTE_AI_API_KEY"
+    base_url: http://127.0.0.1:8000/v1
+    model: local-model
+    api_key_env: REMOTE_AI_API_KEY
   dgx_spark:
-    base_url: "http://dgx-spark.local:8000/v1"
-    model: "local-model"
-    api_key_env: "DGX_SPARK_API_KEY"
+    base_url: http://dgx-spark.local:8000/v1
+    model: local-model
+    api_key_env: DGX_SPARK_API_KEY
   cloud:
-    base_url: "https://api.openai.com/v1"
-    model: "gpt-4o-mini"
-    api_key_env: "CLOUD_AI_API_KEY"
-
+    base_url: https://api.openai.com/v1
+    model: gpt-4o-mini
+    api_key_env: CLOUD_AI_API_KEY
 memory:
-  db_path: "data/korusuke.db"
+  db_path: data/korusuke.db
   max_history_loaded: 50
   auto_summarize: true
-
 privacy:
   log_conversations: true
   require_consent_for_sensitive: true
@@ -57,22 +52,81 @@ privacy:
     remote: false
     dgx_spark: false
     cloud: false
-
 tasks:
   approved_apps:
     notepad:
-      windows: ["notepad.exe"]
-      linux: ["xdg-open"]
-      darwin: ["open", "-a", "TextEdit"]
+      windows:
+      - notepad.exe
+      linux:
+      - xdg-open
+      darwin:
+      - open
+      - -a
+      - TextEdit
     calculator:
-      windows: ["calc.exe"]
-      linux: ["gnome-calculator"]
-      darwin: ["open", "-a", "Calculator"]
+      windows:
+      - calc.exe
+      linux:
+      - gnome-calculator
+      darwin:
+      - open
+      - -a
+      - Calculator
     explorer:
-      windows: ["explorer.exe"]
-      linux: ["xdg-open", "."]
-      darwin: ["open", "."]
-
+      windows:
+      - explorer.exe
+      linux:
+      - xdg-open
+      - .
+      darwin:
+      - open
+      - .
+music:
+  enabled: true
+  directory: ''
+  volume: 70
+web:
+  enabled: true
+  provider: duckduckgo
+  max_results: 5
+  timeout_seconds: 8.0
+  allow_open_url: true
+agent:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+  token_file: ''
+  timeout_seconds: 5.0
+  max_skew_seconds: 60.0
+  rate_limit_per_min: 60
+  auto_start_local: false
+  approved_dirs: []
+  projects:
+    korusuke: .
+  permission_profile: basic
+  approved_discovered_apps: []
+  trusted_categories:
+  - system
+  - browsers
+  - editors
+  - communication
+  - media
+  - productivity
+  - projects
+  portable_apps: {}
+  disabled_tools: []
+  robot_laptop_bridge_enabled: true
+  lan_enabled: false
+  tls_cert_path: ''
+  tls_key_path: ''
+comms:
+  email_provider: offline_draft
+  whatsapp_provider: click_to_chat
+  real_email_send_enabled: false
+  gmail_token_path: ''
+  confirmation_ttl_seconds: 180.0
+productivity:
+  default_study_minutes: 45
 ui:
   width: 960
   height: 660
@@ -80,64 +134,25 @@ ui:
   show_chat_panel: true
   show_status_bar: true
   fullscreen_face_mode: false
-  window_title: "KORUSUKE — Intelligent Companion (Phase 2.0)"
+  window_title: KORUSUKE — Intelligent Companion (Phase 2.0)
   theme:
-    background: "#040608"
-    panel_bg: "#0A0F14"
-    panel_border: "#11303B"
-    cyan: "#00E5FF"
-    cyan_soft: "#007A8C"
-    text_primary: "#E6F7FA"
-    text_muted: "#6B8B94"
-    user_bubble: "#0D242C"
-    robot_bubble: "#08141A"
-
-music:
-  enabled: true
-  directory: ""
-  volume: 70
-
-web:
-  enabled: true
-  provider: "duckduckgo"
-  max_results: 5
-  timeout_seconds: 8.0
-  allow_open_url: true
-
-agent:
-  enabled: true
-  host: "127.0.0.1"
-  port: 8765
-  token_file: ""
-  timeout_seconds: 5.0
-  max_skew_seconds: 60.0
-  rate_limit_per_min: 60
-  auto_start_local: false
-  approved_dirs: []
-  projects:
-    korusuke: "."
-  lan_enabled: false
-  tls_cert_path: ""
-  tls_key_path: ""
-
-comms:
-  email_provider: "offline_draft"
-  whatsapp_provider: "click_to_chat"
-  real_email_send_enabled: false
-  gmail_token_path: ""
-  confirmation_ttl_seconds: 180.0
-
-productivity:
-  default_study_minutes: 45
-
+    background: '#040608'
+    panel_bg: '#0A0F14'
+    panel_border: '#11303B'
+    cyan: '#00E5FF'
+    cyan_soft: '#007A8C'
+    text_primary: '#E6F7FA'
+    text_muted: '#6B8B94'
+    user_bubble: '#0D242C'
+    robot_bubble: '#08141A'
 voice:
   enabled: true
-  stt_backend: "auto"
-  stt_recognizer: "auto"
-  stt_model_size: "small"
-  stt_device: "cpu"
-  stt_compute_type: "int8"
-  stt_language: "auto"
+  stt_backend: auto
+  stt_recognizer: auto
+  stt_model_size: small
+  stt_device: cpu
+  stt_compute_type: int8
+  stt_language: auto
   stt_device_index: null
   stt_muted: false
   stt_sample_rate: 16000
@@ -148,27 +163,33 @@ voice:
   vad_sensitivity: 0.6
   echo_guard_seconds: 0.55
   half_duplex_echo_guard: true
+  full_duplex_barge_in: false
+  barge_in_threshold: 0.032
+  smart_endpointing: true
+  wake_backend: auto
   wake_word_enabled: true
-  wake_phrase: "hey korusuke"
+  wake_phrase: hey korusuke
   wake_sensitivity: 0.65
   wake_cooldown_seconds: 2.5
   continuous_mode: false
   conversation_timeout_seconds: 20.0
   store_raw_audio: false
   cloud_audio_upload: false
-  tts_backend: "auto"
-  piper_model_path: ""
-  kokoro_model_path: "models/kokoro/kokoro-v1.0.onnx"
-  kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
-  tts_voice: "af_heart"
-  tts_language: "auto"
+  tts_backend: auto
+  piper_model_path: ''
+  kokoro_model_path: models/kokoro/kokoro-v1.0.onnx
+  kokoro_voices_path: models/kokoro/voices-v1.0.bin
+  tts_voice: af_heart
+  tts_language: auto
   tts_rate: 0
   tts_volume: 85
   tts_muted: false
-
 logging:
-  level: "INFO"
-  log_dir: "logs"
-  log_file: "korusuke.log"
+  level: INFO
+  log_dir: logs
+  log_file: korusuke.log
   max_bytes: 2097152
   backup_count: 3
+mcp:
+  enabled: false
+  servers: []

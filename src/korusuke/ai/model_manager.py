@@ -29,6 +29,16 @@ class ModelProfile:
 
 DEFAULT_MODEL_PROFILES: tuple[ModelProfile, ...] = (
     ModelProfile(
+        name="korusuke-hinglish:3b",
+        params_b=3.1,
+        quantization="Q8_0",
+        approx_vram_mb=3280,
+        context_cap=4096,
+        supports_native_tools=True,
+        role="balanced",
+        notes="Fine-tuned Hinglish + tool-calling Qwen2.5-3B QLoRA companion brain.",
+    ),
+    ModelProfile(
         name="qwen2.5:7b-instruct-q4_K_M",
         params_b=7.6,
         quantization="Q4_K_M",
@@ -185,6 +195,7 @@ class TieredModelRouter:
     """
 
     FAST_CANDIDATES: tuple[str, ...] = (
+        "korusuke-hinglish:3b",
         "qwen2.5:1.5b-instruct-q4_K_M",
         "qwen2.5:3b-instruct-q4_K_M",
         "llama3.2:3b",

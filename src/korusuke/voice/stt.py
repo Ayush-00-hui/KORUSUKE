@@ -248,10 +248,31 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
             req_ct = "float16" if req_dev == "cuda" else "int8"
         return req_dev, req_ct
 
+    @staticmethod
+    def _register_cuda_dll_dirs() -> None:
+        """Expose PyTorch's bundled cuBLAS/cuDNN DLLs to CTranslate2 on Windows."""
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                tlib = os.path.join(os.path.dirname(spec.origin), "lib")
+                if os.path.isdir(tlib):
+                    if hasattr(os, "add_dll_directory"):
+                        try:
+                            os.add_dll_directory(tlib)
+                        except OSError:
+                            pass
+                    if tlib not in os.environ.get("PATH", ""):
+                        os.environ["PATH"] = tlib + os.pathsep + os.environ.get("PATH", "")
+        except Exception:
+            pass
+
     def _ensure_model(self, force_cpu: bool = False):
         with self._lock:
             if self._model is not None and not force_cpu:
                 return self._model
+            self._register_cuda_dll_dirs()
             from faster_whisper import WhisperModel
 
             dev, ct = ("cpu", "int8") if force_cpu else self._resolve_device_and_compute()
