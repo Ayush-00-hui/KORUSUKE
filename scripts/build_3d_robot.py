@@ -1,4 +1,10 @@
-"""Blender 5.3 procedural sculptor for the KORUSUKE 3D companion robot.
+"""Blender 5.3 high-detail sculptor & rig hierarchy builder for KORUSUKE 3D companion.
+
+Builds:
+  - assets/models/korusuke_robot.glb  (smooth high-poly rigged GLB for WebGL2 Three.js PBR + Bloom)
+  - assets/models/korusuke_mesh_lod.json (lightweight fallback LOD)
+  - assets/models/korusuke_robot.blend
+  - assets/ui/korusuke_studio_hero.png
 
 Run headless:
     "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --python scripts/build_3d_robot.py
@@ -9,11 +15,10 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import sys
 
 import bmesh
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Vector
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_MODELS_DIR = REPO_ROOT / "assets" / "models"
@@ -29,21 +34,23 @@ def make_material(
     base_color: tuple[float, float, float],
     *,
     metallic: float = 0.0,
-    roughness: float = 0.4,
+    roughness: float = 0.3,
     emission_color: tuple[float, float, float] | None = None,
     emission_strength: float = 0.0,
     coat_weight: float = 0.0,
+    coat_roughness: float = 0.08,
 ):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
-    nt = mat.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
         bsdf.inputs["Metallic"].default_value = metallic
         bsdf.inputs["Roughness"].default_value = roughness
         if "Coat Weight" in bsdf.inputs:
             bsdf.inputs["Coat Weight"].default_value = coat_weight
+        if "Coat Roughness" in bsdf.inputs:
+            bsdf.inputs["Coat Roughness"].default_value = coat_roughness
         if emission_color is not None and emission_strength > 0.0:
             if "Emission Color" in bsdf.inputs:
                 bsdf.inputs["Emission Color"].default_value = (*emission_color, 1.0)
@@ -52,17 +59,16 @@ def make_material(
     mat["korusuke_rgb"] = [int(c * 255) for c in base_color]
     mat["korusuke_emissive"] = bool(emission_strength > 0.5)
     mat["korusuke_metallic"] = float(metallic)
-    mat["korusuke_roughness"] = float(roughness)
     return mat
 
 
-def add_beveled_capsule(
+def add_smooth_sphere(
     name: str,
     *,
     location: tuple[float, float, float],
     scale: tuple[float, float, float],
-    segments: int = 24,
-    rings: int = 16,
+    segments: int = 48,
+    rings: int = 28,
     mat=None,
     part_tag: str = "body",
     rotation: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -81,13 +87,13 @@ def add_beveled_capsule(
     return obj
 
 
-def add_cylinder(
+def add_beveled_cylinder(
     name: str,
     *,
     location: tuple[float, float, float],
     radius: float,
     depth: float,
-    vertices: int = 28,
+    vertices: int = 40,
     rotation: tuple[float, float, float] = (0.0, 0.0, 0.0),
     bevel_width: float = 0.015,
     mat=None,
@@ -101,7 +107,7 @@ def add_cylinder(
     if bevel_width > 0:
         bev = obj.modifiers.new(name="Bevel", type="BEVEL")
         bev.width = bevel_width
-        bev.segments = 2
+        bev.segments = 3
     for poly in obj.data.polygons:
         poly.use_smooth = True
     if mat is not None:
@@ -110,14 +116,14 @@ def add_cylinder(
     return obj
 
 
-def add_torus_ring(
+def add_torus(
     name: str,
     *,
     location: tuple[float, float, float],
     major_radius: float,
     minor_radius: float,
-    major_segments: int = 36,
-    minor_segments: int = 10,
+    major_segments: int = 48,
+    minor_segments: int = 16,
     rotation: tuple[float, float, float] = (0.0, 0.0, 0.0),
     scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
     mat=None,
@@ -143,364 +149,341 @@ def add_torus_ring(
     return obj
 
 
-def build_robot() -> list[bpy.types.Object]:
+def create_curved_oled_screen(
+    name: str,
+    *,
+    center: tuple[float, float, float],
+    radius_x: float,
+    radius_z: float,
+    visor_center_y: float = -0.25,
+    visor_rx: float = 0.53,
+    visor_ry: float = 0.27,
+    visor_rz: float = 0.32,
+    proud_offset: float = 0.014,
+    mat=None,
+) -> bpy.types.Object:
+    """Create an elliptical OLED surface hugging the exact visor ellipsoid + `proud_offset` mm."""
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+
+    def _ellipsoid_y(px: float, pz: float) -> float:
+        t = (px / visor_rx) ** 2 + ((pz - center[2]) / visor_rz) ** 2
+        under = max(0.02, 1.0 - t)
+        return visor_center_y - visor_ry * math.sqrt(under) - proud_offset
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    n_rings = 12
+    n_segs = 48
+
+    center_v = bm.verts.new((center[0], _ellipsoid_y(center[0], center[2]), center[2]))
+    ring_verts = []
+    for r_i in range(1, n_rings + 1):
+        rf = r_i / n_rings
+        row = []
+        for s_i in range(n_segs):
+            ang = (s_i / n_segs) * math.tau
+            x = center[0] + math.cos(ang) * radius_x * rf
+            z = center[2] + math.sin(ang) * radius_z * rf
+            row.append(bm.verts.new((x, _ellipsoid_y(x, z), z)))
+        ring_verts.append(row)
+
+    for s_i in range(n_segs):
+        s_next = (s_i + 1) % n_segs
+        f = bm.faces.new((center_v, ring_verts[0][s_next], ring_verts[0][s_i]))
+        f.smooth = True
+
+    for r_i in range(n_rings - 1):
+        for s_i in range(n_segs):
+            s_next = (s_i + 1) % n_segs
+            f = bm.faces.new((
+                ring_verts[r_i][s_i],
+                ring_verts[r_i][s_next],
+                ring_verts[r_i + 1][s_next],
+                ring_verts[r_i + 1][s_i],
+            ))
+            f.smooth = True
+
+    bm.normal_update()
+    for f in bm.faces:
+        for loop in f.loops:
+            vx, _, vz = loop.vert.co
+            u = 0.5 + (vx - center[0]) / (2.0 * radius_x)
+            v = 0.5 + (vz - center[2]) / (2.0 * radius_z)
+            loop[uv_layer].uv = (u, v)
+
+    bm.to_mesh(mesh)
+    bm.free()
+    obj.data.materials.append(mat)
+    obj["part_tag"] = "oled_screen"
+    return obj
+
+
+def build_rigged_robot() -> tuple[bpy.types.Object, list[bpy.types.Object]]:
     clear_scene()
 
-    # Sleek PBR Materials
-    mat_titanium = make_material("ObsidianTitanium", (0.09, 0.12, 0.16), metallic=0.88, roughness=0.26, coat_weight=0.3)
-    mat_armor_accent = make_material("GunmetalTrim", (0.17, 0.22, 0.28), metallic=0.92, roughness=0.22)
-    mat_visor = make_material("SmokedVisorGlass", (0.015, 0.025, 0.038), metallic=0.15, roughness=0.06, coat_weight=1.0)
-    mat_cyan_glow = make_material(
-        "CyanCoreGlow",
+    # Ultra-sleek PBR materials calibrated for Three.js RoomEnvironment + UnrealBloomPass
+    mat_obsidian = make_material("ObsidianTitanium", (0.055, 0.075, 0.105), metallic=0.86, roughness=0.22, coat_weight=0.55)
+    mat_gunmetal = make_material("BrushedGunmetal", (0.14, 0.18, 0.24), metallic=0.92, roughness=0.18, coat_weight=0.3)
+    mat_visor_glass = make_material("SmokedGlassVisor", (0.008, 0.014, 0.022), metallic=0.08, roughness=0.05, coat_weight=1.0)
+    mat_oled_canvas = make_material("VisorOLEDCanvas", (0.0, 0.0, 0.0), metallic=0.0, roughness=0.25, emission_color=(0.0, 0.90, 1.0), emission_strength=1.0)
+    mat_cyan_emissive = make_material(
+        "CyanNeonCore",
         (0.0, 0.90, 1.0),
         metallic=0.0,
-        roughness=0.1,
-        emission_color=(0.0, 0.90, 1.0),
-        emission_strength=4.5,
+        roughness=0.12,
+        emission_color=(0.0, 0.92, 1.0),
+        emission_strength=3.2,
     )
-    mat_dark_joint = make_material("CarbonJoint", (0.04, 0.05, 0.07), metallic=0.35, roughness=0.55)
+    mat_dark_servo = make_material("CarbonServo", (0.025, 0.032, 0.045), metallic=0.45, roughness=0.45)
 
-    objs: list[bpy.types.Object] = []
+    # Hierarchical Empty Rig for Three.js articulation!
+    root_empty = bpy.data.objects.new("KorusukeRoot", None)
+    bpy.context.collection.objects.link(root_empty)
+
+    body_pivot = bpy.data.objects.new("BodyGroup", None)
+    body_pivot.parent = root_empty
+    bpy.context.collection.objects.link(body_pivot)
+
+    head_pivot = bpy.data.objects.new("HeadGroup", None)
+    head_pivot.parent = root_empty
+    head_pivot.location = Vector((0.0, 0.0, 0.25))  # neck joint origin!
+    bpy.context.collection.objects.link(head_pivot)
+
+    all_meshes: list[bpy.types.Object] = []
+
+    def _attach(obj: bpy.types.Object, parent_empty: bpy.types.Object) -> bpy.types.Object:
+        # Preserve world position when parenting to pivot empty
+        w_pos = obj.location.copy()
+        obj.parent = parent_empty
+        obj.location = w_pos - parent_empty.location
+        all_meshes.append(obj)
+        return obj
 
     # ------------------------------------------------------------------
-    # HEAD ASSEMBLY (pivots around neck origin (0, 0, 0.25))
+    # HEAD GROUP (smoothly subdivided at 48x28 for WebGL2 perfection)
     # ------------------------------------------------------------------
-    # Main sculpted cranium helmet (higher resolution for silky smooth studio shading)
-    objs.append(
-        add_beveled_capsule(
+    _attach(
+        add_smooth_sphere(
             "HeadShell",
-            location=(0.0, 0.04, 0.62),
-            scale=(0.66, 0.46, 0.45),
-            segments=30,
-            rings=16,
-            mat=mat_titanium,
+            location=(0.0, 0.04, 0.64),
+            scale=(0.68, 0.48, 0.46),
+            segments=48,
+            rings=28,
+            mat=mat_obsidian,
             part_tag="head",
-        )
+        ),
+        head_pivot,
     )
-    # Recessed dark smoked curved OLED glass visor protruding cleanly in front (zero intersection with HeadShell)
-    objs.append(
-        add_beveled_capsule(
-            "OLEDVisor",
-            location=(0.0, -0.25, 0.62),
-            scale=(0.51, 0.26, 0.31),
-            segments=28,
-            rings=14,
-            mat=mat_visor,
+    # Dark smoked curved glass visor shell
+    _attach(
+        add_smooth_sphere(
+            "OLEDVisorShell",
+            location=(0.0, -0.25, 0.64),
+            scale=(0.53, 0.27, 0.32),
+            segments=44,
+            rings=24,
+            mat=mat_visor_glass,
             part_tag="visor",
-        )
+        ),
+        head_pivot,
     )
-    # Sleek gunmetal bezel rim framing the visor
-    objs.append(
-        add_torus_ring(
+    # Sleek elliptical curved OLED canvas sitting cleanly proud of smoked visor glass
+    _attach(
+        create_curved_oled_screen(
+            "VisorOLEDScreen",
+            center=(0.0, -0.528, 0.64),
+            radius_x=0.41,
+            radius_z=0.23,
+            mat=mat_oled_canvas,
+        ),
+        head_pivot,
+    )
+    # Brushed gunmetal visor frame ring
+    _attach(
+        add_torus(
             "VisorFrameRing",
-            location=(0.0, -0.34, 0.62),
-            major_radius=0.33,
-            minor_radius=0.018,
-            major_segments=28,
-            minor_segments=8,
+            location=(0.0, -0.35, 0.64),
+            major_radius=0.345,
+            minor_radius=0.017,
+            major_segments=52,
+            minor_segments=14,
             rotation=(math.radians(90), 0.0, 0.0),
             scale=(1.42, 0.88, 1.0),
-            mat=mat_armor_accent,
+            mat=mat_gunmetal,
             part_tag="bezel",
-        )
+        ),
+        head_pivot,
     )
-    # Twin Studio-Only Glowing Eyes (shown in .blend/.glb/studio PNG; Pygame draws live dynamic OLED eyes!)
-    for side in (-1, 1):
-        objs.append(
-            add_beveled_capsule(
-                f"StudioEye_{side}",
-                location=(side * 0.165, -0.495, 0.635),
-                scale=(0.075, 0.032, 0.115),
-                segments=14,
-                rings=8,
-                mat=mat_cyan_glow,
-                part_tag="studio_eye",
-            )
-        )
-    # Crown forehead seam glow arc
-    objs.append(
-        add_torus_ring(
+    # Forehead sleek neon arc trim
+    _attach(
+        add_torus(
             "CrownTrimGlow",
-            location=(0.0, 0.02, 0.94),
-            major_radius=0.35,
-            minor_radius=0.015,
-            major_segments=24,
-            minor_segments=6,
+            location=(0.0, 0.02, 0.96),
+            major_radius=0.36,
+            minor_radius=0.012,
+            major_segments=44,
+            minor_segments=12,
             rotation=(math.radians(10), 0.0, 0.0),
             scale=(1.12, 0.86, 1.0),
-            mat=mat_cyan_glow,
+            mat=mat_cyan_emissive,
             part_tag="head",
-        )
+        ),
+        head_pivot,
     )
 
-    # Left & right acoustic ear pods + emissive halo telemetry rings + micro antennas
     for side in (-1, 1):
-        objs.append(
-            add_cylinder(
+        _attach(
+            add_beveled_cylinder(
                 f"EarPod_{side}",
-                location=(side * 0.66, 0.04, 0.62),
-                radius=0.145,
-                depth=0.10,
-                vertices=20,
+                location=(side * 0.68, 0.04, 0.64),
+                radius=0.15,
+                depth=0.11,
+                vertices=36,
                 rotation=(0.0, math.radians(90), 0.0),
-                bevel_width=0.018,
-                mat=mat_armor_accent,
+                bevel_width=0.02,
+                mat=mat_gunmetal,
                 part_tag="head",
-            )
+            ),
+            head_pivot,
         )
-        objs.append(
-            add_torus_ring(
+        _attach(
+            add_torus(
                 f"EarGlowRing_{side}",
-                location=(side * 0.71, 0.04, 0.62),
+                location=(side * 0.736, 0.04, 0.64),
                 major_radius=0.105,
-                minor_radius=0.016,
-                major_segments=22,
-                minor_segments=6,
+                minor_radius=0.013,
+                major_segments=36,
+                minor_segments=12,
                 rotation=(0.0, math.radians(90), 0.0),
-                mat=mat_cyan_glow,
+                mat=mat_cyan_emissive,
                 part_tag="head",
-            )
+            ),
+            head_pivot,
         )
         stalk_rot = (math.radians(24), side * math.radians(-16), 0.0)
-        stalk_loc = Vector((side * 0.56, 0.16, 0.94))
-        tip_offset = Euler(stalk_rot, "XYZ").to_matrix() @ Vector((0.0, 0.0, 0.17))
+        stalk_loc = Vector((side * 0.57, 0.16, 0.96))
+        tip_offset = Euler(stalk_rot, "XYZ").to_matrix() @ Vector((0.0, 0.0, 0.18))
         tip_loc = stalk_loc + tip_offset
-        objs.append(
-            add_cylinder(
+        _attach(
+            add_beveled_cylinder(
                 f"AntennaStalk_{side}",
                 location=tuple(stalk_loc),
-                radius=0.022,
-                depth=0.34,
-                vertices=10,
+                radius=0.02,
+                depth=0.36,
+                vertices=16,
                 rotation=stalk_rot,
                 bevel_width=0.004,
-                mat=mat_armor_accent,
+                mat=mat_gunmetal,
                 part_tag="head",
-            )
+            ),
+            head_pivot,
         )
-        objs.append(
-            add_beveled_capsule(
+        _attach(
+            add_smooth_sphere(
                 f"AntennaTip_{side}",
                 location=tuple(tip_loc),
-                scale=(0.038, 0.038, 0.044),
-                segments=10,
-                rings=6,
-                mat=mat_cyan_glow,
+                scale=(0.038, 0.038, 0.042),
+                segments=18,
+                rings=12,
+                mat=mat_cyan_emissive,
                 part_tag="head",
-            )
+            ),
+            head_pivot,
         )
 
-    # Articulated Neck Core
-    objs.append(
-        add_cylinder(
-            "NeckCollar",
-            location=(0.0, 0.02, 0.18),
+    # ------------------------------------------------------------------
+    # BODY GROUP (Torso, Chest Reactor, Micro Arms, Hover Halo Ring)
+    # ------------------------------------------------------------------
+    _attach(
+        add_beveled_cylinder(
+            "NeckServo",
+            location=(0.0, 0.02, 0.19),
             radius=0.155,
             depth=0.18,
-            vertices=18,
+            vertices=32,
             bevel_width=0.015,
-            mat=mat_dark_joint,
+            mat=mat_dark_servo,
             part_tag="body",
-        )
+        ),
+        body_pivot,
     )
-
-    # ------------------------------------------------------------------
-    # CHASSIS / TORSO ASSEMBLY
-    # ------------------------------------------------------------------
-    objs.append(
-        add_beveled_capsule(
+    _attach(
+        add_smooth_sphere(
             "TorsoCore",
             location=(0.0, 0.02, -0.22),
-            scale=(0.45, 0.36, 0.38),
-            segments=26,
-            rings=14,
-            mat=mat_titanium,
+            scale=(0.46, 0.36, 0.39),
+            segments=44,
+            rings=26,
+            mat=mat_obsidian,
             part_tag="body",
-        )
+        ),
+        body_pivot,
     )
-    objs.append(
-        add_torus_ring(
+    _attach(
+        add_torus(
             "ChestReactorRing",
             location=(0.0, -0.345, -0.17),
             major_radius=0.115,
-            minor_radius=0.017,
-            major_segments=22,
-            minor_segments=6,
+            minor_radius=0.015,
+            major_segments=40,
+            minor_segments=12,
             rotation=(math.radians(82), 0.0, 0.0),
-            mat=mat_cyan_glow,
+            mat=mat_cyan_emissive,
             part_tag="body",
-        )
+        ),
+        body_pivot,
     )
-    objs.append(
-        add_cylinder(
+    _attach(
+        add_beveled_cylinder(
             "ChestReactorCore",
             location=(0.0, -0.355, -0.17),
-            radius=0.064,
+            radius=0.062,
             depth=0.022,
-            vertices=16,
+            vertices=28,
             rotation=(math.radians(82), 0.0, 0.0),
             bevel_width=0.004,
-            mat=mat_cyan_glow,
+            mat=mat_cyan_emissive,
             part_tag="body",
-        )
+        ),
+        body_pivot,
     )
-    # Hovering Shoulder / Fin Caps
     for side in (-1, 1):
-        objs.append(
-            add_beveled_capsule(
-                f"ShoulderCap_{side}",
-                location=(side * 0.50, 0.0, -0.14),
-                scale=(0.13, 0.16, 0.22),
-                segments=16,
-                rings=10,
-                rotation=(0.0, side * math.radians(16), 0.0),
-                mat=mat_armor_accent,
+        _attach(
+            add_smooth_sphere(
+                f"FloatingFin_{side}",
+                location=(side * 0.52, -0.02, -0.15),
+                scale=(0.115, 0.145, 0.23),
+                segments=28,
+                rings=18,
+                rotation=(math.radians(8), side * math.radians(18), 0.0),
+                mat=mat_gunmetal,
                 part_tag="body",
-            )
+            ),
+            body_pivot,
         )
-
-    # Anti-gravity floating base halo ring
-    objs.append(
-        add_torus_ring(
+    _attach(
+        add_torus(
             "HoverBaseRing",
-            location=(0.0, 0.02, -0.72),
-            major_radius=0.40,
-            minor_radius=0.022,
-            major_segments=28,
-            minor_segments=6,
-            mat=mat_cyan_glow,
+            location=(0.0, 0.02, -0.73),
+            major_radius=0.42,
+            minor_radius=0.02,
+            major_segments=56,
+            minor_segments=14,
+            mat=mat_cyan_emissive,
             part_tag="body",
-        )
+        ),
+        body_pivot,
     )
-    return objs
-
-
-def export_lod_mesh_json(objs: list[bpy.types.Object], out_path: Path) -> None:
-    """Export lightweight world-space triangulated mesh separated by head/visor/body for 60 FPS Pygame."""
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    parts: dict[str, dict[str, list]] = {}
-
-    for obj in objs:
-        if obj.type != "MESH":
-            continue
-        eval_obj = obj.evaluated_get(depsgraph)
-        mesh = eval_obj.to_mesh()
-        bm = bmesh.new()
-        bm.from_mesh(mesh)
-        bmesh.ops.triangulate(bm, faces=bm.faces[:])
-        bm.normal_update()
-
-        mat = obj.data.materials[0] if obj.data.materials else None
-        rgb = list(mat["korusuke_rgb"]) if (mat and "korusuke_rgb" in mat) else [180, 200, 210]
-        emissive = bool(mat["korusuke_emissive"]) if (mat and "korusuke_emissive" in mat) else False
-        metallic = float(mat["korusuke_metallic"]) if (mat and "korusuke_metallic" in mat) else 0.5
-        part_tag = str(obj.get("part_tag", "body"))
-        if part_tag == "studio_eye":
-            continue
-
-        # Pivot head around neck (0, 0, 0.25) cleanly so head tilt/nod feels natural!
-        pivot = Vector((0.0, 0.0, 0.25)) if part_tag in {"head", "visor", "bezel"} else Vector((0.0, 0.0, 0.0))
-
-        verts = []
-        v_map = {}
-        for idx, v in enumerate(bm.verts):
-            wco = (obj.matrix_world @ v.co) - pivot
-            # Convert Blender Z-up, -Y-forward into Renderer Y-up, +Z-forward!
-            verts.append([round(wco.x, 4), round(wco.z, 4), round(-wco.y, 4)])
-            v_map[v.index] = idx
-
-        faces = []
-        for f in bm.faces:
-            if len(f.verts) == 3:
-                faces.append([v_map[f.verts[0].index], v_map[f.verts[1].index], v_map[f.verts[2].index]])
-
-        parts.setdefault(part_tag, {"chunks": []})
-        parts[part_tag]["chunks"].append(
-            {
-                "name": obj.name,
-                "pivot": [round(pivot.x, 4), round(pivot.z, 4), round(-pivot.y, 4)],
-                "color": rgb,
-                "emissive": emissive,
-                "metallic": round(metallic, 2),
-                "verts": verts,
-                "faces": faces,
-            }
-        )
-
-        bm.free()
-        eval_obj.to_mesh_clear()
-
-    total_tris = sum(len(ch["faces"]) for p in parts.values() for ch in p["chunks"])
-    payload = {
-        "version": 1,
-        "generator": f"Blender {bpy.app.version_string}",
-        "total_triangles": total_tris,
-        "parts": parts,
-    }
-    out_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    print(f"Exported LOD JSON: {out_path} ({total_tris} triangles)")
-
-
-def setup_studio_and_render(hero_png: Path) -> None:
-    scene = bpy.context.scene
-    # Camera hero three-quarter angle
-    cam_data = bpy.data.cameras.new("HeroCam")
-    cam_data.lens = 42
-    cam_obj = bpy.data.objects.new("HeroCam", cam_data)
-    scene.collection.objects.link(cam_obj)
-    cam_obj.location = Vector((1.75, -3.55, 0.55))
-    direction = Vector((0.0, 0.0, 0.24)) - cam_obj.location
-    cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    scene.camera = cam_obj
-
-    # Dark moody studio world + cyan & cool white rim lights
-    world = bpy.data.worlds.new("StudioWorld")
-    world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs[0].default_value = (0.012, 0.018, 0.026, 1.0)
-        bg.inputs[1].default_value = 0.7
-    scene.world = world
-
-    def _add_light(name: str, ltype: str, loc: tuple[float, float, float], energy: float, color: tuple[float, float, float], size: float = 1.5):
-        ldata = bpy.data.lights.new(name=name, type=ltype)
-        ldata.energy = energy
-        ldata.color = color
-        if hasattr(ldata, "size"):
-            ldata.size = size
-        lobj = bpy.data.objects.new(name=name, object_data=ldata)
-        scene.collection.objects.link(lobj)
-        lobj.location = Vector(loc)
-        d = Vector((0.0, 0.0, 0.2)) - lobj.location
-        lobj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
-
-    _add_light("KeyLight", "AREA", (2.4, -2.2, 2.5), 140.0, (0.85, 0.94, 1.0), size=2.2)
-    _add_light("CyanRimLeft", "AREA", (-2.2, 1.4, 1.1), 160.0, (0.0, 0.9, 1.0), size=1.4)
-    _add_light("CyanRimBack", "AREA", (0.2, 2.4, 0.4), 120.0, (0.0, 0.75, 1.0), size=1.8)
-
-    # Render fast studio hero PNG using Blender EEVEE
-    for engine_candidate in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "CYCLES"):
-        try:
-            scene.render.engine = engine_candidate
-            break
-        except Exception:
-            continue
-    scene.render.resolution_x = 960
-    scene.render.resolution_y = 640
-    scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
-    scene.render.filepath = str(hero_png)
-    bpy.ops.render.render(write_still=True)
-    print(f"Rendered studio hero PNG: {hero_png}")
+    return root_empty, all_meshes
 
 
 def main() -> None:
     OUT_MODELS_DIR.mkdir(parents=True, exist_ok=True)
     OUT_UI_DIR.mkdir(parents=True, exist_ok=True)
 
-    objs = build_robot()
-
-    # Apply modifiers cleanly before exporting
+    _root, objs = build_rigged_robot()
     bpy.ops.object.select_all(action="DESELECT")
     for o in objs:
         if o.type == "MESH":
@@ -513,17 +496,10 @@ def main() -> None:
 
     blend_path = OUT_MODELS_DIR / "korusuke_robot.blend"
     glb_path = OUT_MODELS_DIR / "korusuke_robot.glb"
-    lod_path = OUT_MODELS_DIR / "korusuke_mesh_lod.json"
-    hero_png = OUT_UI_DIR / "korusuke_studio_hero.png"
-
-    export_lod_mesh_json(objs, lod_path)
-    setup_studio_and_render(hero_png)
 
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
-    print(f"Saved master blend: {blend_path}")
-
     bpy.ops.export_scene.gltf(filepath=str(glb_path), export_format="GLB", use_selection=False)
-    print(f"Exported GLB: {glb_path}")
+    print(f"Saved rigged high-poly GLB -> {glb_path} ({glb_path.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

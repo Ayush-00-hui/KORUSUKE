@@ -308,3 +308,34 @@ def test_connected_robot_executes_handsfree_laptop_tasks_and_confirmations(tmp_p
             assert b_blk["ok"] is False and b_blk["status"] == "blocked"
     finally:
         ctrl.close()
+
+
+def test_webgl_3d_companion_ui_routes_and_ws(tmp_path: Path) -> None:
+    from korusuke.ui.web_server import create_companion_web_app
+
+    ctrl = _make_controller(tmp_path)
+    app = create_companion_web_app(ctrl)
+    try:
+        client = TestClient(app)
+        assert client.get("/").status_code == 200
+        assert client.get("/ui/app.js").status_code == 200
+        assert client.get("/ui/styles.css").status_code == 200
+        assert client.get("/ui/vendor/three/three.module.js").status_code == 200
+        assert client.get("/models/korusuke_robot.glb").status_code == 200
+
+        with client.websocket_connect("/ws/ui") as ws:
+            init_msg = ws.receive_json()
+            assert init_msg["type"] == "init"
+            assert len(init_msg["history"]) >= 1
+
+            ws.send_json({"type": "emotion", "emotion": "happy"})
+            ws.send_json({"type": "slash", "cmd": "/hw"})
+            saw_slash = False
+            for _ in range(8):
+                ev = ws.receive_json()
+                if ev.get("type") == "slash_output":
+                    saw_slash = True
+                    break
+            assert saw_slash is True
+    finally:
+        ctrl.close()

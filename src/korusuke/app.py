@@ -257,6 +257,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override AI provider for this session",
     )
     parser.add_argument("--fullscreen-face", action="store_true", help="Start in dedicated fullscreen robot-face mode")
+    parser.add_argument("--pygame", action="store_true", help="Force legacy Pygame window instead of WebGL 3D UI")
     parser.add_argument("--smoke-test", action="store_true", help="Initialize app, step briefly, and exit cleanly")
     return parser
 
@@ -291,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cli:
             return run_cli(controller)
+        if not args.pygame:
+            from korusuke.ui.web_server import run_web_ui
+
+            rc = run_web_ui(controller, open_browser_window=True)
+            if rc >= 0:
+                return rc
         return run_gui(controller)
     finally:
         controller.close()

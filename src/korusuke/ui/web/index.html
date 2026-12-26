@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KORUSUKE — 3D Intelligent Companion</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/ui/vendor/three/three.module.js",
+      "three/addons/": "/ui/vendor/three/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app" class="studio-shell">
+    <!-- Full-Bleed Hardware WebGL2 Three.js 3D Companion Canvas -->
+    <div id="stage-wrap" class="stage-wrap">
+      <canvas id="webgl-canvas"></canvas>
+
+      <!-- Top Floating Glass HUD Strip -->
+      <header class="hud-top">
+        <div class="brand-cluster glass-pill">
+          <span class="pulse-dot" id="core-pulse-dot"></span>
+          <span class="brand-name" id="brand-name">KORUSUKE</span>
+          <span class="brand-sub" id="emotion-badge">IDLE</span>
+        </div>
+
+        <div class="telemetry-cluster">
+          <div class="glass-pill stat-pill" id="pill-ai">AI: <strong id="val-ai">OLLAMA</strong></div>
+          <div class="glass-pill stat-pill" id="pill-tts">VOICE: <strong id="val-tts">KOKORO</strong></div>
+          <div class="glass-pill stat-pill" id="pill-mic">MIC: <strong id="val-mic">READY</strong></div>
+          <div class="glass-pill stat-pill" id="pill-pc">LAPTOP: <strong id="val-pc">STANDARD</strong></div>
+          <div class="glass-pill stat-pill" id="pill-user">USER: <strong id="val-user">OWNER</strong></div>
+        </div>
+
+        <div class="action-cluster">
+          <button class="icon-btn glass-pill" id="btn-reset-cam" title="Reset 3D Camera (R)">⟳ 3D Reset</button>
+          <button class="icon-btn glass-pill" id="btn-fullscreen-stage" title="Toggle Fullscreen Stage (F12)">⛶ Stage</button>
+          <button class="icon-btn glass-pill" id="btn-settings" title="Settings & Controls (Ctrl+,)">⚙ Controls</button>
+          <button class="icon-btn danger-pill" id="btn-estop" title="Emergency Stop">■ E-STOP</button>
+        </div>
+      </header>
+
+      <!-- Bottom-Left Live Audio Spectrum & 3D Orbit Hint -->
+      <div class="stage-footer">
+        <div class="glass-pill audio-badge" id="audio-badge">
+          <span class="eq-bars" id="eq-bars">
+            <i></i><i></i><i></i><i></i><i></i>
+          </span>
+          <span id="audio-state-text">Standby · Drag to orbit 3D · Scroll to zoom</span>
+        </div>
+        <div class="expression-strip glass-pill" id="expression-strip">
+          <button data-emo="idle">Idle</button>
+          <button data-emo="happy">Happy</button>
+          <button data-emo="curious">Curious</button>
+          <button data-emo="listening">Listen</button>
+          <button data-emo="thinking">Think</button>
+          <button data-emo="excited">Excited</button>
+          <button data-emo="sleeping">Sleep</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Glassmorphic Conversation & Command Drawer -->
+    <aside id="chat-drawer" class="chat-drawer glass-panel">
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-title">Neural Command &amp; Chat</div>
+          <div class="drawer-sub" id="vram-sub">GPU telemetry loading...</div>
+        </div>
+        <button class="mini-btn" id="btn-clear-chat" title="Clear visible chat">Clear</button>
+      </div>
+
+      <div id="chat-messages" class="chat-messages"></div>
+
+      <div id="streaming-banner" class="streaming-banner hidden">
+        <span class="thinking-dot"></span>
+        <span id="streaming-text">Thinking...</span>
+      </div>
+
+      <div class="quick-chips" id="quick-chips">
+        <button data-cmd="/hw">Hardware</button>
+        <button data-cmd="/vram">VRAM</button>
+        <button data-cmd="/pc status">PC Status</button>
+        <button data-cmd="/briefing">Briefing</button>
+        <button data-cmd="/recall">Recall Memory</button>
+      </div>
+
+      <form id="chat-form" class="chat-input-bar">
+        <button type="button" id="btn-ptt" class="ptt-btn" title="Push-to-Talk Voice (F10)">🎙</button>
+        <input
+          id="chat-input"
+          type="text"
+          autocomplete="off"
+          placeholder="Ask KORUSUKE (English / Hinglish), run workflows, or /help ..."
+        />
+        <button type="button" id="btn-cancel-turn" class="cancel-btn hidden" title="Stop active request">Stop</button>
+        <button type="submit" id="btn-send" class="send-btn">Send</button>
+      </form>
+    </aside>
+
+    <!-- Slide-Over Glass Settings & Diagnostics Modal -->
+    <div id="settings-modal" class="settings-modal hidden">
+      <div class="settings-card glass-panel">
+        <div class="settings-head">
+          <h2>KORUSUKE Control Center</h2>
+          <button id="btn-close-settings" class="mini-btn">✕ Close</button>
+        </div>
+        <div class="settings-grid">
+          <section class="set-box">
+            <h3>Brain &amp; Performance</h3>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/perf eco">ECO</button>
+              <button class="set-btn" data-slash="/perf balanced">BALANCED</button>
+              <button class="set-btn" data-slash="/perf performance">PERFORMANCE</button>
+            </div>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/provider ollama">Ollama LLM</button>
+              <button class="set-btn" data-slash="/provider mock">Offline Mock</button>
+              <button class="set-btn" data-slash="/tier">Check Tiers</button>
+            </div>
+          </section>
+
+          <section class="set-box">
+            <h3>Voice &amp; Audio Pipeline</h3>
+            <div class="btn-row">
+              <button class="set-btn" id="btn-toggle-mic">Toggle Mic Mute (F11)</button>
+              <button class="set-btn" id="btn-toggle-tts">Toggle Voice Mute</button>
+            </div>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/tts preview">Preview Kokoro</button>
+              <button class="set-btn" data-slash="/mic diag">Mic Diagnostic</button>
+              <button class="set-btn" data-slash="/continuous on">Continuous On</button>
+            </div>
+          </section>
+
+          <section class="set-box">
+            <h3>Connected Robot &amp; PC Access</h3>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/pc profile basic">PC: BASIC</button>
+              <button class="set-btn" data-slash="/pc profile standard">PC: STANDARD</button>
+              <button class="set-btn" data-slash="/pc profile advanced">PC: ADVANCED</button>
+            </div>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/pc bridge on">Robot Bridge ON</button>
+              <button class="set-btn" data-slash="/pc bridge off">Robot Bridge PAUSE</button>
+            </div>
+          </section>
+
+          <section class="set-box">
+            <h3>Multi-User &amp; Cognitive Memory</h3>
+            <div class="btn-row">
+              <button class="set-btn" data-slash="/user owner">Owner Profile</button>
+              <button class="set-btn" data-slash="/user guest">Guest Sandbox</button>
+              <button class="set-btn" data-slash="/consolidate">Consolidate Memory</button>
+            </div>
+          </section>
+        </div>
+        <pre id="settings-output" class="settings-output">Select any control above to configure or run live diagnostics.</pre>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>

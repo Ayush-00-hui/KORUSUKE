@@ -1,0 +1,289 @@
+"""FastAPI + WebSocket Cyber-Studio Companion Server & Native Chromium App Launcher."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+from typing import TYPE_CHECKING, Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+from korusuke.ai.model_manager import VRAMOrchestrator
+
+if TYPE_CHECKING:
+    from korusuke.controller import RobotController
+
+logger = logging.getLogger(__name__)
+
+_WEB_DIR = Path(__file__).resolve().parent / "web"
+_MODELS_DIR = Path(__file__).resolve().parents[3] / "assets" / "models"
+
+
+def _find_free_port(host: str = "127.0.0.1") -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def discover_app_browser() -> str | None:
+    """Locate Edge or Chrome executable capable of clean frameless `--app=` desktop mode."""
+    if not sys.platform.startswith("win"):
+        for cand in ("google-chrome", "chromium", "chromium-browser"):
+            import shutil
+
+            found = shutil.which(cand)
+            if found:
+                return found
+        return None
+
+    candidates = [
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe",
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def create_companion_web_app(controller: RobotController) -> FastAPI:
+    """Create FastAPI WebGL2 Three.js companion server wired live to `RobotController`."""
+    app = FastAPI(title="KORUSUKE 3D Studio UI")
+    vram_orch = VRAMOrchestrator()
+
+    if _WEB_DIR.is_dir():
+        app.mount("/ui", StaticFiles(directory=str(_WEB_DIR)), name="ui")
+
+    @app.get("/")
+    def index():
+        idx = _WEB_DIR / "index.html"
+        if idx.is_file():
+            return FileResponse(idx)
+        return HTMLResponse("<h1>KORUSUKE Web UI assets missing.</h1>", status_code=404)
+
+    @app.get("/models/korusuke_robot.glb")
+    def model_glb():
+        glb = _MODELS_DIR / "korusuke_robot.glb"
+        if glb.is_file():
+            return FileResponse(glb, media_type="model/gltf-binary")
+        return HTMLResponse("GLB not found", status_code=404)
+
+    @app.websocket("/ws/ui")
+    async def ws_ui(websocket: WebSocket) -> None:
+        await websocket.accept()
+        hist = [
+            {
+                "role": m.role,
+                "text": m.content,
+                "emotion": m.emotion.value if m.emotion else "idle",
+            }
+            for m in controller.get_initial_history()[-20:]
+        ]
+        if not hist:
+            cfg = controller.config_manager.config
+            hist.append(
+                {
+                    "role": "assistant",
+                    "text": (
+                        f"Hey! I'm {cfg.robot.name} (3D Studio UI). Running '{cfg.ai.provider}' "
+                        f"[{cfg.robot.performance_mode.value}]. Drag my 3D model, press F10 to talk, or ask anything in English/Hinglish."
+                    ),
+                    "emotion": "happy",
+                }
+            )
+        await websocket.send_json(
+            {
+                "type": "init",
+                "history": hist,
+                "vram": vram_orch.format_status(controller.conversation.provider),
+            }
+        )
+
+        stop_push = asyncio.Event()
+
+        async def _push_frames() -> None:
+            while not stop_push.is_set():
+                try:
+                    fs = controller.step_frame(1.0 / 30.0)
+                    st = dict(controller.status_snapshot)
+                    st["pc_profile"] = controller.permissions.profile.value
+                    st["user"] = controller.memory_service.users.active_profile.display_name
+                    await websocket.send_json(
+                        {
+                            "type": "frame",
+                            "state": {
+                                "emotion": fs.emotion.value,
+                                "blink_factor": round(fs.blink_factor, 3),
+                                "gaze_x": round(fs.gaze_x, 3),
+                                "gaze_y": round(fs.gaze_y, 3),
+                                "breath": round(fs.breath, 3),
+                                "pulse": round(fs.pulse, 3),
+                                "speaking_level": round(fs.speaking_level, 3),
+                                "listening_level": round(fs.listening_level, 3),
+                                "thinking_phase": round(fs.thinking_phase, 3),
+                                "sleep_phase": round(fs.sleep_phase, 3),
+                                "busy": controller.is_busy,
+                            },
+                            "status": st,
+                            "mic_listening": controller.voice_input.is_listening,
+                            "emergency_stopped": controller.permissions.is_emergency_stopped,
+                            "streaming_text": controller.streaming_preview,
+                        }
+                    )
+                    for res in controller.poll_results():
+                        await websocket.send_json(
+                            {
+                                "type": "turn_result",
+                                "reply": res.reply,
+                                "emotion": res.emotion.value,
+                                "route": res.route,
+                                "pending_confirmations": list(res.pending_confirmations or []),
+                            }
+                        )
+                    await asyncio.sleep(1.0 / 30.0)
+                except Exception:
+                    break
+
+        push_task = asyncio.create_task(_push_frames())
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                mtype = str(msg.get("type") or "").strip().lower()
+                if mtype == "chat":
+                    txt = str(msg.get("text") or "").strip()
+                    if txt:
+                        controller.submit_input(txt)
+                elif mtype == "ptt":
+                    reply = controller.toggle_ptt()
+                    await websocket.send_json({"type": "turn_result", "reply": reply, "emotion": "listening"})
+                elif mtype == "emotion":
+                    emo = str(msg.get("emotion") or "idle")
+                    controller.set_expression(emo, manual=True)
+                elif mtype == "cancel":
+                    reply = controller.cancel_active_turn()
+                    await websocket.send_json({"type": "turn_result", "reply": reply, "emotion": "idle"})
+                elif mtype == "estop":
+                    if msg.get("engaged", True):
+                        controller.permissions.activate_emergency_stop(reason="ui")
+                        controller.digital_twin.set_emergency_stop(True)
+                    else:
+                        controller.permissions.resume_emergency_stop()
+                        controller.digital_twin.set_emergency_stop(False)
+                elif mtype == "confirm":
+                    cid = str(msg.get("id") or "").strip()
+                    cmd = f"/{'confirm' if msg.get('approve', True) else 'cancel'} {cid}"
+                    res = await asyncio.to_thread(controller.handle_input_sync, cmd)
+                    await websocket.send_json({"type": "turn_result", "reply": res.reply, "emotion": res.emotion.value})
+                elif mtype == "slash":
+                    cmd = str(msg.get("cmd") or "").strip()
+                    if cmd.startswith("/"):
+                        res = await asyncio.to_thread(controller.handle_input_sync, cmd)
+                        await websocket.send_json(
+                            {
+                                "type": "slash_output",
+                                "reply": res.reply,
+                                "vram": vram_orch.format_status(controller.conversation.provider),
+                            }
+                        )
+                elif mtype == "toggle_mic":
+                    muted = not controller.voice_input.is_muted
+                    controller.voice_input.set_muted(muted)
+                    await websocket.send_json(
+                        {
+                            "type": "slash_output",
+                            "reply": "Microphone muted." if muted else "Microphone unmuted.",
+                        }
+                    )
+                elif mtype == "toggle_tts":
+                    muted = not controller.speech_output.is_muted
+                    controller.speech_output.set_muted(muted)
+                    await websocket.send_json(
+                        {
+                            "type": "slash_output",
+                            "reply": "TTS muted." if muted else "TTS unmuted.",
+                        }
+                    )
+        except WebSocketDisconnect:
+            pass
+        finally:
+            stop_push.set()
+            push_task.cancel()
+
+    return app
+
+
+def run_web_ui(controller: RobotController, *, open_browser_window: bool = True) -> int:
+    """Serve the 3D WebGL2 companion UI via Uvicorn and open a clean frameless app window."""
+    import os
+    import time
+    import uvicorn
+
+    browser_exe = discover_app_browser()
+    if open_browser_window and browser_exe is None:
+        return -1
+
+    host = "127.0.0.1"
+    port = _find_free_port(host)
+    url = f"http://{host}:{port}/"
+    app = create_companion_web_app(controller)
+
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    srv_thread = threading.Thread(target=server.run, name="korusuke-web-ui", daemon=True)
+    srv_thread.start()
+
+    # Wait briefly until uvicorn binds
+    for _ in range(40):
+        try:
+            with socket.create_connection((host, port), timeout=0.25):
+                break
+        except OSError:
+            time.sleep(0.05)
+
+    logger.info("KORUSUKE 3D WebGL Companion UI running at %s", url)
+
+    if not open_browser_window:
+        try:
+            srv_thread.join()
+        except KeyboardInterrupt:
+            server.should_exit = True
+        return 0
+
+    base = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    profile_dir = (base / "Korusuke" / "web_ui_profile").resolve()
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    assert browser_exe is not None
+    cmd = [
+        browser_exe,
+        f"--app={url}",
+        f"--user-data-dir={profile_dir}",
+        "--window-size=1320,820",
+        "--no-first-run",
+        "--disable-extensions",
+    ]
+    if controller.config_manager.config.ui.fullscreen_face_mode:
+        cmd.append("--start-fullscreen")
+
+    proc = subprocess.Popen(cmd)
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    finally:
+        server.should_exit = True
+        srv_thread.join(timeout=2.0)
+    return 0
