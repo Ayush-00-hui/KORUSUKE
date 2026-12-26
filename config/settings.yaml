@@ -103,7 +103,7 @@ agent:
   approved_dirs: []
   projects:
     korusuke: .
-  permission_profile: basic
+  permission_profile: standard
   approved_discovered_apps: []
   trusted_categories:
   - system

@@ -232,9 +232,10 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
     def _resolve_device_and_compute(self) -> tuple[str, str]:
         req_dev = self.requested_device
         req_ct = self.requested_compute_type
+        min_vram_mb = 600 if self.model_size in {"tiny", "base", "tiny.en", "base.en"} else 900
         if req_dev == "auto":
             gpu = detect_gpu()
-            if gpu.available and gpu.torch_cuda_available and gpu.vram_free_mb >= 1600:
+            if gpu.available and gpu.torch_cuda_available and gpu.vram_free_mb >= min_vram_mb:
                 try:
                     import ctranslate2
 
@@ -389,6 +390,26 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
                 error=f"Speech recognition failed: {exc}",
             )
 
+    @staticmethod
+    def _is_hallucination_loop(text: str) -> bool:
+        """Detect classic Whisper prompt-echo / silence loops like 'Hinglish, Hinglish, Hinglish.'"""
+        import re
+
+        tokens = re.findall(r"[A-Za-z0-9\u0900-\u097F']+", (text or "").lower())
+        if len(tokens) < 3:
+            return False
+        # Single word repeated >= 3 times consecutively or dominating >= 75% of output.
+        run = 1
+        for i in range(1, len(tokens)):
+            if tokens[i] == tokens[i - 1]:
+                run += 1
+                if run >= 3:
+                    return True
+            else:
+                run = 1
+        unique_ratio = len(set(tokens)) / float(len(tokens))
+        return len(tokens) >= 4 and unique_ratio <= 0.30
+
     def _run_decode(
         self,
         audio_f32,
@@ -405,8 +426,9 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
             beam_size=2,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 180},
+            no_speech_threshold=0.6,
             condition_on_previous_text=False,
-            initial_prompt="Korusuke, INDRA, DBMS, WhatsApp, VS Code, Hindi, English, Hinglish.",
+            initial_prompt=None,
         )
 
         texts: list[str] = []
@@ -440,6 +462,14 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
                 confidence=0.0,
                 duration_seconds=duration,
                 error="Could not understand speech — please speak clearly or try again.",
+            )
+        if self._is_hallucination_loop(full_text):
+            return VoiceTranscript(
+                text="",
+                language=str(detected_lang),
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Ignored noisy/repeated speech artifact — please repeat clearly.",
             )
         if avg_conf < self._min_confidence:
             return VoiceTranscript(

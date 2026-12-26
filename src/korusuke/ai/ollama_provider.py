@@ -204,11 +204,16 @@ class OllamaProvider(AIProvider):
                 self._active_cancel.set()
 
     def _build_messages(self, context: AIContext) -> list[dict[str, str]]:
-        messages = [{"role": "system", "content": context.system_prompt}]
+        # Fold context into a single system message so smaller local models (3B)
+        # never misinterpret secondary system blocks as a summarization prompt.
+        sys_parts = [context.system_prompt.strip()]
         if context.memory_summary:
-            messages.append({"role": "system", "content": f"Earlier conversation summary: {context.memory_summary}"})
+            sys_parts.append(
+                f"Background notes (context only — do NOT summarize these; reply directly to the latest user message):\n{context.memory_summary}"
+            )
         if context.working_memory_context:
-            messages.append({"role": "system", "content": f"Active working context:\n{context.working_memory_context}"})
+            sys_parts.append(f"Active working context:\n{context.working_memory_context}")
+        messages = [{"role": "system", "content": "\n\n".join(p for p in sys_parts if p)}]
         for msg in context.history:
             messages.append({"role": msg.role, "content": msg.content})
         messages.append({"role": "user", "content": context.user_text})
