@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KORUSUKE — 3D Intelligent Companion</title>
+  <title>KORUSUKE</title>
   <link rel="stylesheet" href="/ui/styles.css" />
   <script type="importmap">
   {
@@ -16,99 +16,77 @@
 </head>
 <body>
   <div id="app" class="studio-shell">
-    <!-- Full-Bleed Hardware WebGL2 Three.js 3D Companion Canvas -->
-    <div id="stage-wrap" class="stage-wrap">
+    <!-- Pure Full-Bleed WebGL2 3D Stage -->
+    <main id="stage-wrap" class="stage-wrap">
       <canvas id="webgl-canvas"></canvas>
 
-      <!-- Top Floating Glass HUD Strip -->
-      <header class="hud-top">
-        <div class="brand-cluster glass-pill">
+      <!-- Minimal Floating Corner Header (Zero Clutter) -->
+      <header class="hud-minimal">
+        <div class="brand-badge">
           <span class="pulse-dot" id="core-pulse-dot"></span>
-          <span class="brand-name" id="brand-name">KORUSUKE</span>
-          <span class="brand-sub" id="emotion-badge">IDLE</span>
+          <span class="brand-title">KORUSUKE</span>
+          <span class="state-word" id="emotion-badge">Ready</span>
         </div>
 
-        <div class="telemetry-cluster">
-          <div class="glass-pill stat-pill" id="pill-ai">AI: <strong id="val-ai">OLLAMA</strong></div>
-          <div class="glass-pill stat-pill" id="pill-tts">VOICE: <strong id="val-tts">KOKORO</strong></div>
-          <div class="glass-pill stat-pill" id="pill-mic">MIC: <strong id="val-mic">READY</strong></div>
-          <div class="glass-pill stat-pill" id="pill-pc">LAPTOP: <strong id="val-pc">STANDARD</strong></div>
-          <div class="glass-pill stat-pill" id="pill-user">USER: <strong id="val-user">OWNER</strong></div>
-        </div>
-
-        <div class="action-cluster">
-          <button class="icon-btn glass-pill" id="btn-reset-cam" title="Reset 3D Camera (R)">⟳ 3D Reset</button>
-          <button class="icon-btn glass-pill" id="btn-fullscreen-stage" title="Toggle Fullscreen Stage (F12)">⛶ Stage</button>
-          <button class="icon-btn glass-pill" id="btn-settings" title="Settings & Controls (Ctrl+,)">⚙ Controls</button>
-          <button class="icon-btn danger-pill" id="btn-estop" title="Emergency Stop">■ E-STOP</button>
+        <div class="corner-actions">
+          <button class="ghost-icon" id="btn-fullscreen-stage" title="Stage View (F12)">⛶</button>
+          <button class="ghost-icon" id="btn-settings" title="Control Center (Ctrl+,)">⚙</button>
+          <button class="ghost-icon danger hidden" id="btn-estop" title="Emergency Stop">■</button>
         </div>
       </header>
+    </main>
 
-      <!-- Bottom-Left Live Audio Spectrum & 3D Orbit Hint -->
-      <div class="stage-footer">
-        <div class="glass-pill audio-badge" id="audio-badge">
-          <span class="eq-bars" id="eq-bars">
-            <i></i><i></i><i></i><i></i><i></i>
-          </span>
-          <span id="audio-state-text">Standby · Drag to orbit 3D · Scroll to zoom</span>
-        </div>
-        <div class="expression-strip glass-pill" id="expression-strip">
-          <button data-emo="idle">Idle</button>
-          <button data-emo="happy">Happy</button>
-          <button data-emo="curious">Curious</button>
-          <button data-emo="listening">Listen</button>
-          <button data-emo="thinking">Think</button>
-          <button data-emo="excited">Excited</button>
-          <button data-emo="sleeping">Sleep</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Floating Glassmorphic Conversation & Command Drawer -->
-    <aside id="chat-drawer" class="chat-drawer glass-panel">
-      <div class="drawer-header">
-        <div>
-          <div class="drawer-title">Neural Command &amp; Chat</div>
-          <div class="drawer-sub" id="vram-sub">GPU telemetry loading...</div>
-        </div>
-        <button class="mini-btn" id="btn-clear-chat" title="Clear visible chat">Clear</button>
+    <!-- Sleek Frosted Obsidian Glass Conversation Drawer -->
+    <aside id="chat-drawer" class="chat-drawer">
+      <div class="drawer-head">
+        <span class="drawer-label" id="active-model-pill">qwen2.5 · voice ready</span>
+        <button class="text-btn" id="btn-clear-chat" title="Clear chat">Clear</button>
       </div>
 
       <div id="chat-messages" class="chat-messages"></div>
 
       <div id="streaming-banner" class="streaming-banner hidden">
-        <span class="thinking-dot"></span>
-        <span id="streaming-text">Thinking...</span>
-      </div>
-
-      <div class="quick-chips" id="quick-chips">
-        <button data-cmd="/hw">Hardware</button>
-        <button data-cmd="/vram">VRAM</button>
-        <button data-cmd="/pc status">PC Status</button>
-        <button data-cmd="/briefing">Briefing</button>
-        <button data-cmd="/recall">Recall Memory</button>
+        <span class="typing-pulse"></span>
+        <span id="streaming-text">Thinking</span>
       </div>
 
       <form id="chat-form" class="chat-input-bar">
-        <button type="button" id="btn-ptt" class="ptt-btn" title="Push-to-Talk Voice (F10)">🎙</button>
+        <button type="button" id="btn-ptt" class="mic-btn" title="Voice Input (F10)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </button>
         <input
           id="chat-input"
           type="text"
           autocomplete="off"
-          placeholder="Ask KORUSUKE (English / Hinglish), run workflows, or /help ..."
+          placeholder="Ask anything or speak with F10..."
         />
-        <button type="button" id="btn-cancel-turn" class="cancel-btn hidden" title="Stop active request">Stop</button>
-        <button type="submit" id="btn-send" class="send-btn">Send</button>
+        <button type="button" id="btn-cancel-turn" class="stop-btn hidden" title="Stop">Stop</button>
+        <button type="submit" id="btn-send" class="send-btn" title="Send">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>
+          </svg>
+        </button>
       </form>
     </aside>
 
-    <!-- Slide-Over Glass Settings & Diagnostics Modal -->
+    <!-- Hidden Slide-Over Controls & Diagnostics (Opened only when clicked or Ctrl+,) -->
     <div id="settings-modal" class="settings-modal hidden">
-      <div class="settings-card glass-panel">
+      <div class="settings-card">
         <div class="settings-head">
-          <h2>KORUSUKE Control Center</h2>
-          <button id="btn-close-settings" class="mini-btn">✕ Close</button>
+          <div>
+            <h2>Control Center</h2>
+            <p class="settings-sub" id="vram-sub">Loading hardware status...</p>
+          </div>
+          <div class="head-right">
+            <button id="btn-modal-estop" class="pill-danger">E-STOP</button>
+            <button id="btn-close-settings" class="text-btn">Done</button>
+          </div>
         </div>
+
         <div class="settings-grid">
           <section class="set-box">
             <h3>Brain &amp; Performance</h3>
@@ -118,27 +96,28 @@
               <button class="set-btn" data-slash="/perf performance">PERFORMANCE</button>
             </div>
             <div class="btn-row">
-              <button class="set-btn" data-slash="/provider ollama">Ollama LLM</button>
-              <button class="set-btn" data-slash="/provider mock">Offline Mock</button>
-              <button class="set-btn" data-slash="/tier">Check Tiers</button>
+              <button class="set-btn" data-slash="/hw">Hardware Info</button>
+              <button class="set-btn" data-slash="/vram">VRAM Status</button>
+              <button class="set-btn" data-slash="/tier">Model Tiers</button>
             </div>
           </section>
 
           <section class="set-box">
-            <h3>Voice &amp; Audio Pipeline</h3>
+            <h3>Voice &amp; Audio</h3>
             <div class="btn-row">
-              <button class="set-btn" id="btn-toggle-mic">Toggle Mic Mute (F11)</button>
-              <button class="set-btn" id="btn-toggle-tts">Toggle Voice Mute</button>
+              <button class="set-btn" id="btn-toggle-mic">Mute Mic (F11)</button>
+              <button class="set-btn" id="btn-toggle-tts">Mute Voice</button>
+              <button class="set-btn" data-slash="/tts preview">Preview Voice</button>
             </div>
             <div class="btn-row">
-              <button class="set-btn" data-slash="/tts preview">Preview Kokoro</button>
-              <button class="set-btn" data-slash="/mic diag">Mic Diagnostic</button>
+              <button class="set-btn" data-slash="/mic diag">Mic Self-Test</button>
               <button class="set-btn" data-slash="/continuous on">Continuous On</button>
+              <button class="set-btn" id="btn-reset-cam">Reset 3D View</button>
             </div>
           </section>
 
           <section class="set-box">
-            <h3>Connected Robot &amp; PC Access</h3>
+            <h3>Connected Robot &amp; Laptop Control</h3>
             <div class="btn-row">
               <button class="set-btn" data-slash="/pc profile basic">PC: BASIC</button>
               <button class="set-btn" data-slash="/pc profile standard">PC: STANDARD</button>
@@ -151,15 +130,17 @@
           </section>
 
           <section class="set-box">
-            <h3>Multi-User &amp; Cognitive Memory</h3>
+            <h3>Identity &amp; Memory</h3>
             <div class="btn-row">
               <button class="set-btn" data-slash="/user owner">Owner Profile</button>
               <button class="set-btn" data-slash="/user guest">Guest Sandbox</button>
               <button class="set-btn" data-slash="/consolidate">Consolidate Memory</button>
+              <button class="set-btn" data-slash="/recall">Recall Memory</button>
             </div>
           </section>
         </div>
-        <pre id="settings-output" class="settings-output">Select any control above to configure or run live diagnostics.</pre>
+
+        <pre id="settings-output" class="settings-output">System ready.</pre>
       </div>
     </div>
   </div>
