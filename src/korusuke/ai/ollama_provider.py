@@ -271,7 +271,7 @@ class OllamaProvider(AIProvider):
         raw_content = str(msg.get("content") or "")
         native_calls = ResponseValidator._validate_tool_calls(msg.get("tool_calls"))
         if native_calls and not raw_content.strip():
-            raw_content = json.dumps({"reply": "On it.", "emotion": "thinking"})
+            raw_content = json.dumps({"reply": "", "emotion": "thinking"})
         eval_count = int(data.get("eval_count") or 0)
         eval_dur_ns = int(data.get("eval_duration") or 0)
         tps = round((eval_count / (eval_dur_ns / 1e9)), 1) if eval_count > 0 and eval_dur_ns > 0 else 0.0
@@ -401,7 +401,7 @@ class OllamaProvider(AIProvider):
         raw_content = "".join(chunks)
         native_calls = ResponseValidator._validate_tool_calls(raw_native_calls)
         if native_calls and not raw_content.strip():
-            raw_content = json.dumps({"reply": "On it.", "emotion": "thinking"})
+            raw_content = json.dumps({"reply": "", "emotion": "thinking"})
         if eval_count == 0 and raw_content:
             eval_count = max(1, len(raw_content) // 4)
         tps = 0.0

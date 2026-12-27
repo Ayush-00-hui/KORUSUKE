@@ -413,6 +413,7 @@ class ConversationEngine:
         if redacted_input:
             final_reply = f"[Privacy] Detected and redacted secret-like text.\n{final_reply}"
 
+        rendered_parts: list[str] = []
         for res in task_results:
             if res.task == TaskName.WEB_SEARCH.value and web_results_text and sources:
                 continue
@@ -420,6 +421,8 @@ class ConversationEngine:
                 TaskName.GET_DATETIME.value,
                 TaskName.LIST_REMINDERS.value,
                 TaskName.OPEN_APP.value,
+                TaskName.MUSIC_CONTROL.value,
+                "add_reminder",
                 "find_files",
                 "recent_documents",
                 "open_project",
@@ -431,13 +434,29 @@ class ConversationEngine:
                 "power_control",
                 "uia_action",
                 "browser_action",
+                "spotify_control",
+                "recall_memory",
+                "save_memory",
+                "delete_memory",
                 "todo_list",
+                "notes_list",
+                "list_notes",
                 "daily_agenda",
+                "daily_briefing",
                 "system_status",
                 "study_timer",
             } or not res.ok:
-                if res.message and res.message not in final_reply:
-                    final_reply = f"{final_reply}\n{res.message}"
+                if res.message and res.message not in final_reply and res.message not in rendered_parts:
+                    rendered_parts.append(res.message)
+
+        if rendered_parts:
+            stripped = final_reply.strip().lower()
+            if not stripped or stripped in {"on it.", "on it", "done.", "sure.", "ok."}:
+                final_reply = "\n".join(rendered_parts)
+            else:
+                final_reply = f"{final_reply}\n" + "\n".join(rendered_parts)
+        elif not final_reply.strip():
+            final_reply = "Done."
 
         if sources:
             src_lines = ["Sources (live web):"] + [

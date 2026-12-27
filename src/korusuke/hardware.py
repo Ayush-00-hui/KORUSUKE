@@ -110,13 +110,14 @@ PERFORMANCE_BUDGETS: dict[PerformanceMode, PerformanceBudget] = {
     ),
     PerformanceMode.BALANCED: PerformanceBudget(
         mode=PerformanceMode.BALANCED,
-        stt_device="cpu",
-        stt_compute_type="int8",
+        stt_device="auto",
+        stt_compute_type="auto",
         stt_model_size="small",
         llm_num_ctx=4096,
         llm_max_tokens=512,
         allow_gpu_tts=False,
         lazy_unload_seconds=180.0,
+        min_vram_for_gpu_stt_mb=900,
     ),
     PerformanceMode.PERFORMANCE: PerformanceBudget(
         mode=PerformanceMode.PERFORMANCE,
@@ -127,6 +128,7 @@ PERFORMANCE_BUDGETS: dict[PerformanceMode, PerformanceBudget] = {
         llm_max_tokens=1024,
         allow_gpu_tts=True,
         lazy_unload_seconds=300.0,
+        min_vram_for_gpu_stt_mb=900,
     ),
 }
 

@@ -17,8 +17,8 @@ ai:
   summarize_after_messages: 16
   ollama:
     base_url: http://127.0.0.1:11434
-    model: korusuke-hinglish:3b
-    num_ctx: 2048
+    model: qwen2.5:7b-instruct-q4_K_M
+    num_ctx: 4096
     keep_alive: 5m
     stream: true
   llamacpp:
@@ -103,7 +103,7 @@ agent:
   approved_dirs: []
   projects:
     korusuke: .
-  permission_profile: standard
+  permission_profile: advanced
   approved_discovered_apps: []
   trusted_categories:
   - system
@@ -150,16 +150,16 @@ voice:
   stt_backend: auto
   stt_recognizer: auto
   stt_model_size: small
-  stt_device: cpu
-  stt_compute_type: int8
+  stt_device: auto
+  stt_compute_type: auto
   stt_language: auto
   stt_device_index: null
   stt_muted: false
   stt_sample_rate: 16000
   stt_max_seconds: 12.0
-  stt_silence_rms: 0.008
-  stt_min_confidence: 0.25
-  stt_end_silence_seconds: 1.0
+  stt_silence_rms: 0.005
+  stt_min_confidence: 0.22
+  stt_end_silence_seconds: 0.72
   vad_sensitivity: 0.6
   echo_guard_seconds: 0.55
   half_duplex_echo_guard: true

@@ -502,7 +502,7 @@ class OfflineIntentEngine:
                     TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "volume", "volume": int(m_vol.group(1))}, source="user")
                 ],
             )
-        m_play = None if _multi_step else _MUSIC_PLAY_RE.search(cleaned)
+        m_play = None if (_multi_step or "spotify" in cleaned.lower()) else _MUSIC_PLAY_RE.search(cleaned)
         if m_play:
             track = m_play.group(1).strip().rstrip(".") or None
             args = {"action": "play"}

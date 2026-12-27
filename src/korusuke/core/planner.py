@@ -95,7 +95,7 @@ _BROWSER_SITE_PLAN_RE = re.compile(
     re.IGNORECASE,
 )
 _SPOTIFY_PLAY_PLAN_RE = re.compile(
-    r"^\s*(?:please\s+)?(?:open|launch|start)\s+spotify\s+(?:and\s+then|and|then)\s+play\s+(.+?)\s*[.?!]*$",
+    r"^\s*(?:please\s+)?(?:open|launch|start)\s+spotify\s+(?:and\s+then|and|then)\s+(?:a\s+)?(?:play|resume)\s+(.+?)\s*[.?!]*$",
     re.IGNORECASE,
 )
 _SPOTIFY_PLAY_HI_RE = re.compile(
@@ -636,11 +636,14 @@ class GoalPlanner:
             plan.is_compound = True
             return plan
 
-        # 3. "Open Spotify and play <Song>" / "Spotify kholo aur <Song> bajao"
+        # 3. "Open Spotify and play <Song>" / "Open Spotify and resume" / "Spotify kholo aur <Song> bajao"
         m_sp = _SPOTIFY_PLAY_PLAN_RE.match(cleaned) or _SPOTIFY_PLAY_HI_RE.match(cleaned)
         if m_sp:
             song = m_sp.group(1).strip(" .!?")
-            if self._is_vague_song(song):
+            is_resume = bool(re.search(r"\b(?:resume|continue)\b", cleaned, re.IGNORECASE)) and not re.search(
+                r"\bby\s+", song, re.IGNORECASE
+            )
+            if not is_resume and self._is_vague_song(song):
                 pref = self.memory.get_preference("favorite_song") if self.memory is not None and hasattr(self.memory, "get_preference") else None
                 if not pref:
                     plan = self.create_plan(cleaned, [])
@@ -649,10 +652,15 @@ class GoalPlanner:
                     plan.clarification_kind = "missing_song"
                     return plan
                 song = pref
+            play_step = (
+                PlanStep(id="play", name="Resume Spotify playback", tool="spotify_control", args={"action": "play"}, depends_on=("wait",), expected_outcome="Resumed Spotify")
+                if is_resume
+                else PlanStep(id="play", name=f"Play '{song}' on Spotify", tool="spotify_control", args={"action": "play", "query": song}, depends_on=("wait",), expected_outcome=f"Playing/searching {song}")
+            )
             steps = [
                 PlanStep(id="launch", name="Launch Spotify", tool="spotify_control", args={"action": "launch"}, expected_outcome="Spotify started"),
                 PlanStep(id="wait", name="Wait for Spotify window", tool="wait_for_app", args={"app": "spotify", "timeout_seconds": 6.0}, depends_on=("launch",), idempotent=True, max_retries=1),
-                PlanStep(id="play", name=f"Play '{song}' on Spotify", tool="spotify_control", args={"action": "play", "query": song}, depends_on=("wait",), expected_outcome=f"Playing/searching {song}"),
+                play_step,
             ]
             plan = self.create_plan(cleaned, steps)
             plan.is_compound = True
