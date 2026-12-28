@@ -6,6 +6,7 @@ __pycache__/
 dist/
 build/
 .venv/
+.venv-*/
 venv/
 
 # Secrets & local runtime data
@@ -13,7 +14,14 @@ venv/
 data/
 logs/
 models/
+voice_lab/models/
+voice_lab/samples/
+voice_lab/private_refs/
 *.onnx
+*.safetensors
+*.pt
+*.pth
+*.wav
 *.db
 *.db-shm
 *.db-wal

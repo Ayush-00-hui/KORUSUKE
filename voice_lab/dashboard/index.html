@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KORUSUKE — Expressive Voice Lab</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>KORUSUKE · Voice Lab</h1>
+        <p class="sub">Local-only speech evaluation · <code>127.0.0.1</code></p>
+      </div>
+    </div>
+    <div class="status-pills" id="statusPills">
+      <span class="pill" id="pillKokoro">Kokoro CPU: checking…</span>
+      <span class="pill" id="pillChatterbox">Chatterbox CUDA: checking…</span>
+      <span class="pill" id="pillHost">Host: —</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="synth">Synthesize</button>
+    <button class="tab" data-tab="compare">Compare &amp; Blind A/B</button>
+    <button class="tab" data-tab="scorecard">Human Scorecard</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: SYNTHESIZE -->
+    <section class="panel active" id="tab-synth">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Interactive Synthesis</h2>
+          <div class="field-row">
+            <label>Engine
+              <select id="engineSelect">
+                <option value="chatterbox">Chatterbox Multilingual (CUDA · RTX 5070 · warm worker)</option>
+                <option value="kokoro">Kokoro-82M (CPU · ONNX · fast fallback)</option>
+              </select>
+            </label>
+            <label>Voice
+              <select id="voiceSelect"></select>
+            </label>
+            <label>Language
+              <select id="langSelect"></select>
+            </label>
+            <label id="precisionWrap">Precision
+              <select id="precisionSelect">
+                <option value="t3_bf16">t3_bf16 (lower VRAM, fast)</option>
+                <option value="fp32">fp32 (upstream default)</option>
+                <option value="t3_fp16">t3_fp16 (experimental)</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint" id="langHint"></p>
+          <div class="actions" style="margin-top:0; margin-bottom:10px;">
+            <label class="inline-toggle">
+              <input type="checkbox" id="normHinglishToggle" checked />
+              Auto-normalize Roman Hinglish → Devanagari (keeps tech words)
+            </label>
+            <label class="inline-toggle">
+              <input type="checkbox" id="autoRetryToggle" checked />
+              Auto-retry on repetition/runaway
+            </label>
+          </div>
+
+          <label>Quick-load Corpus Utterance
+            <select id="corpusSelect"><option value="">— Custom text —</option></select>
+          </label>
+
+          <label>Text to Synthesize
+            <textarea id="textInput" rows="3" maxlength="500" placeholder="Enter English, Devanagari Hindi, or Roman Hinglish…"></textarea>
+          </label>
+
+          <div class="controls-grid">
+            <div class="ctrl" id="ctrlSpeed">
+              <div class="ctrl-head"><span>Speed</span><strong id="speedVal">1.00×</strong></div>
+              <input type="range" id="speedInput" min="0.5" max="2.0" step="0.05" value="1.0" />
+              <small class="ctrl-note" id="speedNote">Supported by Kokoro ONNX</small>
+            </div>
+            <div class="ctrl" id="ctrlExag">
+              <div class="ctrl-head"><span>Exaggeration</span><strong id="exagVal">0.50</strong></div>
+              <input type="range" id="exagInput" min="0.25" max="1.5" step="0.05" value="0.5" />
+              <small class="ctrl-note" id="exagNote">Native Chatterbox prosody intensity</small>
+            </div>
+            <div class="ctrl" id="ctrlCfg">
+              <div class="ctrl-head"><span>CFG Weight</span><strong id="cfgVal">0.50</strong></div>
+              <input type="range" id="cfgInput" min="0.0" max="1.0" step="0.05" value="0.5" />
+              <small class="ctrl-note" id="cfgNote">Native Chatterbox guidance / pacing</small>
+            </div>
+            <div class="ctrl" id="ctrlSeed">
+              <div class="ctrl-head"><span>Seed</span></div>
+              <input type="number" id="seedInput" value="42" min="0" max="999999" />
+              <small class="ctrl-note" id="seedNote">Reproducible sampling seed</small>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="btnGenerate" class="btn-primary">Generate Audio</button>
+            <button id="btnUnload" class="btn-secondary">Unload GPU VRAM</button>
+            <span id="genStatus" class="status-text"></span>
+          </div>
+          <div id="genError" class="error-box hidden"></div>
+        </div>
+
+        <div class="card">
+          <h2>Playback &amp; Telemetry</h2>
+          <div id="synthEmpty" class="muted-box">Generate an utterance to inspect audio, latency, RTF, RAM, and VRAM metrics.</div>
+          <div id="synthResult" class="hidden">
+            <div class="badge-row">
+              <span class="badge raw">RAW UNMODIFIED</span>
+              <span class="badge" id="resEngine">—</span>
+              <span class="badge" id="resDevice">—</span>
+            </div>
+            <audio id="synthAudio" controls preload="metadata"></audio>
+            <div class="download-row">
+              <a id="synthDownload" class="btn-secondary" download>Download Raw WAV</a>
+            </div>
+            <div class="metrics-grid" id="metricsGrid"></div>
+            <p class="hint" id="resControlNote"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: COMPARE & BLIND A/B -->
+    <section class="panel" id="tab-compare">
+      <div class="card">
+        <div class="split-head">
+          <h2>Identical-Text Side-by-Side Comparison</h2>
+          <label class="inline-toggle">
+            <input type="checkbox" id="blindToggle" />
+            Blind A/B Mode (hide engine labels until reveal)
+          </label>
+        </div>
+
+        <div class="field-row">
+          <label>Comparison Group
+            <select id="cmpGroup">
+              <option value="paired">Kokoro vs Chatterbox (Same Corpus Text)</option>
+              <option value="ablation">Step 4b Hinglish Ablation (Roman hi / Roman en / Devanagari)</option>
+              <option value="emotion">Step 5 Group B (Native Exaggeration / CFG Sweep)</option>
+            </select>
+          </label>
+          <label>Utterance
+            <select id="cmpUtterance"></select>
+          </label>
+        </div>
+
+        <div class="text-preview" id="cmpText">—</div>
+
+        <div class="grid-2">
+          <div class="subcard">
+            <div class="subcard-head">
+              <strong id="titleA">Candidate A</strong>
+              <span class="badge raw" id="badgeA">RAW</span>
+            </div>
+            <select id="selectA"></select>
+            <audio id="audioA" controls preload="metadata"></audio>
+            <div class="mini-meta" id="metaA"></div>
+            <div class="download-row">
+              <a id="dlA" class="btn-secondary" download>Download Raw</a>
+              <button id="lmA" class="btn-secondary">Level-Match (-18 dBFS)</button>
+            </div>
+            <div class="lm-slot hidden" id="lmSlotA"></div>
+          </div>
+
+          <div class="subcard">
+            <div class="subcard-head">
+              <strong id="titleB">Candidate B</strong>
+              <span class="badge raw" id="badgeB">RAW</span>
+            </div>
+            <select id="selectB"></select>
+            <audio id="audioB" controls preload="metadata"></audio>
+            <div class="mini-meta" id="metaB"></div>
+            <div class="download-row">
+              <a id="dlB" class="btn-secondary" download>Download Raw</a>
+              <button id="lmB" class="btn-secondary">Level-Match (-18 dBFS)</button>
+            </div>
+            <div class="lm-slot hidden" id="lmSlotB"></div>
+          </div>
+        </div>
+
+        <div class="vote-bar">
+          <button id="btnShuffle" class="btn-secondary">Shuffle A / B</button>
+          <button id="btnReveal" class="btn-secondary hidden">Reveal Engines</button>
+          <span class="spacer"></span>
+          <button class="btn-vote" data-winner="A">Prefer A</button>
+          <button class="btn-vote" data-winner="tie">Tie</button>
+          <button class="btn-vote" data-winner="B">Prefer B</button>
+          <span id="voteStatus" class="status-text"></span>
+        </div>
+        <div id="abWarning" class="warn-box hidden"></div>
+      </div>
+
+      <div class="card">
+        <h3>Saved Comparison Votes (<span id="voteCount">0</span>)</h3>
+        <div id="votesList" class="muted-box">No listening votes recorded yet.</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: HUMAN SCORECARD -->
+    <section class="panel" id="tab-scorecard">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Human Listening Scorecard (1–5)</h2>
+          <p class="hint">All scores start blank. Only Ayush enters real listening scores; nothing is auto-filled.</p>
+          <div class="field-row">
+            <label>Candidate / Engine Profile
+              <input id="scCandidate" type="text" placeholder="e.g. kokoro-onnx hf_alpha + af_heart" />
+            </label>
+            <label>Preferred Speaker Config
+              <input id="scSpeaker" type="text" placeholder="Optional preferred voice / lang / settings" />
+            </label>
+          </div>
+          <div id="scCriteriaGrid" class="criteria-grid"></div>
+          <label>Listening Notes
+            <textarea id="scNotes" rows="3" placeholder="Pronunciation issues, naturalness, pacing, ending artifacts…"></textarea>
+          </label>
+          <div class="actions">
+            <button id="btnSaveScore" class="btn-primary">Save Scorecard Entry</button>
+            <button id="btnClearScore" class="btn-secondary">Clear Blank</button>
+            <span id="scStatus" class="status-text"></span>
+          </div>
+          <div id="scError" class="error-box hidden"></div>
+        </div>
+
+        <div class="card">
+          <h2>Saved Human Evaluations</h2>
+          <div id="scHistory" class="muted-box">No human listening scores saved yet.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

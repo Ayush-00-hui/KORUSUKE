@@ -1,0 +1,20 @@
+# Model weights, reference audio, generated WAVs, and virtual environments
+.venv/
+.venv-*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+models/
+weights/
+private_refs/
+reference_audio/
+samples/*.wav
+samples/**/*.wav
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.ckpt
+.env
