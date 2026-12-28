@@ -1,0 +1,11 @@
+{
+  "run_id": "chatterbox_20261228_211040_42c829",
+  "engine": "chatterbox",
+  "created_at": "2026-12-28T21:11:43.683222",
+  "total": 4,
+  "succeeded": 4,
+  "failed": 0,
+  "csv": "reports/runs/chatterbox_20261228_211040_42c829/benchmark_results.csv",
+  "summary_md": "reports/runs/chatterbox_20261228_211040_42c829/SUMMARY.md",
+  "samples_dir": "samples/runs/chatterbox_20261228_211040_42c829"
+}

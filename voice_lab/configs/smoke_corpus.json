@@ -1,0 +1,89 @@
+{
+  "corpus_id": "korusuke_expressive_v1a",
+  "utterances": [
+    {
+      "id": "neutral_hi",
+      "category": "Neutral Hindi",
+      "language": "hi",
+      "emotion": "neutral",
+      "text": "नमस्ते आयुष भैया! आज हम क्या नया बनाने वाले हैं?"
+    },
+    {
+      "id": "happy_hinglish",
+      "category": "Happy Hinglish",
+      "language": "hinglish",
+      "emotion": "happy",
+      "text": "Arey wah Ayush bhaiya! Aaj ka kaam toh kamaal ka ho gaya!"
+    },
+    {
+      "id": "excited_hi",
+      "category": "Excited Hindi",
+      "language": "hi",
+      "emotion": "excited",
+      "text": "वाह! हमारा नया रोबोट आखिरकार तैयार हो गया!"
+    },
+    {
+      "id": "caring_hinglish",
+      "category": "Caring Hinglish",
+      "language": "hinglish",
+      "emotion": "caring",
+      "text": "Koi baat nahi bhaiya, hum is problem ko dheere dheere solve kar lenge."
+    },
+    {
+      "id": "confused",
+      "category": "Confused",
+      "language": "hinglish",
+      "emotion": "confused",
+      "text": "Ek minute, mujhe samajh nahi aaya. Aap Brave ki baat kar rahe ho ya Chrome ki?"
+    },
+    {
+      "id": "playful",
+      "category": "Playful",
+      "language": "hinglish",
+      "emotion": "playful",
+      "text": "Hehe! Aaj toh main tumse bhi zyada smart nikla!"
+    },
+    {
+      "id": "surprised_hi",
+      "category": "Surprised Hindi",
+      "language": "hi",
+      "emotion": "surprised",
+      "text": "अरे! ये इतनी जल्दी कैसे हो गया?"
+    },
+    {
+      "id": "sleepy",
+      "category": "Sleepy",
+      "language": "hinglish",
+      "emotion": "sleepy",
+      "text": "Bahut raat ho gayi bhaiya, kal phir se kaam karenge."
+    },
+    {
+      "id": "english",
+      "category": "English",
+      "language": "en",
+      "emotion": "neutral",
+      "text": "Good morning, Ayush! Your workspace is ready. What should we work on today?"
+    },
+    {
+      "id": "tech_codemix",
+      "category": "Technical code-mixed speech",
+      "language": "hinglish",
+      "emotion": "neutral",
+      "text": "Ayush bhaiya, RTX 5070 par Python aur CUDA ka setup check kar liya?"
+    },
+    {
+      "id": "numbers_hi",
+      "category": "Numbers and pronunciation",
+      "language": "hi",
+      "emotion": "neutral",
+      "text": "आपकी मीटिंग सुबह 10 बजकर 30 मिनट पर है।"
+    },
+    {
+      "id": "irritated",
+      "category": "Controlled irritated expression",
+      "language": "hinglish",
+      "emotion": "irritated",
+      "text": "Arey yaar, ye error phir se aa gaya! Chalo, iska solution dhundhte hain."
+    }
+  ]
+}
