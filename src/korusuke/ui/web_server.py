@@ -80,6 +80,23 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
 
     @app.websocket("/ws/ui")
     async def ws_ui(websocket: WebSocket) -> None:
+        # Strict localhost Host & Origin validation (CSWSH / DNS-rebinding protection).
+        allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver", "testclient"}
+        raw_host = (websocket.headers.get("host") or "").strip().lower()
+        host_only = raw_host.split(":", 1)[0] if not raw_host.startswith("[") else raw_host.split("]", 1)[0].lstrip("[")
+        if host_only and host_only not in allowed_hosts:
+            await websocket.close(code=4403, reason="Forbidden Host header")
+            return
+        origin = (websocket.headers.get("origin") or "").strip().lower()
+        if origin:
+            from urllib.parse import urlparse as _urlparse
+
+            parsed_o = _urlparse(origin)
+            o_host = (parsed_o.hostname or "").lower()
+            if parsed_o.scheme not in {"http", "https"} or o_host not in {"127.0.0.1", "localhost", "::1"}:
+                await websocket.close(code=4403, reason="Cross-origin WebSocket rejected")
+                return
+
         await websocket.accept()
         hist = [
             {
@@ -112,6 +129,8 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         stop_push = asyncio.Event()
         cached_sys: dict[str, Any] = {}
         last_sys_at = 0.0
+        msg_timestamps: list[float] = []
+        allowed_types = {"chat", "ptt", "emotion", "cancel", "estop", "confirm", "slash", "toggle_mic", "toggle_tts"}
 
         def _sample_sys() -> dict[str, Any]:
             import psutil
@@ -187,9 +206,32 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
 
         push_task = asyncio.create_task(_push_frames())
         try:
+            import json as _json
+            import time as _time
+
             while True:
-                msg = await websocket.receive_json()
+                raw_txt = await websocket.receive_text()
+                if len(raw_txt.encode("utf-8")) > 16384:
+                    await websocket.send_json({"type": "turn_result", "reply": "Message rejected: exceeds 16 KB limit.", "emotion": "concerned"})
+                    continue
+                now_ts = _time.monotonic()
+                msg_timestamps = [t for t in msg_timestamps if now_ts - t < 1.0]
+                if len(msg_timestamps) >= 60:
+                    await websocket.send_json({"type": "turn_result", "reply": "Rate limit exceeded. Slow down.", "emotion": "concerned"})
+                    continue
+                msg_timestamps.append(now_ts)
+                try:
+                    msg = _json.loads(raw_txt)
+                except Exception:
+                    await websocket.send_json({"type": "turn_result", "reply": "Invalid JSON message.", "emotion": "concerned"})
+                    continue
+                if not isinstance(msg, dict):
+                    await websocket.send_json({"type": "turn_result", "reply": "Message payload must be a JSON object.", "emotion": "concerned"})
+                    continue
                 mtype = str(msg.get("type") or "").strip().lower()
+                if mtype not in allowed_types:
+                    await websocket.send_json({"type": "turn_result", "reply": f"Unsupported message type '{mtype}'.", "emotion": "concerned"})
+                    continue
                 if mtype == "chat":
                     txt = str(msg.get("text") or "").strip()
                     if txt:
@@ -208,8 +250,11 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                         controller.permissions.activate_emergency_stop(reason="ui")
                         controller.digital_twin.set_emergency_stop(True)
                     else:
-                        controller.permissions.resume_emergency_stop()
-                        controller.digital_twin.set_emergency_stop(False)
+                        ok_r, msg_r = controller.permissions.resume_emergency_stop(source="user")
+                        if ok_r:
+                            controller.digital_twin.set_emergency_stop(False)
+                        else:
+                            await websocket.send_json({"type": "turn_result", "reply": msg_r, "emotion": "concerned"})
                 elif mtype == "confirm":
                     cid = str(msg.get("id") or "").strip()
                     cmd = f"/{'confirm' if msg.get('approve', True) else 'cancel'} {cid}"

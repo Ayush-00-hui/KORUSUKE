@@ -29,22 +29,25 @@ class SpotifyControlSkill:
 
         if action == "next":
             ok, msg = WindowsSystemControls.media_control("next")
-            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Skipped to next Spotify track." if ok else msg, data={"app": "spotify", "action": "next"})
+            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Sent next-track media key to Spotify (playback unverified)." if ok else msg, data={"app": "spotify", "action": "next", "unverified_playback": True})
 
         if action in {"prev", "previous"}:
             ok, msg = WindowsSystemControls.media_control("prev")
-            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Returned to previous Spotify track." if ok else msg, data={"app": "spotify", "action": "prev"})
+            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Sent previous-track media key to Spotify (playback unverified)." if ok else msg, data={"app": "spotify", "action": "prev", "unverified_playback": True})
 
         if action in {"pause", "resume"}:
             ok, msg = WindowsSystemControls.media_control("play_pause")
-            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message=f"Toggled Spotify playback ({action})." if ok else msg, data={"app": "spotify", "action": action})
+            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message=f"Sent play/pause media key to Spotify ({action}; state unverified)." if ok else msg, data={"app": "spotify", "action": action, "unverified_playback": True})
 
         if action == "stop":
             ok, msg = WindowsSystemControls.media_control("stop")
-            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Sent stop media command to Spotify." if ok else msg, data={"app": "spotify", "action": "stop"})
+            return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message="Sent stop media command to Spotify (playback unverified)." if ok else msg, data={"app": "spotify", "action": "stop", "unverified_playback": True})
 
         if action == "close":
-            ok, msg, needs_c = self.apps.close_window("spotify", confirmed=True)
+            confirmed_arg = bool(args.get("confirmed", False))
+            ok, msg, needs_c = self.apps.close_window("spotify", confirmed=confirmed_arg)
+            if needs_c:
+                return TaskResult(ok=False, task="spotify_control", status="pending_confirmation", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg, data={"app": "spotify", "action": "close", "needs_confirmation": True})
             return TaskResult(ok=ok, task="spotify_control", status="executed" if ok else "failed", message=msg, data={"app": "spotify", "action": "close"})
 
         # Check saved preference before guessing an unspecified song on `play`.
@@ -108,12 +111,13 @@ class SpotifyControlSkill:
                         status="executed" if win_after else "failed",
                         message=(
                             f"Opened Spotify search for '{query}' and sent play media command "
-                            "(verified Spotify window is active; OS audio stream playback is best-effort)."
+                            "(Spotify window active; actual track playback is unverified)."
                         ),
                         data={
                             "app": "spotify",
                             "query": query,
                             "window_verified": bool(win_after),
+                            "unverified_playback": True,
                             "window_title": win_after.title if win_after else "",
                         },
                     )

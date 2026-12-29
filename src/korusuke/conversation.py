@@ -288,11 +288,12 @@ class ConversationEngine:
                 cancelled=True,
             )
 
-        if not allow_tools:
-            # Read-only synthesis over untrusted external/RAG text must never trigger tools or mutate memory.
-            ai_resp.tool_calls.clear()
-            ai_resp.commands.clear()
+        if not allow_tools or isolate_memory:
+            # Read-only synthesis over untrusted external/RAG text or guest mode must never mutate owner memory.
             ai_resp.memory_updates.clear()
+            if not allow_tools:
+                ai_resp.tool_calls.clear()
+                ai_resp.commands.clear()
 
         # Persist validated memory updates with secret redaction & sensitive-data consent check.
         pending_consents: list[str] = []
@@ -468,8 +469,8 @@ class ConversationEngine:
         for notice in consent_notices:
             final_reply = f"{final_reply}\n{notice}"
 
-        if self.privacy.should_log_conversations():
-            self._memory.add_message("assistant", final_reply, emotion=final_emotion)
+        if self.privacy.should_log_conversations() and not isolate_memory:
+            self._memory.add_message("assistant", final_reply, emotion=final_emotion, namespace="owner")
 
         return TurnResult(
             user_text=clean_text,

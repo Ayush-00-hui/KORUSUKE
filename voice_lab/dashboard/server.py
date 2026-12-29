@@ -681,7 +681,25 @@ class VoiceLabHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": f"Unknown route: {p}"})
 
+    def _is_trusted_local_request(self, *, check_origin: bool = False) -> tuple[bool, str]:
+        raw_host = (self.headers.get("Host") or "").strip().lower()
+        host_only = raw_host.split(":", 1)[0] if not raw_host.startswith("[") else raw_host.split("]", 1)[0].lstrip("[")
+        if host_only and host_only not in {"127.0.0.1", "localhost", "::1"}:
+            return False, f"Forbidden Host header '{host_only}'."
+        if check_origin:
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin:
+                parsed_o = urlparse(origin)
+                o_host = (parsed_o.hostname or "").lower()
+                if parsed_o.scheme not in {"http", "https"} or o_host not in {"127.0.0.1", "localhost", "::1"}:
+                    return False, "Cross-origin POST request rejected."
+        return True, ""
+
     def do_POST(self) -> None:
+        ok_req, req_err = self._is_trusted_local_request(check_origin=True)
+        if not ok_req:
+            self._send_json(403, {"error": req_err})
+            return
         parsed = urlparse(self.path)
         payload, err = self._read_json()
         if payload is None:

@@ -1,14 +1,15 @@
-"""Authoritative PermissionManager unifying policy checks, confirmations, and emergency stop."""
+"""Authoritative PermissionManager unifying policy checks, user-bound confirmations, and emergency stop."""
 
 from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from typing import Any, Callable
 
 from korusuke.agent.pc_policy import PermissionProfile, is_tool_permitted
 from korusuke.core.event_bus import EventBus, EventTopics
-from korusuke.models import PermissionLevel, TaskCommand, TaskName, TaskResult
+from korusuke.models import PermissionLevel, TaskCommand, TaskResult
 from korusuke.security import PROHIBITED_COMMAND_NAMES, PermissionPolicy
 from korusuke.tools import ToolRegistry
 
@@ -16,19 +17,45 @@ logger = logging.getLogger(__name__)
 
 
 class PermissionManager:
-    """Single source of truth for emergency stop, profile tiers, disabled tools, and pending confirmations."""
+    """Single source of truth for emergency stop, profile caps, disabled tools, and session-bound confirmations."""
 
     def __init__(
         self,
         policy: PermissionPolicy,
         tool_registry: ToolRegistry,
         event_bus: EventBus | None = None,
+        *,
+        user_manager: Any = None,
+        comms: Any = None,
+        privacy: Any = None,
     ) -> None:
         self.policy = policy
         self.tool_registry = tool_registry
         self._bus = event_bus
+        self._users = user_manager
+        self._comms = comms
+        self._privacy = privacy
         self._lock = threading.RLock()
         self._emergency_stopped = False
+        self._estop_callbacks: list[Callable[[str], None]] = []
+
+        if self._users is not None and hasattr(self._users, "on_user_switch"):
+            self._users.on_user_switch(lambda _prev, _new: self.invalidate_all_pending(reason="user_switch"))
+
+    def attach_user_manager(self, user_manager: Any) -> None:
+        self._users = user_manager
+        if hasattr(user_manager, "on_user_switch"):
+            user_manager.on_user_switch(lambda _prev, _new: self.invalidate_all_pending(reason="user_switch"))
+
+    def attach_comms_and_privacy(self, *, comms: Any = None, privacy: Any = None) -> None:
+        if comms is not None:
+            self._comms = comms
+        if privacy is not None:
+            self._privacy = privacy
+
+    def on_emergency_stop(self, callback: Callable[[str], None]) -> None:
+        with self._lock:
+            self._estop_callbacks.append(callback)
 
     @property
     def is_emergency_stopped(self) -> bool:
@@ -39,15 +66,26 @@ class PermissionManager:
     def profile(self) -> PermissionProfile:
         return self.tool_registry.permission_profile
 
-    def set_profile(self, profile: PermissionProfile | str) -> PermissionProfile:
+    def set_profile(self, profile: PermissionProfile | str, *, source: str = "user") -> PermissionProfile:
+        if source == "ai":
+            raise PermissionError("AI output cannot change permission profiles.")
         prof = profile if isinstance(profile, PermissionProfile) else PermissionProfile(profile.strip().lower())
+        if self._users is not None and not self._users.is_profile_within_cap(prof):
+            cap = self._users.active_profile.max_permission_profile
+            raise PermissionError(
+                f"Active user '{self._users.active_profile.display_name}' is capped at '{cap.value.upper()}' profile."
+            )
         self.tool_registry.permission_profile = prof
         return prof
 
     def is_tool_disabled(self, tool_name: str) -> bool:
         return tool_name.strip().lower() in self.tool_registry.disabled_tools
 
-    def set_tool_enabled(self, tool_name: str, enabled: bool) -> None:
+    def set_tool_enabled(self, tool_name: str, enabled: bool, *, source: str = "user") -> None:
+        if source == "ai":
+            raise PermissionError("AI output cannot toggle tool availability.")
+        if self._users is not None and self._users.is_guest_mode:
+            raise PermissionError("Owner authentication required to toggle tool availability.")
         t = tool_name.strip().lower()
         if enabled:
             self.tool_registry.disabled_tools.discard(t)
@@ -55,38 +93,70 @@ class PermissionManager:
             self.tool_registry.disabled_tools.add(t)
 
     def can_run_tool(self, tool_name: str) -> tuple[bool, str]:
-        """Enforce emergency stop, prohibited list, PermissionProfile, and per-tool switches."""
+        """Enforce emergency stop, prohibited list, PermissionProfile, guest cap, and per-tool switches."""
         if self.is_emergency_stopped:
-            return False, "Emergency stop is active. Use '/agent resume' to re-enable."
+            return False, "Emergency stop is active. Authenticated owner must resume."
         name = (tool_name or "").strip().lower()
         if not name or name in PROHIBITED_COMMAND_NAMES:
             return False, f"Tool '{name}' is prohibited by security policy."
         return is_tool_permitted(name, self.tool_registry.permission_profile, self.tool_registry.disabled_tools)
 
     def can_run_task(self, command: TaskCommand) -> tuple[bool, str]:
-        """Apply unified PermissionManager checks to deterministic TaskCommands before execution."""
         if self.is_emergency_stopped:
-            return False, "Emergency stop is active. Use '/agent resume' to re-enable."
+            return False, "Emergency stop is active. Authenticated owner must resume."
         return self.can_run_tool(command.name.value)
 
+    def invalidate_all_pending(self, reason: str = "session_change") -> None:
+        """Clear ALL pending confirmations/consents and rotate session IDs."""
+        new_sid = uuid.uuid4().hex[:10]
+        with self.tool_registry._lock:
+            self.tool_registry._pc_pending.clear()
+            self.tool_registry._session_id = new_sid
+        with self.policy._lock:
+            self.policy._pending.clear()
+            self.policy._session_id = new_sid
+        if self._comms is not None and hasattr(self._comms, "confirmations"):
+            try:
+                conf = self._comms.confirmations
+                if hasattr(conf, "clear"):
+                    conf.clear()
+                elif hasattr(conf, "_pending"):
+                    conf._pending.clear()
+            except Exception:
+                pass
+        if self._privacy is not None and hasattr(self._privacy, "_pending"):
+            try:
+                self._privacy._pending.clear()
+            except Exception:
+                pass
+        logger.info("Invalidated all pending confirmations (reason=%s, rotated_session=%s)", reason, new_sid)
+
     def activate_emergency_stop(self, reason: str = "user") -> None:
+        callbacks: list[Callable[[str], None]] = []
         with self._lock:
             self._emergency_stopped = True
-            with self.tool_registry._lock:
-                self.tool_registry._pc_pending.clear()
-            with self.policy._lock:
-                self.policy._pending.clear()
+            callbacks = list(self._estop_callbacks)
+        self.invalidate_all_pending(reason=f"estop:{reason}")
+        for cb in callbacks:
+            try:
+                cb(reason)
+            except Exception:
+                logger.exception("Emergency-stop callback failed")
         if self._bus:
             self._bus.publish(EventTopics.EMERGENCY_STOP, {"reason": reason}, source="permission_manager")
 
-    def resume_emergency_stop(self) -> None:
+    def resume_emergency_stop(self, *, source: str = "user") -> tuple[bool, str]:
+        if source == "ai":
+            return False, "AI output cannot resume from emergency stop."
+        if self._users is not None and not self._users.is_owner_authenticated:
+            return False, "Owner authentication required to resume from emergency stop."
         with self._lock:
             self._emergency_stopped = False
         if self._bus:
             self._bus.publish(EventTopics.EMERGENCY_RESUMED, {}, source="permission_manager")
+        return True, "Emergency stop cleared by authenticated owner."
 
     def list_all_pending(self) -> list[tuple[str, str, str]]:
-        """Return [(kind, id, summary)] across task policy and PC tool queues (pruning expired)."""
         items: list[tuple[str, str, str]] = []
         for p in self.policy.list_pending():
             items.append(("task", p.id, p.summary))
@@ -98,14 +168,32 @@ class PermissionManager:
         self,
         confirmation_id: str,
         task_executor: Callable[[TaskCommand, bool], TaskResult],
+        *,
+        source: str = "user",
     ) -> TaskResult | None:
+        if source == "ai":
+            return TaskResult(
+                ok=False,
+                task="confirm",
+                status="rejected",
+                permission=PermissionLevel.PROHIBITED,
+                message="AI output cannot approve confirmations.",
+            )
         if self.is_emergency_stopped:
             return TaskResult(
                 ok=False,
                 task="confirm",
                 status="rejected",
                 permission=PermissionLevel.PROHIBITED,
-                message="Emergency stop is active. Use '/agent resume' before confirming actions.",
+                message="Emergency stop is active. Authenticated owner must resume before confirming actions.",
+            )
+        if self._users is not None and not self._users.is_owner_authenticated:
+            return TaskResult(
+                ok=False,
+                task="confirm",
+                status="rejected",
+                permission=PermissionLevel.PROHIBITED,
+                message="Guest mode cannot approve consequential confirmations.",
             )
         pc_res = self.tool_registry.confirm_pc_action(confirmation_id)
         if pc_res is not None:
@@ -122,7 +210,7 @@ class PermissionManager:
         pending = self.policy.pop_confirmation(confirmation_id)
         if pending is not None:
             return TaskResult(
-                ok=True,
+                ok=False,
                 task="cancel",
                 status="rejected",
                 message=f"Cancelled pending action [{confirmation_id}]: {pending.summary}",

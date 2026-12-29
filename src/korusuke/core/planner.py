@@ -272,6 +272,18 @@ class GoalPlanner:
 
         runner = step_runner or _default_runner
 
+        # Validate dependency references upfront (no missing or cyclic/forward references).
+        valid_ids = {s.id for s in plan.steps}
+        seen_before: set[str] = set()
+        for s in plan.steps:
+            bad_deps = [d for d in s.depends_on if d not in valid_ids or d not in seen_before]
+            if bad_deps:
+                plan.error = f"Invalid or cyclic dependency on step '{s.id}': {bad_deps}"
+                self._transition(plan, PlanLifecycleState.FAILED)
+                return plan
+            seen_before.add(s.id)
+
+        verif_by_step: dict[str, ActionVerification] = {}
         for idx in range(plan.current_step, len(plan.steps)):
             if plan.state == PlanLifecycleState.PAUSED:
                 return plan
@@ -291,18 +303,25 @@ class GoalPlanner:
             step = plan.steps[idx]
             plan.current_step = idx
 
-            # Dependency check
+            # Strict pre-step dependency check: prerequisite MUST have executed cleanly (never pending/failed/rejected/cancelled/clarification).
             deps_ok = all(
-                (d in plan.step_results and plan.step_results[d].ok)
+                (
+                    d in plan.step_results
+                    and d in verif_by_step
+                    and verif_by_step[d].status not in {"pending_confirmation", "clarification_required", "failed", "rejected", "cancelled"}
+                    and verif_by_step[d].executed
+                )
                 for d in step.depends_on
             )
             if step.condition == "on_success" and not deps_ok:
-                plan.step_results[step.id] = TaskResult(
+                skip_res = TaskResult(
                     ok=False,
                     task=step.tool,
                     status="failed",
-                    message=f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} failed.",
+                    message=f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} did not complete safely.",
                 )
+                plan.step_results[step.id] = skip_res
+                verif_by_step[step.id] = self.verifier.verify_task(skip_res)
                 continue
 
             resolved_args = _interpolate_args(step.args, plan.step_outputs)
@@ -314,13 +333,17 @@ class GoalPlanner:
             res: TaskResult | None = None
             for attempt in range(attempts):
                 res = runner(step, resolved_args)
-                if res.ok or res.status == "rejected" or res.permission == PermissionLevel.PROHIBITED:
+                if res.ok or res.status in {"rejected", "pending_confirmation", "cancelled"} or res.permission == PermissionLevel.PROHIBITED:
                     break
                 if cancel_event is not None and cancel_event.is_set():
                     break
 
             assert res is not None
             plan.step_results[step.id] = res
+            # Verify step IMMEDIATELY before proceeding to dependent steps!
+            step_ver = self.verifier.verify_task(res)
+            verif_by_step[step.id] = step_ver
+
             out_dict = dict(res.data or {})
             out_dict["message"] = res.message
             out_dict.setdefault("summary", res.message[:500])
@@ -330,18 +353,27 @@ class GoalPlanner:
                     out_dict.setdefault("top_file", str(first_f.get("path") or ""))
             plan.step_outputs[step.id] = out_dict
 
+            # Halt immediately if confirmation or clarification is needed (never pretend completed!).
+            if step_ver.status in {"pending_confirmation", "clarification_required"}:
+                plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
+                plan.clarification_prompt = res.message
+                self._transition(plan, PlanLifecycleState.PAUSED)
+                return plan
+
             if plan.state == PlanLifecycleState.PAUSED:
+                plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
                 return plan
 
         plan.current_step = len(plan.steps)
         self._transition(plan, PlanLifecycleState.VERIFYING)
-        plan.verifications = [self.verifier.verify_task(plan.step_results[s.id]) for s in plan.steps if s.id in plan.step_results]
+        plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
 
-        ok_count = sum(1 for v in plan.verifications if v.ok)
-        if plan.verifications and ok_count == len(plan.verifications):
+        verified_count = sum(1 for v in plan.verifications if v.verified)
+        executed_count = sum(1 for v in plan.verifications if v.executed and v.status not in {"failed", "rejected", "cancelled"})
+        if plan.verifications and verified_count == len(plan.verifications):
             self._transition(plan, PlanLifecycleState.COMPLETED)
             self.last_completed_plan = plan
-        elif ok_count > 0:
+        elif executed_count > 0:
             self._transition(plan, PlanLifecycleState.PARTIAL)
             if self.reflection is not None and hasattr(self.reflection, "record_plan_outcome"):
                 self.reflection.record_plan_outcome(plan)

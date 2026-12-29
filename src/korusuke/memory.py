@@ -29,7 +29,7 @@ from korusuke.privacy import redact_secrets
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~।॥]+", re.UNICODE)
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 MEMORY_CATEGORIES = ("episodic", "semantic", "procedural", "preference", "project")
 
 
@@ -93,7 +93,8 @@ class MemoryManager:
                     role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
                     content TEXT NOT NULL,
                     emotion TEXT,
-                    timestamp TEXT NOT NULL
+                    timestamp TEXT NOT NULL,
+                    namespace TEXT NOT NULL DEFAULT 'owner'
                 );
 
                 CREATE TABLE IF NOT EXISTS conversation_summaries (
@@ -340,6 +341,10 @@ class MemoryManager:
             if "category" not in info_cols:
                 self._conn.execute("ALTER TABLE saved_info ADD COLUMN category TEXT NOT NULL DEFAULT 'fact'")
 
+            conv_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(conversations)").fetchall()}
+            if "namespace" not in conv_cols:
+                self._conn.execute("ALTER TABLE conversations ADD COLUMN namespace TEXT NOT NULL DEFAULT 'owner'")
+
             self._conn.commit()
 
     def _run_migrations_locked(self) -> None:
@@ -370,12 +375,21 @@ class MemoryManager:
                         (mid, r["key"], r["value"], r["updated_at"] or now, r["updated_at"] or now),
                     )
                     self._fts_upsert_locked(mid, "semantic", r["key"], r["value"])
+        if cur_v < 3:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                (
+                    3,
+                    "Bi-temporal kg_edges, semantic memory/doc vectors, procedural_skills, reflection_lessons",
+                    _now_iso(),
+                ),
+            )
         if cur_v < CURRENT_SCHEMA_VERSION:
             self._conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
                 (
                     CURRENT_SCHEMA_VERSION,
-                    "Bi-temporal kg_edges, semantic memory/doc vectors, procedural_skills, reflection_lessons",
+                    "Multi-user conversation namespace isolation column (owner/guest)",
                     _now_iso(),
                 ),
             )
@@ -411,24 +425,31 @@ class MemoryManager:
 
     # --- Conversation history & summaries ---
 
-    def add_message(self, role: str, content: str, emotion: Emotion | None = None) -> ChatMessage:
+    def add_message(self, role: str, content: str, emotion: Emotion | None = None, *, namespace: str = "owner") -> ChatMessage:
         ts = _now_iso()
+        ns = (namespace or "owner").strip() or "owner"
         emo_value = emotion.value if isinstance(emotion, Emotion) else emotion
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO conversations (role, content, emotion, timestamp) VALUES (?, ?, ?, ?)",
-                (role, content, emo_value, ts),
+                "INSERT INTO conversations (role, content, emotion, timestamp, namespace) VALUES (?, ?, ?, ?, ?)",
+                (role, content, emo_value, ts, ns),
             )
             self._conn.commit()
             msg_id = cur.lastrowid
         return ChatMessage(id=msg_id, role=role, content=content, emotion=emotion, timestamp=ts)  # type: ignore[arg-type]
 
-    def get_recent_messages(self, limit: int = 20) -> list[ChatMessage]:
+    def get_recent_messages(self, limit: int = 20, *, namespace: str | None = "owner") -> list[ChatMessage]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, role, content, emotion, timestamp FROM conversations ORDER BY id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if namespace is None:
+                rows = self._conn.execute(
+                    "SELECT id, role, content, emotion, timestamp FROM conversations ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT id, role, content, emotion, timestamp FROM conversations WHERE namespace = ? ORDER BY id DESC LIMIT ?",
+                    (namespace, limit),
+                ).fetchall()
         messages: list[ChatMessage] = []
         for row in reversed(rows):
             emo = None

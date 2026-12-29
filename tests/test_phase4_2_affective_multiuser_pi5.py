@@ -47,6 +47,10 @@ def test_multi_user_guest_isolation_and_owner_restore(tmp_path: Path) -> None:
         assert "INDRA" in r_save.reply
         assert ctrl.permissions.profile == PermissionProfile.STANDARD
 
+        # Owner sets a passphrase before switching away so guest cannot escalate back unauthenticated
+        assert ctrl.handle_input_sync("/user setpin OwnerPin#1").route == "slash"
+        assert ctrl.memory_service.users.has_owner_passphrase is True
+
         # Switch to guest via slash command
         r_guest = ctrl.handle_input_sync("/user guest")
         assert "Guest" in r_guest.reply
@@ -67,15 +71,19 @@ def test_multi_user_guest_isolation_and_owner_restore(tmp_path: Path) -> None:
         res_file = ctrl.permissions.tool_registry.execute_tool_call(ToolCallProposal(tool="file_manage", args={"action": "create_folder", "path": "foo"}), source="user")
         assert res_file.ok is False and res_file.status == "rejected"
 
-        # Add named family guest profile cleanly
-        r_add = ctrl.handle_input_sync("/user add sibling guest")
-        assert "Added user profile 'sibling'" in r_add.reply
+        # Guest MUST NOT add profiles or escalate back to owner without passphrase
+        r_add_blk = ctrl.handle_input_sync("/user add sibling guest")
+        assert "owner authentication required" in r_add_blk.reply.lower()
+        r_esc_blk = ctrl.handle_input_sync("/user owner")
+        assert ctrl.memory_service.users.is_guest_mode is True
 
-        # Restore back to owner -> STANDARD permissions & memory restore cleanly
-        r_owner = ctrl.handle_input_sync("/user owner")
+        # Authenticated owner unlock restores STANDARD permissions, memory, and admin commands
+        r_owner = ctrl.handle_input_sync("/user owner OwnerPin#1")
         assert "Owner" in r_owner.reply
         assert ctrl.permissions.profile == PermissionProfile.STANDARD
         assert ctrl.memory_service.users.is_guest_mode is False
+        r_add = ctrl.handle_input_sync("/user add sibling guest")
+        assert "Added user profile 'sibling'" in r_add.reply
         res_recall_owner = ctrl.permissions.tool_registry.execute_tool_call(ToolCallProposal(tool="recall_memory", args={"query": "INDRA"}), source="user")
         assert res_recall_owner.ok is True
     finally:

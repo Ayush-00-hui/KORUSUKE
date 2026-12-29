@@ -71,6 +71,19 @@ class SlashCommandDispatcher:
             emo = emotion or self._pers_mgr.emotion.current
             return TurnResult(user_text=raw, reply=text, emotion=emo, provider="system", route="slash")
 
+        _owner_only_cmds = {
+            "/remember", "/recall", "/forget", "/memory", "/clear", "/reset",
+            "/reminders", "/remind", "/done", "/cancelremind", "/delremind",
+            "/todo", "/note", "/agenda", "/briefing", "/audit", "/kg",
+            "/project", "/routine", "/consolidate", "/skills_learned",
+            "/contact", "/email", "/whatsapp", "/draft", "/confirmmsg", "/cancelmsg",
+            "/confirm", "/consent", "/deny", "/privacy", "/provider", "/model", "/mcp",
+            "/vram", "/perf",
+        }
+        users_mgr = getattr(self._mem_svc, "users", None)
+        if users_mgr is not None and users_mgr.is_guest_mode and cmd in _owner_only_cmds:
+            return _reply("Guest mode is active: this owner command is restricted.", Emotion.CONCERNED)
+
         if cmd == "/help":
             return _reply(
                 "Commands:\n"
@@ -552,19 +565,28 @@ class SlashCommandDispatcher:
                 profs = ", ".join(f"{p.user_id}({p.role.value})" for p in users.list_profiles())
                 return _reply(
                     f"Active user: {ap.display_name} [{ap.role.value}] | pc={self._perms.profile.value.upper()} | "
-                    f"namespace={users.memory_namespace} | profiles={profs}"
+                    f"namespace={users.memory_namespace} | pin_set={users.has_owner_passphrase} | profiles={profs}"
                 )
-            if sub in {"owner", "guest"}:
-                ok_u, msg_u = users.switch_user(sub, tool_registry=self._perms.tool_registry)
+            if sub == "setpin" and len(tokens) >= 2:
+                cur_pin = tokens[2] if len(tokens) >= 3 else ""
+                ok_p, msg_p = users.set_owner_passphrase(tokens[1], current_passphrase=cur_pin, source="user")
+                return _reply(msg_p, Emotion.HAPPY if ok_p else Emotion.CONCERNED)
+            if sub == "guest":
+                ok_u, msg_u = users.switch_user("guest", tool_registry=self._perms.tool_registry, source="user")
+                return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
+            if sub == "owner":
+                pin = tokens[1] if len(tokens) >= 2 else ""
+                ok_u, msg_u = users.switch_user("owner", tool_registry=self._perms.tool_registry, passphrase=pin, source="user")
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
             if sub == "switch" and len(tokens) >= 2:
-                ok_u, msg_u = users.switch_user(tokens[1], tool_registry=self._perms.tool_registry)
+                pin = tokens[2] if len(tokens) >= 3 else ""
+                ok_u, msg_u = users.switch_user(tokens[1], tool_registry=self._perms.tool_registry, passphrase=pin, source="user")
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
             if sub == "add" and len(tokens) >= 2:
                 role = tokens[2] if len(tokens) >= 3 else "guest"
-                ok_u, msg_u = users.add_profile(tokens[1], role=role)
+                ok_u, msg_u = users.add_profile(tokens[1], role=role, source="user")
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
-            return _reply("Usage: /user [status | owner | guest | switch <id> | add <id> [guest|owner]]")
+            return _reply("Usage: /user [status | guest | owner [pin] | setpin <pin> [current] | switch <id> [pin] | add <id> [guest|owner]]")
 
         if cmd == "/sleep":
             self._perc.speech_output.stop()
@@ -743,10 +765,12 @@ class SlashCommandDispatcher:
             return f"Robot-to-laptop hands-free bridge is {cur}. Usage: /pc bridge <on|off>"
         if sub == "profile" and rest:
             try:
-                prof = self._perms.set_profile(rest)
+                prof = self._perms.set_profile(rest, source="user")
                 self._cfg_mgr.config.agent.permission_profile = prof
                 self._cfg_mgr.save()
                 return f"PC permission profile set to {prof.value.upper()}."
+            except PermissionError as exc:
+                return str(exc)
             except ValueError:
                 return "Usage: /pc profile <basic|standard|advanced>"
         if sub == "apps":

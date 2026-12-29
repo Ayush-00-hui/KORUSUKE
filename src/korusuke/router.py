@@ -143,12 +143,17 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
-        # Resolve working-memory references ('it', 'that', 'first result', 'same tab', 'next one', corrections)
-        main_p = self.memory.get_main_project()
-        cleaned, ref_meta = self.working_memory.resolve_references(
-            raw_input,
-            main_project=main_p["name"] if main_p else "",
-        )
+        guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
+
+        # Resolve working-memory references (owner only; NEVER leak owner projects/history into guest mode)
+        if not guest_mode:
+            main_p = self.memory.get_main_project()
+            cleaned, ref_meta = self.working_memory.resolve_references(
+                raw_input,
+                main_project=main_p["name"] if main_p else "",
+            )
+        else:
+            cleaned, ref_meta = raw_input, {}
         if cleaned.startswith("__clarify__:"):
             clar_msg = cleaned.split(":", 1)[1].strip()
             self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
@@ -234,8 +239,8 @@ class HybridIntelligenceRouter:
                     CognitiveMode.FAST,
                 )
 
-        # 1. User-defined routine fast-path (cycle- & depth-protected)
-        routine = self.memory.get_routine(cleaned)
+        # 1. User-defined routine fast-path (owner only; cycle- & depth-protected)
+        routine = None if guest_mode else self.memory.get_routine(cleaned)
         if routine is not None:
             rkey = routine["name"].strip().lower()
             stack = set(_routine_stack or set())
@@ -272,8 +277,8 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
-        # 1.5 Procedural Skill saving & deterministic zero-LLM replay (Phase 4.1 Group B)
-        if self.memory_service is not None and self.planner is not None:
+        # 1.5 Procedural Skill saving & deterministic zero-LLM replay (owner only; Phase 4.1 Group B)
+        if not guest_mode and self.memory_service is not None and self.planner is not None:
             proc_store = getattr(self.memory_service, "procedural_skills", None)
             if proc_store is not None:
                 save_name = proc_store.parse_save_skill_request(cleaned)
@@ -335,7 +340,6 @@ class HybridIntelligenceRouter:
                     )
 
         # 1.7 Bi-Temporal Knowledge Graph factual triple extraction (when non-question & non-command, owner only)
-        guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
         if self.memory_service is not None and not guest_mode and "?" not in cleaned and not is_informational_question(cleaned):
             kg = getattr(self.memory_service, "knowledge_graph", None)
             if kg is not None:

@@ -1,10 +1,14 @@
-"""Multi-User Identity Profiles & Strict Owner/Guest Privacy Isolation."""
+"""Multi-User Identity Profiles, Authenticated Owner Sessions & Strict Isolation."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
+import hashlib
+import hmac
+import secrets
 import threading
+from typing import Callable
 
 from korusuke.agent.pc_policy import PermissionProfile
 
@@ -28,6 +32,12 @@ class UserProfile:
     notes: str = ""
 
 
+_PROFILE_RANK: dict[PermissionProfile, int] = {
+    PermissionProfile.BASIC: 0,
+    PermissionProfile.STANDARD: 1,
+    PermissionProfile.ADVANCED: 2,
+}
+
 _GUEST_RESTRICTED_TOOLS: frozenset[str] = frozenset(
     {
         "save_memory",
@@ -46,14 +56,46 @@ _GUEST_RESTRICTED_TOOLS: frozenset[str] = frozenset(
         "uia_click",
         "uia_type",
         "uia_scroll",
+        "add_reminder",
+        "list_reminders",
+        "complete_reminder",
+        "cancel_reminder",
+        "delete_reminder",
+        "todo_add",
+        "todo_list",
+        "todo_complete",
+        "add_note",
+        "list_notes",
+        "daily_agenda",
+        "daily_briefing",
+        "reset_memory",
+        "vision_inspect",
     }
 )
 
 
-class UserSessionManager:
-    """Manages active local user profile switching (`owner` <-> `guest`) safely."""
+def _hash_passphrase(passphrase: str, salt_hex: str | None = None) -> str:
+    """Salted PBKDF2-SHA256 hash (`salt_hex$digest_hex`). Never stores plaintext."""
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000)
+    return f"{salt.hex()}${digest.hex()}"
 
-    def __init__(self, owner_name: str = "Owner") -> None:
+
+def _verify_passphrase_hash(passphrase: str, stored_hash: str) -> bool:
+    if not passphrase or not stored_hash or "$" not in stored_hash:
+        return False
+    salt_hex, expected_hex = stored_hash.split("$", 1)
+    try:
+        candidate = _hash_passphrase(passphrase, salt_hex=salt_hex).split("$", 1)[1]
+    except Exception:
+        return False
+    return hmac.compare_digest(candidate, expected_hex)
+
+
+class UserSessionManager:
+    """Manages authenticated local user sessions (`owner` <-> `guest`) with fail-closed privilege checks."""
+
+    def __init__(self, owner_name: str = "Owner", owner_passphrase: str | None = None) -> None:
         self._lock = threading.RLock()
         self._profiles: dict[str, UserProfile] = {
             "owner": UserProfile(
@@ -73,8 +115,21 @@ class UserSessionManager:
             ),
         }
         self._active_user_id: str = "owner"
+        self._owner_pass_hash: str = _hash_passphrase(owner_passphrase) if owner_passphrase else ""
+        self._session_id: str = secrets.token_hex(8)
+        self._owner_session_token: str = secrets.token_urlsafe(18)
         self._saved_owner_profile: PermissionProfile | None = None
         self._guest_disabled_added: set[str] = set()
+        self._on_switch_callbacks: list[Callable[[str, str], None]] = []
+
+    def on_user_switch(self, callback: Callable[[str, str], None]) -> None:
+        with self._lock:
+            self._on_switch_callbacks.append(callback)
+
+    @property
+    def session_id(self) -> str:
+        with self._lock:
+            return self._session_id
 
     @property
     def active_profile(self) -> UserProfile:
@@ -82,15 +137,77 @@ class UserSessionManager:
             return self._profiles[self._active_user_id]
 
     @property
+    def active_user_id(self) -> str:
+        with self._lock:
+            return self._active_user_id
+
+    @property
     def is_guest_mode(self) -> bool:
         with self._lock:
             return not self._profiles[self._active_user_id].allow_private_memory
+
+    @property
+    def is_owner_authenticated(self) -> bool:
+        with self._lock:
+            p = self._profiles[self._active_user_id]
+            return p.role == UserRole.OWNER and bool(self._owner_session_token)
+
+    @property
+    def has_owner_passphrase(self) -> bool:
+        with self._lock:
+            return bool(self._owner_pass_hash)
 
     @property
     def memory_namespace(self) -> str:
         with self._lock:
             p = self._profiles[self._active_user_id]
             return "owner" if p.role == UserRole.OWNER else f"{p.role.value}:{p.user_id}"
+
+    def is_profile_within_cap(self, target: PermissionProfile) -> bool:
+        with self._lock:
+            cap = self._profiles[self._active_user_id].max_permission_profile
+            return _PROFILE_RANK[target] <= _PROFILE_RANK[cap]
+
+    def set_owner_passphrase(
+        self,
+        new_passphrase: str,
+        *,
+        current_passphrase: str = "",
+        source: str = "user",
+    ) -> tuple[bool, str]:
+        if source == "ai":
+            return False, "Owner passphrase cannot be changed by AI output."
+        cleaned = (new_passphrase or "").strip()
+        if len(cleaned) < 4:
+            return False, "Owner passphrase must be at least 4 characters."
+        with self._lock:
+            if self._owner_pass_hash and not (
+                self.is_owner_authenticated or _verify_passphrase_hash(current_passphrase, self._owner_pass_hash)
+            ):
+                return False, "Owner authentication required to change passphrase."
+            if not self.is_owner_authenticated and self._active_user_id != "owner":
+                return False, "Only the authenticated owner can set or change the owner passphrase."
+            self._owner_pass_hash = _hash_passphrase(cleaned)
+            return True, "Owner passphrase updated (stored as salted PBKDF2-SHA256 hash)."
+
+    def verify_owner_passphrase(self, passphrase: str, *, source: str = "user") -> bool:
+        if source == "ai":
+            return False
+        with self._lock:
+            if not self._owner_pass_hash:
+                return False
+            return _verify_passphrase_hash((passphrase or "").strip(), self._owner_pass_hash)
+
+    def get_owner_session_token(self) -> str:
+        """Return active owner session token (empty string in guest mode)."""
+        with self._lock:
+            return self._owner_session_token
+
+    def validate_owner_token(self, token: str) -> bool:
+        with self._lock:
+            if not self._owner_session_token or not token:
+                return False
+            return hmac.compare_digest(self._owner_session_token, token)
 
     def list_profiles(self) -> list[UserProfile]:
         with self._lock:
@@ -103,7 +220,10 @@ class UserSessionManager:
         display_name: str = "",
         role: UserRole | str = UserRole.GUEST,
         allow_private_memory: bool = False,
+        source: str = "user",
     ) -> tuple[bool, str]:
+        if source == "ai" or not self.is_owner_authenticated:
+            return False, "Owner authentication required to add user profiles."
         uid = (user_id or "").strip().lower()
         if not uid or not uid.replace("_", "").replace("-", "").isalnum():
             return False, "User ID must be alphanumeric (with _ or -)."
@@ -121,15 +241,63 @@ class UserSessionManager:
             )
         return True, f"Added user profile '{uid}' (role={r.value}, max_pc={cap.value.upper()})."
 
-    def switch_user(self, user_id: str, tool_registry=None) -> tuple[bool, str]:
+    def change_role(self, user_id: str, role: UserRole | str, *, source: str = "user") -> tuple[bool, str]:
+        if source == "ai" or not self.is_owner_authenticated:
+            return False, "Owner authentication required to change user roles."
         uid = (user_id or "").strip().lower()
+        if uid in {"owner", "guest"}:
+            return False, f"Built-in profile '{uid}' role cannot be changed."
+        r = role if isinstance(role, UserRole) else UserRole(role.strip().lower())
+        with self._lock:
+            prof = self._profiles.get(uid)
+            if prof is None:
+                return False, f"Unknown user profile '{uid}'."
+            prof.role = r
+            prof.max_permission_profile = PermissionProfile.ADVANCED if r == UserRole.OWNER else PermissionProfile.BASIC
+            prof.allow_private_memory = r == UserRole.OWNER
+        return True, f"Updated profile '{uid}' to role={r.value}."
+
+    def switch_user(
+        self,
+        user_id: str,
+        tool_registry=None,
+        *,
+        passphrase: str = "",
+        auth_token: str = "",
+        local_console_unlock: bool = False,
+        source: str = "user",
+    ) -> tuple[bool, str]:
+        if source == "ai":
+            return False, "AI-generated output cannot switch user profiles or authenticate sessions."
+        uid = (user_id or "").strip().lower()
+        callbacks: list[Callable[[str, str], None]] = []
+        prev_uid = ""
         with self._lock:
             prof = self._profiles.get(uid)
             if prof is None:
                 return False, f"Unknown user profile '{uid}'. Available: {', '.join(self._profiles)}"
             prev = self._profiles[self._active_user_id]
+            prev_uid = prev.user_id
             if prof.user_id == prev.user_id:
                 return True, f"Already active as '{prof.display_name}' ({prof.role.value})."
+
+            # Fail-closed gate for ANY privilege elevation (non-owner -> owner).
+            if prof.role == UserRole.OWNER and prev.role != UserRole.OWNER:
+                authed = False
+                if self._owner_pass_hash and passphrase and _verify_passphrase_hash(passphrase, self._owner_pass_hash):
+                    authed = True
+                elif auth_token and self._owner_session_token and hmac.compare_digest(self._owner_session_token, auth_token):
+                    authed = True
+                elif not self._owner_pass_hash and local_console_unlock:
+                    authed = True
+                if not authed:
+                    if self._owner_pass_hash:
+                        return False, "Owner authentication failed: valid passphrase required to switch back to Owner."
+                    return False, (
+                        "Owner unlock refused: unauthenticated guest->owner switch is disabled. "
+                        "Set an owner passphrase with '/user setpin <pin>' while in Owner mode, "
+                        "or unlock via the local owner console."
+                    )
 
             if tool_registry is not None:
                 if prof.role != UserRole.OWNER:
@@ -147,7 +315,18 @@ class UserSessionManager:
                         tool_registry.disabled_tools.discard(t)
                     self._guest_disabled_added.clear()
 
+            # Rotate session ID on EVERY switch and issue/clear owner session token.
             self._active_user_id = prof.user_id
+            self._session_id = secrets.token_hex(8)
+            self._owner_session_token = secrets.token_urlsafe(18) if prof.role == UserRole.OWNER else ""
+            callbacks = list(self._on_switch_callbacks)
+
+        for cb in callbacks:
+            try:
+                cb(prev_uid, prof.user_id)
+            except Exception:
+                pass
+
         return True, (
             f"Switched active profile to '{prof.display_name}' ({prof.role.value}) "
             f"[namespace={self.memory_namespace}, private_memory={'on' if prof.allow_private_memory else 'isolated'}]."
