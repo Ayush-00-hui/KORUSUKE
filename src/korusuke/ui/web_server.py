@@ -64,6 +64,96 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
     if _WEB_DIR.is_dir():
         app.mount("/ui", StaticFiles(directory=str(_WEB_DIR)), name="ui")
 
+    # Shared single-producer broadcast hub prevents multiple browser tabs from
+    # accelerating animation (`step_frame`) or stealing each other's `poll_results()`.
+    hub_clients: set[WebSocket] = set()
+    hub_task: asyncio.Task[None] | None = None
+    hub_lock = asyncio.Lock()
+    cached_sys: dict[str, Any] = {}
+    last_sys_at = 0.0
+
+    def _sample_sys() -> dict[str, Any]:
+        import psutil
+        from korusuke.hardware import detect_gpu
+
+        vm = psutil.virtual_memory()
+        gpu = detect_gpu()
+        vram_used = max(0, gpu.vram_total_mb - gpu.vram_free_mb) if gpu.available else 0
+        return {
+            "cpu_pct": round(float(psutil.cpu_percent(interval=None)), 1),
+            "ram_used_gb": round(vm.used / (1024**3), 2),
+            "ram_total_gb": round(vm.total / (1024**3), 2),
+            "ram_pct": round(float(vm.percent), 1),
+            "gpu_name": gpu.name if gpu.available else "CPU Only",
+            "vram_used_mb": int(vram_used),
+            "vram_total_mb": int(gpu.vram_total_mb) if gpu.available else 0,
+            "model": str(controller.config_manager.config.ai.ollama.model),
+        }
+
+    async def _broadcast_json(payload: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        for client in list(hub_clients):
+            try:
+                await client.send_json(payload)
+            except Exception:
+                dead.append(client)
+        for d in dead:
+            hub_clients.discard(d)
+
+    async def _shared_push_loop() -> None:
+        nonlocal cached_sys, last_sys_at
+        try:
+            while hub_clients:
+                now_m = asyncio.get_running_loop().time()
+                if not cached_sys or (now_m - last_sys_at) >= 2.5:
+                    last_sys_at = now_m
+                    try:
+                        cached_sys = await asyncio.to_thread(_sample_sys)
+                    except Exception:
+                        pass
+
+                fs = controller.step_frame(1.0 / 30.0)
+                st = dict(controller.status_snapshot)
+                st["pc_profile"] = controller.permissions.profile.value
+                st["user"] = controller.memory_service.users.active_profile.display_name
+                await _broadcast_json(
+                    {
+                        "type": "frame",
+                        "state": {
+                            "emotion": fs.emotion.value,
+                            "blink_factor": round(fs.blink_factor, 3),
+                            "gaze_x": round(fs.gaze_x, 3),
+                            "gaze_y": round(fs.gaze_y, 3),
+                            "breath": round(fs.breath, 3),
+                            "pulse": round(fs.pulse, 3),
+                            "speaking_level": round(fs.speaking_level, 3),
+                            "listening_level": round(fs.listening_level, 3),
+                            "thinking_phase": round(fs.thinking_phase, 3),
+                            "sleep_phase": round(fs.sleep_phase, 3),
+                            "busy": controller.is_busy,
+                        },
+                        "status": st,
+                        "sys": cached_sys,
+                        "mic_listening": controller.voice_input.is_listening,
+                        "emergency_stopped": controller.permissions.is_emergency_stopped,
+                        "streaming_text": controller.streaming_preview,
+                    }
+                )
+                for res in controller.poll_results():
+                    await _broadcast_json(
+                        {
+                            "type": "turn_result",
+                            "reply": res.reply,
+                            "emotion": res.emotion.value,
+                            "route": res.route,
+                            "latency_ms": round(float(res.latency_ms or 0.0), 1),
+                            "pending_confirmations": list(res.pending_confirmations or []),
+                        }
+                    )
+                await asyncio.sleep(1.0 / 30.0)
+        except asyncio.CancelledError:
+            pass
+
     @app.get("/")
     def index():
         idx = _WEB_DIR / "index.html"
@@ -80,6 +170,24 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
 
     @app.websocket("/ws/ui")
     async def ws_ui(websocket: WebSocket) -> None:
+        nonlocal hub_task
+        # Strict localhost Host & Origin validation (CSWSH / DNS-rebinding protection).
+        allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver", "testclient"}
+        raw_host = (websocket.headers.get("host") or "").strip().lower()
+        host_only = raw_host.split(":", 1)[0] if not raw_host.startswith("[") else raw_host.split("]", 1)[0].lstrip("[")
+        if host_only and host_only not in allowed_hosts:
+            await websocket.close(code=4403, reason="Forbidden Host header")
+            return
+        origin = (websocket.headers.get("origin") or "").strip().lower()
+        if origin:
+            from urllib.parse import urlparse as _urlparse
+
+            parsed_o = _urlparse(origin)
+            o_host = (parsed_o.hostname or "").lower()
+            if parsed_o.scheme not in {"http", "https"} or o_host not in {"127.0.0.1", "localhost", "::1"}:
+                await websocket.close(code=4403, reason="Cross-origin WebSocket rejected")
+                return
+
         await websocket.accept()
         hist = [
             {
@@ -109,87 +217,39 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
             }
         )
 
-        stop_push = asyncio.Event()
-        cached_sys: dict[str, Any] = {}
-        last_sys_at = 0.0
-
-        def _sample_sys() -> dict[str, Any]:
-            import psutil
-            from korusuke.hardware import detect_gpu
-
-            vm = psutil.virtual_memory()
-            gpu = detect_gpu()
-            vram_used = max(0, gpu.vram_total_mb - gpu.vram_free_mb) if gpu.available else 0
-            return {
-                "cpu_pct": round(float(psutil.cpu_percent(interval=None)), 1),
-                "ram_used_gb": round(vm.used / (1024**3), 2),
-                "ram_total_gb": round(vm.total / (1024**3), 2),
-                "ram_pct": round(float(vm.percent), 1),
-                "gpu_name": gpu.name if gpu.available else "CPU Only",
-                "vram_used_mb": int(vram_used),
-                "vram_total_mb": int(gpu.vram_total_mb) if gpu.available else 0,
-                "model": str(controller.config_manager.config.ai.ollama.model),
-            }
-
-        async def _push_frames() -> None:
-            nonlocal cached_sys, last_sys_at
-            while not stop_push.is_set():
-                try:
-                    now_m = asyncio.get_running_loop().time()
-                    if not cached_sys or (now_m - last_sys_at) >= 2.5:
-                        last_sys_at = now_m
-                        try:
-                            cached_sys = await asyncio.to_thread(_sample_sys)
-                        except Exception:
-                            pass
-
-                    fs = controller.step_frame(1.0 / 30.0)
-                    st = dict(controller.status_snapshot)
-                    st["pc_profile"] = controller.permissions.profile.value
-                    st["user"] = controller.memory_service.users.active_profile.display_name
-                    await websocket.send_json(
-                        {
-                            "type": "frame",
-                            "state": {
-                                "emotion": fs.emotion.value,
-                                "blink_factor": round(fs.blink_factor, 3),
-                                "gaze_x": round(fs.gaze_x, 3),
-                                "gaze_y": round(fs.gaze_y, 3),
-                                "breath": round(fs.breath, 3),
-                                "pulse": round(fs.pulse, 3),
-                                "speaking_level": round(fs.speaking_level, 3),
-                                "listening_level": round(fs.listening_level, 3),
-                                "thinking_phase": round(fs.thinking_phase, 3),
-                                "sleep_phase": round(fs.sleep_phase, 3),
-                                "busy": controller.is_busy,
-                            },
-                            "status": st,
-                            "sys": cached_sys,
-                            "mic_listening": controller.voice_input.is_listening,
-                            "emergency_stopped": controller.permissions.is_emergency_stopped,
-                            "streaming_text": controller.streaming_preview,
-                        }
-                    )
-                    for res in controller.poll_results():
-                        await websocket.send_json(
-                            {
-                                "type": "turn_result",
-                                "reply": res.reply,
-                                "emotion": res.emotion.value,
-                                "route": res.route,
-                                "latency_ms": round(float(res.latency_ms or 0.0), 1),
-                                "pending_confirmations": list(res.pending_confirmations or []),
-                            }
-                        )
-                    await asyncio.sleep(1.0 / 30.0)
-                except Exception:
-                    break
-
-        push_task = asyncio.create_task(_push_frames())
+        msg_timestamps: list[float] = []
+        allowed_types = {"chat", "ptt", "emotion", "cancel", "estop", "confirm", "slash", "toggle_mic", "toggle_tts"}
+        async with hub_lock:
+            hub_clients.add(websocket)
+            if hub_task is None or hub_task.done():
+                hub_task = asyncio.create_task(_shared_push_loop())
         try:
+            import json as _json
+            import time as _time
+
             while True:
-                msg = await websocket.receive_json()
+                raw_txt = await websocket.receive_text()
+                if len(raw_txt.encode("utf-8")) > 16384:
+                    await websocket.send_json({"type": "turn_result", "reply": "Message rejected: exceeds 16 KB limit.", "emotion": "concerned"})
+                    continue
+                now_ts = _time.monotonic()
+                msg_timestamps = [t for t in msg_timestamps if now_ts - t < 1.0]
+                if len(msg_timestamps) >= 60:
+                    await websocket.send_json({"type": "turn_result", "reply": "Rate limit exceeded. Slow down.", "emotion": "concerned"})
+                    continue
+                msg_timestamps.append(now_ts)
+                try:
+                    msg = _json.loads(raw_txt)
+                except Exception:
+                    await websocket.send_json({"type": "turn_result", "reply": "Invalid JSON message.", "emotion": "concerned"})
+                    continue
+                if not isinstance(msg, dict):
+                    await websocket.send_json({"type": "turn_result", "reply": "Message payload must be a JSON object.", "emotion": "concerned"})
+                    continue
                 mtype = str(msg.get("type") or "").strip().lower()
+                if mtype not in allowed_types:
+                    await websocket.send_json({"type": "turn_result", "reply": f"Unsupported message type '{mtype}'.", "emotion": "concerned"})
+                    continue
                 if mtype == "chat":
                     txt = str(msg.get("text") or "").strip()
                     if txt:
@@ -208,8 +268,11 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                         controller.permissions.activate_emergency_stop(reason="ui")
                         controller.digital_twin.set_emergency_stop(True)
                     else:
-                        controller.permissions.resume_emergency_stop()
-                        controller.digital_twin.set_emergency_stop(False)
+                        ok_r, msg_r = controller.permissions.resume_emergency_stop(source="user")
+                        if ok_r:
+                            controller.digital_twin.set_emergency_stop(False)
+                        else:
+                            await websocket.send_json({"type": "turn_result", "reply": msg_r, "emotion": "concerned"})
                 elif mtype == "confirm":
                     cid = str(msg.get("id") or "").strip()
                     cmd = f"/{'confirm' if msg.get('approve', True) else 'cancel'} {cid}"
@@ -247,8 +310,11 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
-            stop_push.set()
-            push_task.cancel()
+            async with hub_lock:
+                hub_clients.discard(websocket)
+                if not hub_clients and hub_task is not None and not hub_task.done():
+                    hub_task.cancel()
+                    hub_task = None
 
     return app
 

@@ -72,9 +72,19 @@ class TaskExecutor:
                 ok=False,
                 command=cmd.value,
                 status="emergency_stopped",
-                message="Emergency stop is active. Use '/agent resume' to re-enable.",
+                message="Emergency stop is active. Authenticated owner must resume.",
                 error="EMERGENCY_STOPPED",
             )
+        if cmd != AgentCommandName.EMERGENCY_STOP:
+            ok_perm, perm_reason = self.permissions.can_run_tool(cmd.value)
+            if not ok_perm:
+                return AgentResponse(
+                    ok=False,
+                    command=cmd.value,
+                    status="rejected",
+                    message=perm_reason,
+                    error="PERMISSION_DENIED",
+                )
         resp = self.agent_client.execute(cmd, args=args, source=src)
         if resp.ok or resp.error != "AGENT_OFFLINE":
             return resp
@@ -137,7 +147,7 @@ class TaskExecutor:
 
     def execute_phase1_4_intent(self, raw: str, intent: str, data: dict[str, str]) -> TurnResult:
         if self.permissions.is_emergency_stopped:
-            msg = "Emergency stop is active. Use '/agent resume' to re-enable."
+            msg = "Emergency stop is active. Authenticated owner must resume."
             return TurnResult(
                 user_text=raw,
                 reply=msg,
@@ -146,6 +156,25 @@ class TaskExecutor:
                 provider="policy",
                 route="rejected",
             )
+
+        _intent_to_tool = {
+            "study_start": "study_timer",
+            "study_stop": "study_timer",
+            "note_add": "add_note",
+            "note_list": "list_notes",
+        }
+        mapped_tool = _intent_to_tool.get(intent, intent)
+        if mapped_tool not in {"rewrite_draft", "read_draft", "cancel_draft"}:
+            ok_perm, perm_reason = self.permissions.can_run_tool(mapped_tool)
+            if not ok_perm:
+                return TurnResult(
+                    user_text=raw,
+                    reply=perm_reason,
+                    emotion=Emotion.CONCERNED,
+                    task_results=[TaskResult(ok=False, task=intent, status="rejected", message=perm_reason)],
+                    provider="policy",
+                    route="rejected",
+                )
 
         if intent == "compose_email":
             ok, msg, _ = self.comms.compose_email_draft(data["recipient"], data["topic"])

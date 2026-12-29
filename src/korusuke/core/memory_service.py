@@ -38,7 +38,12 @@ class MemoryService:
                 self.memory.save_project(proj_name, proj_path)
 
     def get_initial_history(self) -> list[ChatMessage]:
-        return self.memory.get_recent_messages(limit=self._config.memory.max_history_loaded)
+        if self.users.is_guest_mode:
+            return self.memory.get_recent_messages(
+                limit=self._config.memory.max_history_loaded,
+                namespace=self.users.memory_namespace,
+            )
+        return self.memory.get_recent_messages(limit=self._config.memory.max_history_loaded, namespace="owner")
 
     def list_projects(self) -> list[dict[str, Any]]:
         return self.memory.list_projects()

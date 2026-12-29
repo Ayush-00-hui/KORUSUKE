@@ -20,8 +20,9 @@ if TYPE_CHECKING:
     from korusuke.controller import RobotController
 
 try:
-    from fastapi import WebSocket, WebSocketDisconnect
+    from fastapi import Request, WebSocket, WebSocketDisconnect
 except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[misc,assignment]
     WebSocket = Any  # type: ignore[misc,assignment]
     WebSocketDisconnect = Exception  # type: ignore[misc,assignment]
 
@@ -196,7 +197,7 @@ def create_intelligence_api(
 
     Localhost-only by default; use `validate_api_bind_host()` before binding beyond 127.0.0.1.
     """
-    from fastapi import FastAPI, Header, HTTPException, Request
+    from fastapi import FastAPI, Header, HTTPException
     from pydantic import BaseModel
 
     app = FastAPI(title="Korusuke Intelligence Service", version=PairingAuthGuard.PROTOCOL_VERSION)
@@ -239,7 +240,13 @@ def create_intelligence_api(
         }
 
     @app.get("/v2/state")
-    def state() -> dict[str, Any]:
+    def state(
+        x_korusuke_device_id: str | None = Header(default=None),
+        x_korusuke_timestamp: str | None = Header(default=None),
+        x_korusuke_nonce: str | None = Header(default=None),
+        x_korusuke_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_v3_auth(x_korusuke_device_id, x_korusuke_timestamp, x_korusuke_nonce, x_korusuke_signature)
         st = client_view.get_device_state()
         return {
             "emotion": st.emotion.value,
@@ -251,7 +258,18 @@ def create_intelligence_api(
         }
 
     @app.post("/v2/turn")
-    def turn(body: TurnIn) -> dict[str, Any]:
+    async def turn(
+        request: Request,
+    ) -> dict[str, Any]:
+        raw_body = (await request.body()).decode("utf-8", errors="ignore")
+        _require_v3_auth(
+            request.headers.get("x-korusuke-device-id"),
+            request.headers.get("x-korusuke-timestamp"),
+            request.headers.get("x-korusuke-nonce"),
+            request.headers.get("x-korusuke-signature"),
+            raw_body,
+        )
+        body = TurnIn.model_validate_json(raw_body)
         res = intel.process_text(body.text)
         return res.model_dump(mode="json")
 

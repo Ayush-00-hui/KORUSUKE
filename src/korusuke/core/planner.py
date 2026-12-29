@@ -272,6 +272,18 @@ class GoalPlanner:
 
         runner = step_runner or _default_runner
 
+        # Validate dependency references upfront (no missing or cyclic/forward references).
+        valid_ids = {s.id for s in plan.steps}
+        seen_before: set[str] = set()
+        for s in plan.steps:
+            bad_deps = [d for d in s.depends_on if d not in valid_ids or d not in seen_before]
+            if bad_deps:
+                plan.error = f"Invalid or cyclic dependency on step '{s.id}': {bad_deps}"
+                self._transition(plan, PlanLifecycleState.FAILED)
+                return plan
+            seen_before.add(s.id)
+
+        verif_by_step: dict[str, ActionVerification] = {}
         for idx in range(plan.current_step, len(plan.steps)):
             if plan.state == PlanLifecycleState.PAUSED:
                 return plan
@@ -291,18 +303,25 @@ class GoalPlanner:
             step = plan.steps[idx]
             plan.current_step = idx
 
-            # Dependency check
+            # Strict pre-step dependency check: prerequisite MUST have executed cleanly (never pending/failed/rejected/cancelled/clarification).
             deps_ok = all(
-                (d in plan.step_results and plan.step_results[d].ok)
+                (
+                    d in plan.step_results
+                    and d in verif_by_step
+                    and verif_by_step[d].status not in {"pending_confirmation", "clarification_required", "failed", "rejected", "cancelled"}
+                    and verif_by_step[d].executed
+                )
                 for d in step.depends_on
             )
             if step.condition == "on_success" and not deps_ok:
-                plan.step_results[step.id] = TaskResult(
+                skip_res = TaskResult(
                     ok=False,
                     task=step.tool,
                     status="failed",
-                    message=f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} failed.",
+                    message=f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} did not complete safely.",
                 )
+                plan.step_results[step.id] = skip_res
+                verif_by_step[step.id] = self.verifier.verify_task(skip_res)
                 continue
 
             resolved_args = _interpolate_args(step.args, plan.step_outputs)
@@ -314,13 +333,17 @@ class GoalPlanner:
             res: TaskResult | None = None
             for attempt in range(attempts):
                 res = runner(step, resolved_args)
-                if res.ok or res.status == "rejected" or res.permission == PermissionLevel.PROHIBITED:
+                if res.ok or res.status in {"rejected", "pending_confirmation", "cancelled"} or res.permission == PermissionLevel.PROHIBITED:
                     break
                 if cancel_event is not None and cancel_event.is_set():
                     break
 
             assert res is not None
             plan.step_results[step.id] = res
+            # Verify step IMMEDIATELY before proceeding to dependent steps!
+            step_ver = self.verifier.verify_task(res)
+            verif_by_step[step.id] = step_ver
+
             out_dict = dict(res.data or {})
             out_dict["message"] = res.message
             out_dict.setdefault("summary", res.message[:500])
@@ -330,18 +353,27 @@ class GoalPlanner:
                     out_dict.setdefault("top_file", str(first_f.get("path") or ""))
             plan.step_outputs[step.id] = out_dict
 
+            # Halt immediately if confirmation or clarification is needed (never pretend completed!).
+            if step_ver.status in {"pending_confirmation", "clarification_required"}:
+                plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
+                plan.clarification_prompt = res.message
+                self._transition(plan, PlanLifecycleState.PAUSED)
+                return plan
+
             if plan.state == PlanLifecycleState.PAUSED:
+                plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
                 return plan
 
         plan.current_step = len(plan.steps)
         self._transition(plan, PlanLifecycleState.VERIFYING)
-        plan.verifications = [self.verifier.verify_task(plan.step_results[s.id]) for s in plan.steps if s.id in plan.step_results]
+        plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
 
-        ok_count = sum(1 for v in plan.verifications if v.ok)
-        if plan.verifications and ok_count == len(plan.verifications):
+        verified_count = sum(1 for v in plan.verifications if v.verified)
+        executed_count = sum(1 for v in plan.verifications if v.executed and v.status not in {"failed", "rejected", "cancelled"})
+        if plan.verifications and verified_count == len(plan.verifications):
             self._transition(plan, PlanLifecycleState.COMPLETED)
             self.last_completed_plan = plan
-        elif ok_count > 0:
+        elif executed_count > 0:
             self._transition(plan, PlanLifecycleState.PARTIAL)
             if self.reflection is not None and hasattr(self.reflection, "record_plan_outcome"):
                 self.reflection.record_plan_outcome(plan)
@@ -572,7 +604,11 @@ class GoalPlanner:
         # 7. Reminders, files, notes, email/whatsapp drafts
         m_rem = re.match(r"^(?:remind\s+me\s+(?:to\s+)?|set\s+(?:a\s+)?reminder\s+(?:to|for)?\s*)(.+)$", c, re.IGNORECASE)
         if m_rem:
-            return ([PlanStep(id=sid_prefix, name="Create reminder", tool="add_reminder", args={"text": m_rem.group(1).strip(), "due_at": "soon"}, expected_outcome="Reminder saved")], active_browser, "")
+            rem_text = m_rem.group(1).strip()
+            has_time = bool(re.search(r"\b(today|tomorrow|tonight|morning|evening|night|pm|am|\d{1,2}:\d{2}|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal|aaj)\b", rem_text, re.IGNORECASE))
+            if not has_time:
+                return ([], active_browser, f"When should I remind you to '{rem_text}'? (e.g., 'today at 6 PM' or 'tomorrow morning')")
+            return ([PlanStep(id=sid_prefix, name="Create reminder", tool="add_reminder", args={"text": rem_text, "due_at": None}, expected_outcome="Reminder saved")], active_browser, "")
 
         m_find = re.match(r"^(?:find|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?$", c, re.IGNORECASE)
         if m_find:
@@ -593,9 +629,16 @@ class GoalPlanner:
         cleaned = text.strip()
         if not cleaned:
             return None
+        # Strip harmless leading politeness / wake prefixes so anchored patterns match consistently.
+        cleaned_match = re.sub(
+            r"^(?:(?:hey|hi|yo)\s+(?:buddy|korusuke|bro)\s*[,!]?\s*|(?:please|buddy)\s*[,!]?\s*)+",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip() or cleaned
 
         # 1. Exact "<Browser> and search for <Query>" (preserves "Tom and Jerry")
-        m_bs = _BROWSER_SEARCH_PLAN_RE.match(cleaned) or _BROWSER_SEARCH_HI_RE.match(cleaned)
+        m_bs = _BROWSER_SEARCH_PLAN_RE.match(cleaned_match) or _BROWSER_SEARCH_HI_RE.match(cleaned_match)
         if m_bs:
             browser = self._normalize_browser_name(m_bs.group(1), working_memory)
             query = m_bs.group(2).strip(" .!?")
@@ -610,7 +653,7 @@ class GoalPlanner:
             return plan
 
         # 2. "<Browser> and go to <Site/YouTube [and search for <Query>]>"
-        m_site = _BROWSER_SITE_PLAN_RE.match(cleaned)
+        m_site = _BROWSER_SITE_PLAN_RE.match(cleaned_match)
         if m_site:
             browser = self._normalize_browser_name(m_site.group(1), working_memory)
             rest = m_site.group(2).strip(" .!?")
@@ -637,7 +680,7 @@ class GoalPlanner:
             return plan
 
         # 3. "Open Spotify and play <Song>" / "Open Spotify and resume" / "Spotify kholo aur <Song> bajao"
-        m_sp = _SPOTIFY_PLAY_PLAN_RE.match(cleaned) or _SPOTIFY_PLAY_HI_RE.match(cleaned)
+        m_sp = _SPOTIFY_PLAY_PLAN_RE.match(cleaned_match) or _SPOTIFY_PLAY_HI_RE.match(cleaned_match)
         if m_sp:
             song = m_sp.group(1).strip(" .!?")
             is_resume = bool(re.search(r"\b(?:resume|continue)\b", cleaned, re.IGNORECASE)) and not re.search(
@@ -667,7 +710,7 @@ class GoalPlanner:
             return plan
 
         # 4. Hinglish "<X> band karke <Y> kholo"
-        m_bk = _BAND_KARKE_RE.match(cleaned)
+        m_bk = _BAND_KARKE_RE.match(cleaned_match)
         if m_bk:
             old_app = m_bk.group(1).strip(" ,.!?")
             new_app = m_bk.group(2).strip(" ,.!?")
@@ -686,7 +729,7 @@ class GoalPlanner:
                 return plan
 
         # 5. Concise "Open Calculator and Notepad"
-        m_pair = _MULTI_APP_PAIR_RE.match(cleaned)
+        m_pair = _MULTI_APP_PAIR_RE.match(cleaned_match)
         if m_pair:
             a1, a2 = m_pair.group(1).strip(), m_pair.group(2).strip()
             s1, ab1, _ = self._parse_single_clause_steps(f"open {a1}", 1, working_memory=working_memory)
@@ -697,7 +740,7 @@ class GoalPlanner:
                 return plan
 
         # 6. Verb-aware multi-clause splitting
-        clauses = [cl.strip() for cl in _CLAUSE_SPLIT_RE.split(cleaned) if cl and cl.strip()]
+        clauses = [cl.strip() for cl in _CLAUSE_SPLIT_RE.split(cleaned_match) if cl and cl.strip()]
         if len(clauses) >= 2:
             all_steps: list[PlanStep] = []
             active_b: str | None = None
@@ -721,6 +764,15 @@ class GoalPlanner:
                 plan = self.create_plan(cleaned, all_steps)
                 plan.is_compound = True
                 return plan
+        # 7. Single-clause slot/safety clarification (e.g. reminder without time, email without recipient)
+        sc_steps, _, sc_clar = self._parse_single_clause_steps(cleaned_match, 1, working_memory=working_memory)
+        if sc_clar:
+            plan = self.create_plan(cleaned, sc_steps)
+            plan.clarification_prompt = sc_clar
+            plan.clarification_kind = "safety_or_slot"
+            return plan
+        if sc_steps and sc_steps[0].tool == "add_reminder":
+            return self.create_plan(cleaned, sc_steps)
         return None
 
     def plan_from_llm(self, text: str, conversation: Any, *, working_memory: Any = None) -> ExecutionPlan | None:

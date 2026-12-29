@@ -118,8 +118,38 @@ class LocalKnowledgeBase:
         self.file_assistant = file_assistant
         self.embedder = embedder
 
+    def purge_deleted_or_out_of_scope(self) -> int:
+        """Remove indexed chunks & cached vectors for files that were deleted or removed from approved scope."""
+        purged = 0
+        with self.memory._lock:
+            rows = self.memory._conn.execute("SELECT DISTINCT doc_path FROM doc_chunks").fetchall()
+            for r in rows:
+                dp = Path(str(r["doc_path"]))
+                in_scope = self.file_assistant.is_within_scope(dp)[0]
+                if (not dp.is_file()) or (not in_scope):
+                    cids = [
+                        int(cr["id"])
+                        for cr in self.memory._conn.execute("SELECT id FROM doc_chunks WHERE doc_path = ?", (str(r["doc_path"]),)).fetchall()
+                    ]
+                    self.memory._conn.execute("DELETE FROM doc_chunks WHERE doc_path = ?", (str(r["doc_path"]),))
+                    if self.memory._fts_enabled:
+                        try:
+                            self.memory._conn.execute("DELETE FROM doc_chunks_fts WHERE doc_path = ?", (str(r["doc_path"]),))
+                        except sqlite3.OperationalError:
+                            pass
+                    for cid in cids:
+                        try:
+                            self.memory._conn.execute("DELETE FROM doc_chunk_vectors WHERE chunk_id = ?", (cid,))
+                        except sqlite3.OperationalError:
+                            pass
+                    purged += 1
+            if purged:
+                self.memory._conn.commit()
+        return purged
+
     def index_approved_documents(self, max_files: int = 60, max_file_bytes: int = 2_000_000) -> int:
         """Index permitted text/markdown/docx/pdf files within approved directories only."""
+        self.purge_deleted_or_out_of_scope()
         indexed_files = 0
         for root in self.file_assistant.approved_roots:
             if not root.exists():

@@ -227,7 +227,11 @@ class RobotController:
             policy=self.tasks.policy,
             tool_registry=self.tool_registry,
             event_bus=self.event_bus,
+            user_manager=self.memory_service.users,
+            comms=self.comms,
+            privacy=self.privacy,
         )
+        self.permissions.on_emergency_stop(self._on_unified_emergency_stop)
         self.plugins = PluginManager(permission_check=self.permissions.can_run_tool)
         self.verifier = ActionVerifier(
             event_bus=self.event_bus,
@@ -512,6 +516,15 @@ class RobotController:
 
     def stop_local_agent(self) -> tuple[bool, str]:
         return self.executor.stop_local_agent()
+
+    def _on_unified_emergency_stop(self, reason: str = "user") -> None:
+        self.context_manager.cancel_active(); self.conversation.cancel_active()
+        while not self.context_manager.request_queue.empty():
+            try: self.context_manager.request_queue.get_nowait()
+            except queue.Empty: break
+        self.perception.interrupt_speech(); self.perception.voice_input.stop()
+        self.music_player.stop(); self.digital_twin.set_emergency_stop(True)
+        self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=15.0)
 
     def interrupt_speech(self) -> bool:
         return self.perception.interrupt_speech()

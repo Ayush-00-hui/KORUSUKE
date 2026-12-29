@@ -89,14 +89,36 @@ def estimate_max_plausible_duration_s(text: str) -> float:
     return max(6.5, words * 0.65 + 2.5)
 
 
-def should_retry_generation(warnings_list: list[str], duration_s: float, text: str) -> tuple[bool, str]:
-    """Return `(should_retry, reason)` if generation showed alignment looping or runaway duration."""
+def should_retry_generation(
+    warnings_list: list[str],
+    duration_s: float,
+    text: str,
+    *,
+    samples: np.ndarray | None = None,
+    sample_rate: int = 0,
+) -> tuple[bool, str]:
+    """Return `(should_retry, reason)` if generation fails alignment, duration, silence, or truncation gates."""
     joined = " | ".join(warnings_list)
     if "alignment_repetition=tensor(True)" in joined or "alignment_repetition=True" in joined:
         return True, "alignment_repetition=True"
+    words = max(1, len((text or "").split()))
     max_dur = estimate_max_plausible_duration_s(text)
     if duration_s > max_dur:
         return True, f"runaway_duration ({duration_s:.2f}s > {max_dur:.2f}s heuristic)"
+    min_dur = max(0.25, min(2.0, words * 0.08))
+    if duration_s < min_dur:
+        return True, f"truncated_duration ({duration_s:.2f}s < {min_dur:.2f}s minimum)"
+    if samples is not None:
+        if samples.size == 0 or not np.isfinite(samples).all():
+            return True, "non_finite_or_empty_samples"
+        rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float64)))))
+        if rms < 1e-4:
+            return True, f"near_silent_output (rms={rms:.6f})"
+        if sample_rate > 0 and duration_s >= 1.5:
+            win = max(1, int(sample_rate * 0.1))
+            active = np.abs(samples) > 0.005
+            if int(np.sum(active)) < win:
+                return True, "excessive_silence"
     return False, ""
 
 
@@ -373,7 +395,8 @@ class ChatterboxMultilingualEngine:
         with MemorySampler(interval_s=0.05, sample_gpu=True) as mem:
             try:
                 best_samples = None
-                best_dur = 0.0
+                passed_gate = False
+                last_bad_reason = ""
                 for attempt in range(max_retries + 1):
                     cur_seed = seed + attempt * 17
                     samples, a_ms, a_cuda, a_warn = self._run_once(
@@ -390,33 +413,42 @@ class ChatterboxMultilingualEngine:
                     gen_ms += a_ms
                     cuda_stats = a_cuda
                     dur = float(samples.size) / float(self._model.sr)
-                    bad, reason = should_retry_generation(a_warn, dur, effective_text)
+                    bad, reason = should_retry_generation(
+                        a_warn, dur, effective_text, samples=samples, sample_rate=int(self._model.sr)
+                    )
                     retry_history.append({
                         "attempt": attempt + 1,
                         "seed": cur_seed,
                         "gen_ms": round(a_ms, 1),
                         "duration_s": round(dur, 3),
+                        "passed_gate": not bad,
                         "triggered_retry": bool(bad and attempt < max_retries),
                         "reason": reason,
                         "warnings": a_warn,
                     })
-                    # Keep shortest output if every attempt triggered runaway/repetition
-                    if best_samples is None or dur < best_dur or not bad:
-                        best_samples = samples
-                        best_dur = dur
-                        used_seed = cur_seed
-                        final_warnings = a_warn
+                    final_warnings = a_warn
+                    used_seed = cur_seed
                     if not bad:
+                        best_samples = samples
+                        passed_gate = True
                         break
+                    last_bad_reason = reason
 
-                assert best_samples is not None
-                write_pcm16_wav(out_wav, best_samples, int(self._model.sr))
-                wav_valid, v_msg, sr_out, audio_dur = validate_wav(out_wav)
-                if not wav_valid:
-                    err = f"WAV validation failed: {v_msg}"
+                if not passed_gate or best_samples is None:
+                    wav_valid = False
+                    wav_rel = ""
+                    err = (
+                        f"Quality gate failed after {max_retries + 1} attempt(s): "
+                        f"{last_bad_reason or 'defective output'} (no defective WAV written; use approved fallback)."
+                    )
                 else:
-                    rtf = compute_rtf(gen_ms / 1000.0, audio_dur)
-                wav_rel = to_portable_relpath(out_wav, LAB_ROOT)
+                    write_pcm16_wav(out_wav, best_samples, int(self._model.sr))
+                    wav_valid, v_msg, sr_out, audio_dur = validate_wav(out_wav)
+                    if not wav_valid:
+                        err = f"WAV validation failed: {v_msg}"
+                    else:
+                        rtf = compute_rtf(gen_ms / 1000.0, audio_dur)
+                    wav_rel = to_portable_relpath(out_wav, LAB_ROOT)
             except Exception as exc:
                 err = str(exc)
 

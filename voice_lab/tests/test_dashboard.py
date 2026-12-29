@@ -99,6 +99,17 @@ def test_dashboard_security_path_traversal_and_invalid_inputs(live_dashboard: st
         code, _, _ = _http(live_dashboard, "/api/generate", method="POST", payload=bad)
         assert code == 400
 
+    # Cross-origin browser POST must be rejected with 403
+    req = urllib.request.Request(
+        live_dashboard + "/api/unload",
+        data=b"{}",
+        headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req, timeout=10)
+    assert exc_info.value.code == 403
+
 
 def test_dashboard_scorecard_and_ab_vote_validation(live_dashboard: str) -> None:
     # Starts completely blank
