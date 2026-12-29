@@ -63,6 +63,8 @@ def test_phase11_chatterbox_synthesize_refuses_to_write_when_all_attempts_fail(t
     fake_mtl.punc_norm = lambda s: s  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "chatterbox", fake_pkg)
     monkeypatch.setitem(sys.modules, "chatterbox.mtl_tts", fake_mtl)
+    # Simulate deterministic CI where optional `torch` is not installed.
+    monkeypatch.setitem(sys.modules, "torch", None)
 
     cb = _load_chatterbox_mod()
     eng = cb.ChatterboxMultilingualEngine(device="cpu", precision="fp32")

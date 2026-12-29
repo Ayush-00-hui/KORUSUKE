@@ -260,10 +260,13 @@ class ChatterboxMultilingualEngine:
         return self.cold_load_ms
 
     def _device_label(self) -> str:
-        import torch
+        try:
+            import torch
 
-        if self.device == "cuda" and torch.cuda.is_available():
-            return f"cuda ({torch.cuda.get_device_name(0)}, {self.precision})"
+            if self.device == "cuda" and torch.cuda.is_available():
+                return f"cuda ({torch.cuda.get_device_name(0)}, {self.precision})"
+        except Exception:
+            pass
         return f"{self.device} ({self.precision})"
 
     def _run_once(
