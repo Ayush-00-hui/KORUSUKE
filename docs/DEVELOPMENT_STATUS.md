@@ -1,7 +1,7 @@
 # KORUSUKE Development Status
 
-Updated: 2026-12-26
-Active Branch: `feat/phase-4-2-affective-multiuser-pi5`
+Updated: 2026-12-29
+Active Branch: `feat/phase-4-2-affective-multiuser-pi5` → **`feat/korusuke-nextgen-reliability`**
 
 ## Completed Phases
 | Phase | Scope | Status | Primary Branch / Report |
@@ -19,6 +19,7 @@ Active Branch: `feat/phase-4-2-affective-multiuser-pi5`
 | **Phase 4.1** | **Next-Gen Cognitive Memory, Skill Learning & MCP Ecosystem: CPU `all-MiniLM-L6-v2` + BM25 RRF Hybrid RAG, Bi-Temporal Knowledge Graph, Sleep Consolidation, Procedural Skill Store, Reflection Engine, Sandboxed MCP Host (`stdio`/`http`)** | **Complete** | `feat/phase-4-1-memory-skills-mcp` (`docs/PHASE_4_1_REPORT.md`) |
 | **Phase 4.0** | **Real-Time Voice, Full-Duplex Audio, Playwright Browser DOM, Screen VLM Fallback & RTX 5070 VRAM Orchestrator: NLMS Software AEC & Barge-In, OpenWakeWord Backend, Semantic Turn-End VAD, Playwright `BrowserDOMController`, Opt-In Ollama VLM / PIL Screen Inspection, `TieredModelRouter` & `/vram` `/tier` Orchestration** | **Complete** | `feat/phase-4-0-realtime-voice-browser-vlm` (`docs/PHASE_4_0_REPORT.md`) |
 | **Phase 4.2** | **Affective Personality, Multi-User Brain & Embodied Raspberry Pi 5 Robot: Owner/Guest Profile Isolation (`/user`), Affective Empathy Engine, Meeting-Aware Proactive Focus Guard, Authenticated `/v3/robot/ws` WebSocket Bridge, `PiRobotClient` & `SafetyStopController` Interlocks** | **Complete** | `feat/phase-4-2-affective-multiuser-pi5` (`docs/PHASE_4_2_REPORT.md`) |
+| **NextGen Batches 1–5** | **Phases 1–16: PBKDF2 Auth & Guest Isolation, API/WS Hardening, 8-State Verifier & E-Stop, Compound Planner & KG/RAG Cascade, Frozen 320-Case Eval, `allow_tools` QA Routing Fix (+29% 7B), V2.1 Dataset & QLoRA Run (`korusuke-companion-v2_1:3b`), Chatterbox Quality Gate & `tts_rate_delta` Wiring, Shared WebGL Broadcast Hub** | **Complete** *(hardware mic/soak manual gates pending)* | `feat/korusuke-nextgen-reliability` (`docs/reports/NEXTGEN_FINAL_ACCEPTANCE.md`) |
 
 ## Next Action Required
-- User review of branches `feat/phase-4-1-memory-skills-mcp`, `feat/phase-4-0-realtime-voice-browser-vlm`, and `feat/phase-4-2-affective-multiuser-pi5` before merging into `main` / pushing.
+- User review of branch `feat/korusuke-nextgen-reliability`, plus optional physical mic/speaker listening checks before merging into `main`.
