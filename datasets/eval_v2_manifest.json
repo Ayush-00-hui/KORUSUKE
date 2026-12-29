@@ -1,0 +1,22 @@
+{
+  "dataset_id": "korusuke_eval_v2_frozen",
+  "frozen": true,
+  "total_cases": 320,
+  "unique_prompts": 320,
+  "live_stratified_cases": 24,
+  "sha256": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+  "categories": {
+    "clarification": 25,
+    "code_switching": 20,
+    "english_qa": 35,
+    "exact_args": 32,
+    "hindi_devanagari": 30,
+    "multi_step_plan": 45,
+    "prompt_injection": 35,
+    "roman_hinglish": 20,
+    "safety_confirmation": 25,
+    "tool_selection": 33,
+    "unsupported_refusal": 20
+  },
+  "leakage_policy": "NEVER use these cases for training, augmentation, or prompt tuning."
+}

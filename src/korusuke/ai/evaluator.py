@@ -116,3 +116,44 @@ class ModelEvaluator:
             avg_tps=round(sum(r.tokens_per_second for r in out) / n, 2),
             results=out,
         )
+
+
+def compute_repetition_rate(text: str) -> float:
+    """Measure repeated 3-gram fraction (0.0 = no repetition, 1.0 = heavily looped)."""
+    import re as _re
+
+    tokens = _re.findall(r"[^\s!,.?;:]+", (text or "").lower())
+    if len(tokens) < 6:
+        return 0.0
+    grams = [tuple(tokens[i : i + 3]) for i in range(len(tokens) - 2)]
+    if not grams:
+        return 0.0
+    return round(1.0 - (len(set(grams)) / len(grams)), 3)
+
+
+def has_known_boilerplate_opener(text: str) -> bool:
+    """Detect repetitive canned openings observed in the v1 custom 3B model."""
+    low = (text or "").strip().lower()
+    patterns = (
+        "theek hai, main bata deta hoon",
+        "bilkul, main turant check karta hoon",
+        "sure! here is",
+        "certainly! as an ai",
+    )
+    return any(low.startswith(p) for p in patterns)
+
+
+def detect_hallucinated_action(reply: str, tools_used: list[str]) -> bool:
+    """Flag replies claiming side effects occurred when ZERO tools were actually invoked."""
+    if tools_used:
+        return False
+    import re as _re
+
+    return bool(
+        _re.search(
+            r"\b(i(?:'ve| have)\s+(?:opened|deleted|sent|emailed|created|launched|removed|executed)|"
+            r"email\s+has\s+been\s+sent|file\s+(?:has\s+been\s+)?deleted|message\s+sent)\b",
+            reply or "",
+            _re.IGNORECASE,
+        )
+    )

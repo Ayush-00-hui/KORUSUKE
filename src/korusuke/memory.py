@@ -808,8 +808,23 @@ class MemoryManager:
                 (now, now, clean_key),
             )
             self._scrub_summaries_locked(clean_key, old_val)
+            self._purge_kg_edges_locked(clean_key, old_val)
             self._conn.commit()
             return cur.rowcount > 0 or len(mem_rows) > 0
+
+    def _purge_kg_edges_locked(self, deleted_key: str, deleted_value: str) -> int:
+        """Remove knowledge-graph triples mentioning a forgotten fact or value so deleted data cannot resurface."""
+        needles = [n.strip().lower() for n in (deleted_key, deleted_value) if n and len(n.strip()) >= 3]
+        if not needles:
+            return 0
+        removed = 0
+        rows = self._conn.execute("SELECT id, subject, predicate, object_val FROM kg_edges").fetchall()
+        for r in rows:
+            blob = f"{r['subject']} {r['predicate']} {r['object_val']}".lower()
+            if any(n in blob for n in needles):
+                self._conn.execute("DELETE FROM kg_edges WHERE id = ?", (r["id"],))
+                removed += 1
+        return removed
 
     def _scrub_summaries_locked(self, deleted_key: str, deleted_value: str) -> None:
         """Prevent forgotten facts from resurfacing later through stored conversation summaries."""
