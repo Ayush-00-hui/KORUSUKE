@@ -81,7 +81,7 @@ def test_v2_trainer_blocks_unapproved_extended_and_bad_pilot_steps() -> None:
 
 
 def test_v2_dataset_manifest_integrity_when_present() -> None:
-    ds_dir = ROOT / "data" / "training_v2" / "v2_0"
+    ds_dir = ROOT / "data" / "training_v2" / "v2_1"
     manifest_path = ds_dir / "manifest.json"
     if not manifest_path.is_file():
         pytest.skip("Gitignored V2 dataset not built in this CI environment.")
@@ -94,3 +94,24 @@ def test_v2_dataset_manifest_integrity_when_present() -> None:
     for split in ("train", "val", "test"):
         fp = ds_dir / f"{split}.jsonl"
         assert hashlib.sha256(fp.read_bytes()).hexdigest() == manifest["sha256"][split]
+
+
+def test_informational_routing_disables_tools_for_en_hi_hinglish_qa() -> None:
+    from korusuke.core.mode_selector import is_informational_question
+
+    # QA / explanation prompts -> MUST disable tools
+    assert is_informational_question("What is the time complexity of binary search?") is True
+    assert is_informational_question("Explain what a stack data structure does in two sentences.") is True
+    assert is_informational_question("कंप्यूटर मेमोरी क्या होती है?") is True
+    assert is_informational_question("पायथन भाषा का मुख्य उपयोग क्या है?") is True
+    assert is_informational_question("सीपीयू और जीपीयू में क्या अंतर है?") is True
+    assert is_informational_question("Bhai aaj DBMS exam prep ke liye 3 quick tips bata") is True
+    assert is_informational_question("Python list aur tuple me simple difference bata do") is True
+    assert is_informational_question("RTX 5070 8GB pe local LLM kyun slow lag sakta hai?") is True
+
+    # Real action commands -> MUST keep tools enabled
+    assert is_informational_question("Check my CPU and RAM status") is False
+    assert is_informational_question("Search the web for Python 3.13 release notes") is False
+    assert is_informational_question("Set volume to 40 percent") is False
+    assert is_informational_question("Start a 45 minute study timer") is False
+    assert is_informational_question("Open Brave and search for FastAPI documentation") is False

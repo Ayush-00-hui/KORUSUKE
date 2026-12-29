@@ -42,13 +42,15 @@ _INFO_QUESTION_RE = re.compile(
     r"kya\s+hota\s+hai\b|"
     r"samjhao\b|"
     r"batao\s+ki\b"
-    r")",
+    r")|"
+    r"(?:\b(?:difference\s+bata|farak\s+(?:kya|bata)|tips?\s+bata|kyun\s+\w+|kya\s+hota\b|samjha(?:\s+de|\s+do)?\b|kya\s+hai\b)\b)|"
+    r"(?:क्या|क्यों|कैसे|अंतर|किसे|समझाओ|टिप\s*दो)",
     re.IGNORECASE,
 )
 
 # Informational factual lookups still answered deterministically offline when explicit
 _ALLOWED_INFO_FAST_RE = re.compile(
-    r"\b(?:what(?:'s| is)?\s+(?:the\s+)?(?:current\s+)?time|what\s+time\s+is\s+it|what\s+(?:is\s+)?(?:today'?s|the)\s+date|what\s+do\s+i\s+have\s+to\s+do\s+today)\b",
+    r"^\s*(?:what(?:'s| is)?\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+)?now)?|what\s+time\s+is\s+it(?:\s+(?:right\s+)?now)?|what\s+(?:is\s+)?(?:today'?s|the)\s+date|what\s+do\s+i\s+have\s+to\s+do\s+today)\s*\??\s*$",
     re.IGNORECASE,
 )
 

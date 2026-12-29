@@ -782,6 +782,7 @@ class HybridIntelligenceRouter:
             cancel_event=cancel_event,
             on_tool_progress=on_progress,
             on_tool_phase=on_tool_phase,
+            allow_tools=not decision.is_informational_question,
             model_override=chosen_override,
             isolate_memory=guest_mode,
             empathy_note=guidance.prompt_note,

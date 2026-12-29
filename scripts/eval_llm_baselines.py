@@ -38,6 +38,7 @@ from korusuke.ai.evaluator import (
 from korusuke.ai.ollama_provider import OllamaProvider
 from korusuke.config import ConfigManager
 from korusuke.controller import RobotController
+from korusuke.core.mode_selector import is_informational_question
 from korusuke.hardware import detect_gpu
 
 DATASET_PATH = ROOT / "datasets" / "eval_v2_frozen.jsonl"
@@ -122,13 +123,14 @@ def _eval_live_model(model: str, live_cases: list[dict[str, Any]], tools_doc: st
 
     for c in live_cases:
         gpu_before = detect_gpu()
+        allow_tools_now = not is_informational_question(c["prompt"])
         ctx = AIContext(
             user_text=c["prompt"],
             system_prompt=sys_prompt,
-            tools_description=tools_doc,
-            tool_schemas=tool_schemas,
+            tools_description=tools_doc if allow_tools_now else "",
+            tool_schemas=tool_schemas if allow_tools_now else [],
             stream=False,
-            allow_tools=True,
+            allow_tools=allow_tools_now,
         )
         t0 = time.perf_counter()
         try:

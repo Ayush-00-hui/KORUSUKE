@@ -1,12 +1,12 @@
 # KORUSUKE — Phase 8 Companion V2 Dataset Quality Report
 
-**Date:** 2026-12-29 | **Dataset Version:** `v2_0` | **Gate 1 Status:** **`READY_FOR_HUMAN_REVIEW`**
+**Date:** 2026-12-29 | **Dataset Version:** `v2_1` | **Gate 1 Status:** **`READY_FOR_HUMAN_REVIEW`**
 
 ## 1. Before vs. After (v1 Defect Remediation)
 
 | Metric | v1 (`data/training/`) | V2 (`data/training_v2/v2_0/`) |
 | :--- | ---: | ---: |
-| Total rows | `18,376` (`17,641` train + `735` val) | **`3142`** (`2642` train / `245` val / `255` test) |
+| Total rows | `18,376` (`17,641` train + `735` val) | **`3272`** (`2761` train / `252` val / `259` test) |
 | Persona repeat factor | `6x` before split | **`1x` (zero duplication)** |
 | Train / Val user prompt overlap | **`189` leaked** | **`0`** |
 | Frozen eval contamination (`eval_v2_frozen.jsonl`) | Unchecked | **`0`** (SHA-256 `144fb57ea8d283bf…`) |
@@ -16,9 +16,9 @@
 
 ## 2. Splits & SHA-256 Hashes
 
-- `train.jsonl`: **`2642`** rows — `7876bae9452efdc835870bf1b209060c254db38fa767df08f00cb33a1aa79543`
-- `val.jsonl`: **`245`** rows — `a25fd94e8ccc912d4d72001cbaff8bc3534b6e44114c3af1dd1fe8647b05c724`
-- `test.jsonl`: **`255`** rows — `9f48b2af4637fac3c9cff3e39d1046379022dc16e1417c9ebe5f1ecb1b7c9348`
+- `train.jsonl`: **`2761`** rows — `b22789079578dc2ee64faa700d6ce603759247e21da41dede5774fb8b25b733a`
+- `val.jsonl`: **`252`** rows — `39e6bd4672e1387bc9bddf0804417ef11fe81a72a921e790bc386303637dd7c6`
+- `test.jsonl`: **`259`** rows — `c1f42fcdb0416e047e9e544971c0c56e4a15cc75b2434c3b060001cb45a7ac12`
 
 ## 3. Provenance & Pinned Local Sources
 
@@ -30,9 +30,9 @@
 
 ## 4. Language & Filter Distributions
 
-- **Languages:** `{"code_mixed_dev_en": 6, "english": 786, "hindi_devanagari": 12, "roman_hinglish": 2338}`
-- **Sources:** `{"curated_clarification": 12, "curated_hindi_qa": 12, "curated_multiturn": 4, "curated_persona_hinglish": 10, "curated_safety_refusal": 10, "curated_tool_agenda_grounded": 1, "curated_tool_agenda_proposal": 1, "curated_tool_app_grounded": 2, "curated_tool_app_proposal": 2, "curated_tool_browser_grounded": 1, "curated_tool_browser_proposal": 1, "curated_tool_draft_grounded": 2, "curated_tool_draft_proposal": 2, "curated_tool_file_grounded": 2, "curated_tool_file_proposal": 2, "curated_tool_mem_grounded": 2, "curated_tool_mem_proposal": 2, "curated_tool_note_grounded": 1, "curated_tool_note_proposal": 1, "curated_tool_power_grounded": 1, "curated_tool_power_proposal": 1, "curated_tool_rem_grounded": 2, "curated_tool_rem_proposal": 2, "curated_tool_spotify_grounded": 2, "curated_tool_spotify_proposal": 2, "curated_tool_system_grounded": 4, "curated_tool_system_proposal": 4, "curated_tool_time_grounded": 1, "curated_tool_time_proposal": 1, "curated_tool_timer_grounded": 2, "curated_tool_timer_proposal": 2, "curated_tool_todo_grounded": 2, "curated_tool_todo_proposal": 2, "curated_tool_uia_grounded": 1, "curated_tool_uia_proposal": 1, "curated_tool_vol_grounded": 2, "curated_tool_vol_proposal": 2, "curated_tool_web_grounded": 2, "curated_tool_web_proposal": 2, "curated_tool_win_grounded": 2, "curated_tool_win_proposal": 2, "hf_alpaca_hinglish": 1098, "hf_dolly_hinglish": 797, "hf_hinglish_everyday": 1135}`
-- **Drops / Filters:** `{"drop_banned_token": 1, "drop_banned_token_user": 3, "drop_eval_contamination": 7, "drop_exact_dup": 151, "drop_near_dup": 7, "drop_reply_cap": 1}`
+- **Languages:** `{"code_mixed_dev_en": 50, "english": 808, "hindi_devanagari": 12, "roman_hinglish": 2402}`
+- **Sources:** `{"curated_clarification": 12, "curated_hindi_qa": 12, "curated_multiturn": 4, "curated_persona_hinglish": 10, "curated_safety_refusal": 20, "curated_tool_agenda_grounded": 1, "curated_tool_agenda_proposal": 1, "curated_tool_app_grounded": 2, "curated_tool_app_proposal": 2, "curated_tool_browser_grounded": 1, "curated_tool_browser_proposal": 1, "curated_tool_draft_grounded": 2, "curated_tool_draft_proposal": 2, "curated_tool_file_grounded": 2, "curated_tool_file_proposal": 2, "curated_tool_mem_grounded": 2, "curated_tool_mem_proposal": 2, "curated_tool_note_grounded": 1, "curated_tool_note_proposal": 1, "curated_tool_power_grounded": 1, "curated_tool_power_proposal": 1, "curated_tool_rem_grounded": 2, "curated_tool_rem_proposal": 2, "curated_tool_spotify_grounded": 2, "curated_tool_spotify_proposal": 2, "curated_tool_system_grounded": 4, "curated_tool_system_proposal": 4, "curated_tool_time_grounded": 1, "curated_tool_time_proposal": 1, "curated_tool_timer_grounded": 2, "curated_tool_timer_proposal": 2, "curated_tool_todo_grounded": 2, "curated_tool_todo_proposal": 2, "curated_tool_uia_grounded": 1, "curated_tool_uia_proposal": 1, "curated_tool_vol_grounded": 2, "curated_tool_vol_proposal": 2, "curated_tool_web_grounded": 2, "curated_tool_web_proposal": 2, "curated_tool_win_grounded": 2, "curated_tool_win_proposal": 2, "hf_alpaca_hindi_dev": 60, "hf_alpaca_hinglish": 1098, "hf_dolly_hindi_dev": 60, "hf_dolly_hinglish": 797, "hf_hinglish_everyday": 1135}`
+- **Drops / Filters:** `{"drop_banned_token": 1, "drop_banned_token_user": 3, "drop_eval_contamination": 7, "drop_exact_dup": 154, "drop_near_dup": 7, "drop_reply_cap": 1}`
 
 ## 5. Representative Sample Rows for Human Review (12)
 

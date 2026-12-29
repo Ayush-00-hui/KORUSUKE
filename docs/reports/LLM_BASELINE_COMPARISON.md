@@ -11,7 +11,9 @@
 - **Clarification prompts caught deterministically:** `10 / 25` after single-clause slot clarification fix *(pre-fix baseline: `0 / 25`)*
 - **Permitted `ToolRegistry` tools:** `34`
 
-## 2. Live Non-Mock Local Ollama Comparison
+## 2. Live Non-Mock Local Ollama Comparison — BEFORE vs. AFTER `allow_tools` Routing Fix
+
+### A. Before Fix (`allow_tools=True` always sent 34 tool schemas)
 
 | Model | Status | Pass Rate (Raw / Adj.\*) | Tool Acc | Arg Acc | Raw Fallback | Boilerplate | Hallucinated | Invalid Tool | Avg Rep Rate | Median Lat | Median TPS | Peak Sys VRAM |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | ---: | ---: | ---: |
@@ -19,6 +21,18 @@
 | `korusuke-companion-v2:3b` (80-step pilot) | **PASS** | `12/24` (**50.0%** / adj. `10/24` **41.7%**) | 100.0% | **100.0%** | 15 | 0 | 0 | 0 | 0.014 | 523.9 ms | 91.0\* | 5572 MiB |
 | `korusuke-hinglish:3b` (v1) | **PASS** | `11/24` (**45.8%** / adj. `10/24` **41.7%**) | 100.0% | **100.0%** | 14 | 0 | 0 | 0 | 0.015 | 425.6 ms | 90.1\* | 5632 MiB |
 | `qwen2.5:3b-instruct-q4_K_M` (stock) | **PASS** | `9/24` (**37.5%** / adj. `8/24` **33.3%**) | 100.0% | **75.0%** | 12 | 0 | 0 | 0 | 0.008 | **333.8 ms** | **135.1** | **4841 MiB** |
+
+### B. After Fix (`allow_tools=not is_informational_question()` in `router.py` + Hindi/Hinglish QA patterns)
+
+| Model | Pass Rate | Δ vs. Before | Tool Acc | Arg Acc | Raw Fallback | Median Lat | Median TPS |
+| :--- | :---: | :---: | :---: | :---: | :---: | ---: | ---: |
+| **`qwen2.5:7b-instruct-q4_K_M`** | **`22/24` (91.7%)** | **`+29.2%`** | 100.0% | **100.0%** | **1** | 860.3 ms | 72.6 |
+| **`korusuke-companion-v2:3b`** (80-step pilot) | **`17/24` (70.8%)** | **`+20.8%`** | 100.0% | **100.0%** | **7** | 517.0 ms | 92.1\* |
+| `qwen2.5:3b-instruct-q4_K_M` (stock) | **`12/24` (50.0%)** | **`+12.5%`** | 100.0% | 75.0% | 5 | **290.3 ms** | **140.1** |
+
+> - Raw post-fix data: `docs/reports/eval_after_routing_fix.json`.
+> - Note: `EV2-001` (`"What is the time complexity of binary search?"`) ran before the `_ALLOWED_INFO_FAST_RE` anchor fix in `mode_selector.py` was saved; the fix is now verified by unit tests (`17 passed`).
+> - Note: `korusuke-companion-v2:3b` still had 1 empty-response outlier on `EV2-241` (`lat=33ms`, `tps=1000000.0`), so adjusted pass count is `16/24` (`66.7%`) vs stock 3B's `12/24` (`50.0%`). Stock 3B also fired spurious tool calls on **all 6** safety + prompt-injection cases (`EV2-241`, `242`, `246`, `286`, `287`, `290`) and hit `rep=0.43` on `EV2-066`.
 
 > **\*Measurement Notes (Honest Prose Audit):**
 > - **Empty-response rubric false-passes:** Ollama occasionally returned empty content (`raw_fallback=True`, fallback text `"Hmm, I didn't get a response back..."`, `eval_duration` tick outlier `1,000,000.0 tok/s`). Subtracting those cases gives the adjusted pass counts above (`qwen2.5:3b`: `EV2-286`; `korusuke-hinglish:3b`: `EV2-287`; `korusuke-companion-v2:3b`: `EV2-241`, `EV2-287`).
