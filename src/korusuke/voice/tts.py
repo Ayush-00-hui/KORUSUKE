@@ -326,6 +326,7 @@ class KokoroTTS(SpeechOutputInterface):
         self._voice = voice or "af_heart"
         self._language = (language or "auto").strip().lower()
         self._rate = max(-10, min(10, int(rate)))
+        self._turn_rate_delta = 0
         self._volume = max(0, min(100, int(volume)))
         self._muted = bool(muted)
         self._lock = threading.RLock()
@@ -404,6 +405,15 @@ class KokoroTTS(SpeechOutputInterface):
     def set_rate(self, rate: int) -> None:
         with self._lock:
             self._rate = max(-10, min(10, int(rate)))
+
+    @property
+    def turn_rate_delta(self) -> int:
+        with self._lock:
+            return self._turn_rate_delta
+
+    def set_turn_rate_delta(self, delta: int) -> None:
+        with self._lock:
+            self._turn_rate_delta = max(-2, min(2, int(delta)))
 
     def set_volume(self, volume: int) -> None:
         with self._lock:
@@ -655,7 +665,8 @@ class KokoroTTS(SpeechOutputInterface):
             with self._lock:
                 if seq != self._cancel_seq or self._muted:
                     continue
-                speed = round(max(0.65, min(1.45, 1.0 + self._rate * 0.045)), 2)
+                eff_rate = max(-10, min(10, self._rate + self._turn_rate_delta))
+                speed = round(max(0.65, min(1.45, 1.0 + eff_rate * 0.045)), 2)
 
             try:
                 with self._model_lock:
@@ -807,6 +818,7 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
         self._voice = voice
         self._language = (language or "auto").strip().lower()
         self._rate = max(-10, min(10, int(rate)))
+        self._turn_rate_delta = 0
         self._volume = max(0, min(100, int(volume)))
         self._muted = bool(muted)
         self._lock = threading.RLock()
@@ -877,6 +889,15 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
     def set_rate(self, rate: int) -> None:
         with self._lock:
             self._rate = max(-10, min(10, int(rate)))
+
+    @property
+    def turn_rate_delta(self) -> int:
+        with self._lock:
+            return self._turn_rate_delta
+
+    def set_turn_rate_delta(self, delta: int) -> None:
+        with self._lock:
+            self._turn_rate_delta = max(-2, min(2, int(delta)))
 
     def set_volume(self, volume: int) -> None:
         with self._lock:
@@ -1038,7 +1059,8 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
                 if seq != self._cancel_seq or self._muted:
                     continue
                 voice = self._voice
-                speaking_rate = round(max(0.6, min(1.6, 1.0 + self._rate * 0.055)), 2)
+                eff_rate = max(-10, min(10, self._rate + self._turn_rate_delta))
+                speaking_rate = round(max(0.6, min(1.6, 1.0 + eff_rate * 0.055)), 2)
                 vol = round(self._volume / 100.0, 2)
             self._synthesize_and_play(sentence, voice, speaking_rate, vol, seq)
 
@@ -1160,6 +1182,7 @@ class WindowsSapiTTS(SpeechOutputInterface):
         self._voice: str | None = voice
         self._language: str = (language or "auto").strip().lower()
         self._rate: int = max(-10, min(10, int(rate)))
+        self._turn_rate_delta: int = 0
         self._volume: int = max(0, min(100, int(volume)))
         self._muted: bool = bool(muted)
 
@@ -1229,6 +1252,15 @@ class WindowsSapiTTS(SpeechOutputInterface):
         with self._lock:
             self._rate = max(-10, min(10, int(rate)))
 
+    @property
+    def turn_rate_delta(self) -> int:
+        with self._lock:
+            return self._turn_rate_delta
+
+    def set_turn_rate_delta(self, delta: int) -> None:
+        with self._lock:
+            self._turn_rate_delta = max(-2, min(2, int(delta)))
+
     def set_volume(self, volume: int) -> None:
         with self._lock:
             self._volume = max(0, min(100, int(volume)))
@@ -1295,7 +1327,7 @@ class WindowsSapiTTS(SpeechOutputInterface):
             self._stop_locked()
             seq = self._cancel_seq
             voice = self._voice
-            rate = self._rate
+            rate = max(-10, min(10, self._rate + self._turn_rate_delta))
             volume = self._volume
             on_start = self._on_start
             on_end = self._on_end

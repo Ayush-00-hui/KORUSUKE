@@ -27,6 +27,17 @@ class VoiceTranscript:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class SpeechRequest:
+    """Typed per-utterance synthesis request keeping affective prosody separate from persisted settings."""
+
+    text: str
+    language: str = "auto"
+    rate_delta: int = 0
+    emotion: str = "idle"
+    allow_fallback: bool = True
+
+
 SpeechCallback = Callable[[], None]
 
 
@@ -128,6 +139,23 @@ class SpeechOutputInterface(ABC):
 
     def set_rate(self, rate: int) -> None:
         pass
+
+    @property
+    def turn_rate_delta(self) -> int:
+        """Ephemeral per-turn affective speech-rate offset clamped to [-2, +2]."""
+        return 0
+
+    def set_turn_rate_delta(self, delta: int) -> None:
+        """Apply bounded per-turn prosody delta without mutating persisted user TTS rate."""
+        pass
+
+    def speak_request(self, request: SpeechRequest) -> bool:
+        """Execute a typed SpeechRequest while resetting ephemeral rate delta after dispatch."""
+        self.set_turn_rate_delta(request.rate_delta)
+        try:
+            return self.speak(request.text, language=request.language)
+        finally:
+            self.set_turn_rate_delta(0)
 
     def set_volume(self, volume: int) -> None:
         pass

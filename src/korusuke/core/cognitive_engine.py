@@ -180,6 +180,14 @@ class CognitiveEngine:
                 self._bus.publish(EventTopics.TURN_STARTED, {"text": item[:120]}, source="cognitive")
 
             speech_out = self.perception.speech_output
+            affect_delta = 0
+            try:
+                emp = getattr(self.intent_router.router, "empathy", None)
+                if emp is not None:
+                    affect_delta = int(emp.analyze_turn(item).tts_rate_delta)
+            except Exception:
+                affect_delta = 0
+            speech_out.set_turn_rate_delta(affect_delta)
             stream_tts_active = (
                 not item.startswith("/")
                 and speech_out.is_available()
@@ -252,6 +260,7 @@ class CognitiveEngine:
                     )
                 )
             finally:
+                speech_out.set_turn_rate_delta(0)
                 self.context.end_turn()
 
     def close(self) -> None:
