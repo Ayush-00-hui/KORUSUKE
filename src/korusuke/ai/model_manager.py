@@ -195,6 +195,7 @@ class TieredModelRouter:
     """
 
     FAST_CANDIDATES: tuple[str, ...] = (
+        "korusuke-companion-v2_1:3b",
         "qwen2.5:1.5b-instruct-q4_K_M",
         "qwen2.5:3b-instruct-q4_K_M",
         "llama3.2:3b",
