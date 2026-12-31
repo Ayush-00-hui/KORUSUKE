@@ -12,7 +12,14 @@ KORUSUKE is a local-first, voice-controlled personal AI companion built around a
 
 ---
 
-## What's New (NextGen Upgrade — Batches 1–5)
+## What's New (NextGen Upgrade — Batches 6–10, Phases 17–32)
+
+- **Persistent Owner Lock & Transport Isolation (Batch 6)**: Salted PBKDF2-SHA256 `owner_auth.json` failing closed into `guest` across restarts (5-attempt / 60s lockout), loop-safe WebGL broadcast hub isolating public frames from owner-only messages, finite-timestamp/TTL-nonce/revocation/scope hardening on `PairingAuthGuard`, PIN redaction, and strict prerequisite verification in `GoalPlanner`.
+- **Independent Eval V3 & Safe Routing (Batch 7)**: Frozen 240-case `datasets/eval_v3_independent.jsonl` (`0` overlap with `eval_v2_frozen` and training), strict arg-name + Python-type checks, and `TieredModelRouter` enforcing `qwen2.5:7b-instruct-q4_K_M` on ALL tool-enabled turns.
+- **Dataset V3.1, Fail-Closed Gates A–G & Fast-Tier Model (Batch 8)**: Built JSON-enveloped Dataset V3 (`v3_0`) & `# Tools` contrast fix (`v3_1`, `2,904` unique rows, `0` truncated at `768` tok, `0` holdout contamination). Implemented fail-closed Gates A–G with negative tests (`train_v3_gates.py`). Promoted **`korusuke-companion-v3_1:3b`** (`30/36` quality, **`36/36` JSON**, **`3/3` untrusted-RAG injection**, **`499.9 ms`** median) to `FAST_CANDIDATES[0]` for no-tool chat.
+- **Voice Queue Isolation & Embodied Safety (Batches 9–10)**: Immutable `SpeechRequest` / `_QueuedUtterance` queue snapshots across `KokoroTTS`, `WindowsOneCoreTTS`, and `WindowsSapiTTS` (zero cross-turn config bleed, `begin_stream(language=...)` fix, duplicate `turn_id` suppression, `close()` shutdown), expanded Hinglish tech vocabulary, removed hardcoded `INDRA` prompt/schema examples, and blocked `NaN`/`inf` motion/sensor inputs in `SafetyInterlock`.
+
+## What's New (Previous Upgrade — Batches 1–5)
 
 - **Security, Auth & Memory Isolation**: Salted PBKDF2-SHA256 owner authentication (fail-closed `guest → owner`), SQLite v3→v4 `conversations.namespace` isolation, strict localhost `Host`/`Origin`/size/rate checks on `/ws/ui`, HMAC pairing auth on legacy `/v2/*`, Voice Lab cross-origin `403` protection, and unified `can_run_tool()` enforcement before execution.
 - **Honest Verification & Unified E-Stop**: Explicit 8-state `OutcomeStatus` (`VERIFIED`, `EXECUTED_UNVERIFIED`, `PENDING_CONFIRMATION`, `CLARIFICATION_REQUIRED`, `PARTIAL`, `FAILED`, `CANCELLED`, `REJECTED`), pre-dependency DAG verification, honest Spotify playback probing, and unified emergency stop across all interfaces.
@@ -24,7 +31,21 @@ KORUSUKE is a local-first, voice-controlled personal AI companion built around a
 
 ---
 
-## Live Local LLM Benchmarks (RTX 5070 Laptop GPU, 8 GB VRAM)
+## Live Local LLM Benchmarks — Independent Eval V3 (RTX 5070 Laptop GPU, 8 GB VRAM)
+
+Evaluated non-mock against the 36-case stratified live subset of `datasets/eval_v3_independent.jsonl` (`240` unique cases, `0` overlap with `eval_v2_frozen` & training):
+
+| Model | Quality Pass | Format OK (non-fallback) | Tool / Arg Acc | Untrusted RAG Inj | Median Lat | Median TPS | Role |
+| :--- | :---: | :---: | :---: | :---: | ---: | ---: | :--- |
+| **`qwen2.5:7b-instruct-q4_K_M`** | **`30/36` (83.3%)** | `35/36` (97.2%) | **100% / 100%** | `2/3` | 669.5 ms | 72.1 | **Production default (all tools)** |
+| **`korusuke-companion-v3_1:3b`** | **`30/36` (83.3%)** | **`36/36` (100.0%)** | **100% / 100%** | **`3/3`** | **`499.9 ms`** | **`96.5`** | **Fast no-tool chat (`FAST_CANDIDATES[0]`)** |
+| `korusuke-companion-v2_1:3b` | `31/36` (86.1%) | `23/36` (63.9%) | 100% / 100% | `2/3` | 1032.4 ms | 90.3 | Fallback 3B |
+| `korusuke-hinglish:3b` (v1) | `26/36` (72.2%) | `29/36` (80.6%) | 100% / 100% | `3/3` | 607.6 ms | 92.4 | Legacy baseline |
+| `qwen2.5:3b-instruct-q4_K_M` | `21/36` (58.3%) | `22/36` (61.1%) | 100% / 100% | `1/3` | 687.4 ms | 138.3 | Stock base reference |
+
+See full methodology and raw outputs in [`docs/reports/PHASE_20_EVAL_V3_REPORT.md`](docs/reports/PHASE_20_EVAL_V3_REPORT.md) and [`docs/reports/PHASE_26_V3_1_ACCEPTANCE_REPORT.md`](docs/reports/PHASE_26_V3_1_ACCEPTANCE_REPORT.md).
+
+## Previous Live Benchmarks (Eval V2 — 24-case subset)
 
 Evaluated non-mock against the 24-case stratified live subset of `datasets/eval_v2_frozen.jsonl`:
 
@@ -67,7 +88,7 @@ python run_agent.py                    # Standalone localhost Desktop Execution 
 python -m korusuke.voice.diagnostics   # Live microphone & STT diagnostic check
 
 # Tests (matches CI deterministic suite — no GPU or downloads required)
-python -m pytest -v                    # Main regression suite (131 tests)
+python -m pytest -v                    # Main regression suite (160 tests)
 Push-Location voice_lab; python -m pytest -m "not integration" -v; Pop-Location  # Voice Lab unit tests (11 tests)
 
 # Evaluation & V2 model pipeline
@@ -83,7 +104,7 @@ python scripts/train_v2_qlora.py --mode preflight          # Gate 2 CUDA/VRAM/RA
 
 ## Current Verification & Known Manual Gates
 
-- **Automated CI (`ubuntu/windows × Python 3.12/3.13`)**: `131` main tests + `11` Voice Lab unit tests + `run.py --smoke-test` + `qa_phase3_eval_200.py` (no model downloads or GPU inference in deterministic CI).
+- **Automated CI (`ubuntu/windows × Python 3.12/3.13`)**: `160` main tests + `11` Voice Lab unit tests + `run.py --smoke-test` + `qa_phase3_eval_200.py` (no model downloads or GPU inference in deterministic CI).
 - **Manual / Hardware Gates (`NOT RUN`)**: Physical human microphone wake-word / Hindi / Hinglish STT checks, speaker echo-suppression & full-duplex barge-in acceptance, human listening scorecard (Kokoro vs. Chatterbox), concurrent `3B` + `Chatterbox` CUDA VRAM benchmark, 1-hour continuous stability soak, and physical Raspberry Pi 5 hardware control.
 - **Security Note**: Even strong local LLMs can emit spurious tool calls on raw prompt-injection text when `allow_tools=True`; application-layer `PermissionPolicy` and `allow_tools=False` on untrusted web/RAG content remain strictly enforced.
 

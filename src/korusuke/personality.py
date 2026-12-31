@@ -140,6 +140,6 @@ class PersonalityEngine:
             "Respond ONLY with valid JSON matching this schema. Put ALL requested plans, lists, and details inside \"reply\" (never invent extra top-level keys):\n"
             f'{{"reply": "spoken response", "emotion": "{emo_choices}", '
             '"language": "en|hinglish|hi", "tool_calls": [{"tool": "name", "args": {}}], "memory_updates": [{"key": "k", "value": "v"}]}}\n'
-            'Example tool call: {"reply": "Opening your INDRA project and starting a study timer.", "emotion": "task_complete", "language": "en", '
-            '"tool_calls": [{"tool": "open_project", "args": {"project": "indra"}}, {"tool": "study_timer", "args": {"action": "start", "minutes": 45}}], "memory_updates": []}'
+            'Example tool call: {"reply": "Opening your project and starting a study timer.", "emotion": "task_complete", "language": "en", '
+            '"tool_calls": [{"tool": "open_project", "args": {"project": "my_project"}}, {"tool": "study_timer", "args": {"action": "start", "minutes": 45}}], "memory_updates": []}'
         )
