@@ -12,17 +12,27 @@ from korusuke.ai.model_manager import TieredModelRouter
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_phase21_tiered_router_prefers_v2_1_and_keeps_7b_for_tools() -> None:
+def test_phase21_tiered_router_prefers_v3_1_and_keeps_7b_for_tools() -> None:
     router = TieredModelRouter()
     installed = [
         "qwen2.5:7b-instruct-q4_K_M",
         "qwen2.5:3b-instruct-q4_K_M",
+        "korusuke-companion-v3_1:3b",
         "korusuke-companion-v2_1:3b",
         "korusuke-hinglish:3b",
     ]
-    # Safe read-only conversation -> prefers V2.1 3B over stock 3B
+    # Safe read-only conversation -> prefers V3.1 3B (36/36 JSON, 500ms, 30/36 quality)
     sel_fast = router.select_model("conversation", installed_models=installed, default_model="qwen2.5:7b-instruct-q4_K_M", has_tools=False)
-    assert sel_fast.model == "korusuke-companion-v2_1:3b"
+    assert sel_fast.model == "korusuke-companion-v3_1:3b"
+
+    # Fallback when V3.1 not installed -> uses V2.1 3B
+    sel_fb = router.select_model(
+        "conversation",
+        installed_models=[m for m in installed if m != "korusuke-companion-v3_1:3b"],
+        default_model="qwen2.5:7b-instruct-q4_K_M",
+        has_tools=False,
+    )
+    assert sel_fb.model == "korusuke-companion-v2_1:3b"
 
     # ANY tool-enabled turn (even if mode='conversation') -> MUST stay on 7B!
     sel_tool = router.select_model("conversation", installed_models=installed, default_model="qwen2.5:7b-instruct-q4_K_M", has_tools=True)
