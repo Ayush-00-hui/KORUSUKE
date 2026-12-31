@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -38,6 +39,8 @@ class PermissionManager:
         self._lock = threading.RLock()
         self._emergency_stopped = False
         self._estop_callbacks: list[Callable[[str], None]] = []
+        # Phase 39: Owner Control Center expiring temporary tool grants (tool -> expires_at_mono)
+        self._temporary_grants: dict[str, float] = {}
 
         if self._users is not None and hasattr(self._users, "on_user_switch"):
             self._users.on_user_switch(lambda _prev, _new: self.invalidate_all_pending(reason="user_switch"))
@@ -92,6 +95,54 @@ class PermissionManager:
         else:
             self.tool_registry.disabled_tools.add(t)
 
+    def grant_temporary_tool(self, tool_name: str, ttl_seconds: float = 300.0, *, source: str = "user") -> tuple[bool, str]:
+        """Grant a bounded, expiring session-only permission override (owner only, never AI)."""
+        if source == "ai":
+            return False, "AI output cannot grant temporary permissions."
+        if self._users is not None and not self._users.is_owner_authenticated:
+            return False, "Owner authentication required to grant temporary permissions."
+        name = (tool_name or "").strip().lower()
+        if not name or name in PROHIBITED_COMMAND_NAMES:
+            return False, f"Tool '{name}' is prohibited and cannot be granted."
+        ttl = max(5.0, min(3600.0, float(ttl_seconds)))
+        with self._lock:
+            self._temporary_grants[name] = time.monotonic() + ttl
+        return True, f"Temporary grant active for '{name}' ({int(ttl)}s)."
+
+    def revoke_temporary_tool(self, tool_name: str, *, source: str = "user") -> bool:
+        if source == "ai":
+            return False
+        with self._lock:
+            return self._temporary_grants.pop((tool_name or "").strip().lower(), None) is not None
+
+    def _has_active_temp_grant(self, tool_name: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, exp in self._temporary_grants.items() if exp <= now]
+            for k in expired:
+                del self._temporary_grants[k]
+            return tool_name in self._temporary_grants
+
+    def export_control_center_snapshot(self) -> dict[str, Any]:
+        """Secret-free Owner Control Center snapshot of active permissions, grants, and safety state."""
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, exp in self._temporary_grants.items() if exp <= now]
+            for k in expired:
+                del self._temporary_grants[k]
+            temp_grants = {k: round(exp - now, 1) for k, exp in sorted(self._temporary_grants.items())}
+        active_user = self._users.active_profile.display_name if self._users is not None else "Owner"
+        owner_auth = bool(self._users.is_owner_authenticated) if self._users is not None else True
+        return {
+            "profile": self.profile.value,
+            "emergency_stopped": self.is_emergency_stopped,
+            "active_user": active_user,
+            "owner_authenticated": owner_auth,
+            "disabled_tools": sorted(self.tool_registry.disabled_tools),
+            "temporary_grants_remaining_s": temp_grants,
+            "pending_confirmations_count": len(self.list_all_pending()),
+        }
+
     def can_run_tool(self, tool_name: str) -> tuple[bool, str]:
         """Enforce emergency stop, prohibited list, PermissionProfile, guest cap, and per-tool switches."""
         if self.is_emergency_stopped:
@@ -99,7 +150,11 @@ class PermissionManager:
         name = (tool_name or "").strip().lower()
         if not name or name in PROHIBITED_COMMAND_NAMES:
             return False, f"Tool '{name}' is prohibited by security policy."
-        return is_tool_permitted(name, self.tool_registry.permission_profile, self.tool_registry.disabled_tools)
+        ok, reason = is_tool_permitted(name, self.tool_registry.permission_profile, self.tool_registry.disabled_tools)
+        if not ok and self._has_active_temp_grant(name) and name not in self.tool_registry.disabled_tools:
+            if self._users is None or self._users.is_owner_authenticated:
+                return True, f"Allowed by active owner temporary grant for '{name}'."
+        return ok, reason
 
     def can_run_task(self, command: TaskCommand) -> tuple[bool, str]:
         if self.is_emergency_stopped:
@@ -129,6 +184,8 @@ class PermissionManager:
                 self._privacy._pending.clear()
             except Exception:
                 pass
+        with self._lock:
+            self._temporary_grants.clear()
         logger.info("Invalidated all pending confirmations (reason=%s, rotated_session=%s)", reason, new_sid)
 
     def activate_emergency_stop(self, reason: str = "user") -> None:

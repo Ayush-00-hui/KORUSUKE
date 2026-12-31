@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -414,3 +415,55 @@ class ScopedFileAssistant:
             return True, f"Moved '{resolved_or_err.name}' to Recycle Bin.", False
         except Exception as exc:
             return False, f"Recycle Bin deletion failed: {exc}", False
+
+
+def find_duplicate_files_in_approved_roots(
+    approved_roots: list[Path],
+    *,
+    max_files: int = 500,
+    max_file_bytes: int = 25 * 1024 * 1024,
+) -> list[list[str]]:
+    """Fast size-grouped SHA-256 duplicate finder strictly bounded to approved roots (skips symlinks & forbidden files)."""
+    by_size: dict[int, list[Path]] = {}
+    scanned = 0
+    for root in approved_roots:
+        r_res = root.resolve()
+        if not r_res.is_dir():
+            continue
+        for p in r_res.rglob("*"):
+            if scanned >= max_files:
+                break
+            if p.is_symlink() or not p.is_file():
+                continue
+            rel_p = p.relative_to(r_res)
+            if rel_p.name.lower() in _FORBIDDEN_NAMES or rel_p.name.lower().startswith(".env.") or rel_p.suffix.lower() in _FORBIDDEN_SUFFIXES:
+                continue
+            if any(part.lower() in {".ssh", ".aws", ".gnupg", ".kube", "cookies", "keychain", "credentials", "wallet"} for part in rel_p.parts):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size <= 0 or st.st_size > max_file_bytes:
+                continue
+            scanned += 1
+            by_size.setdefault(st.st_size, []).append(p)
+
+    dups: list[list[str]] = []
+    for _sz, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        by_hash: dict[str, list[str]] = {}
+        for p in paths:
+            h = hashlib.sha256()
+            try:
+                with p.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        h.update(chunk)
+            except OSError:
+                continue
+            by_hash.setdefault(h.hexdigest(), []).append(str(p))
+        for group in by_hash.values():
+            if len(group) >= 2:
+                dups.append(sorted(group))
+    return sorted(dups)
