@@ -15,11 +15,13 @@ from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
 from korusuke.core.mode_selector import (
     CognitiveMode,
+    is_casual_conversation,
     is_informational_question,
     select_cognitive_mode,
 )
 from korusuke.core.planner import GoalPlanner, PlanLifecycleState
 from korusuke.core.rag import LocalKnowledgeBase
+from korusuke.core.turn_context import TurnContext
 from korusuke.core.working_memory import WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
@@ -134,8 +136,24 @@ class HybridIntelligenceRouter:
         on_progress: Callable[[str], None] | None = None,
         on_tool_phase: Callable[[], None] | None = None,
         _routine_stack: set[str] | None = None,
+        turn_context: TurnContext | None = None,
     ) -> TurnResult:
         raw_input = text.strip()
+        if turn_context is not None:
+            if turn_context.is_cancelled() or (cancel_event is not None and cancel_event.is_set()):
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply="Turn cancelled.", emotion=Emotion.IDLE, provider="router", route="cancelled"),
+                    CognitiveMode.FAST,
+                )
+            if turn_context.is_expired():
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply="Turn expired before execution.", emotion=Emotion.CONCERNED, provider="router", route="expired"),
+                    CognitiveMode.FAST,
+                )
+            if cancel_event is None and turn_context.cancel_event is not None:
+                cancel_event = turn_context.cancel_event
         if not raw_input:
             return self._finalize_turn(
                 "",
@@ -144,6 +162,8 @@ class HybridIntelligenceRouter:
             )
 
         guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
+        if turn_context is not None and not turn_context.is_owner_authorized:
+            guest_mode = True
 
         # Resolve working-memory references (owner only; NEVER leak owner projects/history into guest mode)
         if not guest_mode:
@@ -167,7 +187,7 @@ class HybridIntelligenceRouter:
             m_act = "next" if ref_meta["reference"] == "media_next" else "prev"
             m_app = ref_meta.get("media_app", "music")
             proposal = (
-                ToolCallProposal(tool="spotify_control", args={"action": m_app if False else m_act})
+                ToolCallProposal(tool="spotify_control", args={"action": m_act})
                 if m_app == "spotify"
                 else ToolCallProposal(tool="music_control", args={"action": m_act})
             )
@@ -755,7 +775,8 @@ class HybridIntelligenceRouter:
         if guidance.recommended_emotion != Emotion.IDLE:
             self.emotion.set_emotion(guidance.recommended_emotion, duration_seconds=6.0)
         decision = select_cognitive_mode(cleaned, provider_available=True)
-        allow_tools_now = not decision.is_informational_question
+        casual_chat = is_casual_conversation(cleaned)
+        allow_tools_now = (not decision.is_informational_question) and (not casual_chat)
         chosen_override = ""
         prov = self.conversation.provider
         if self.conversation.provider_name == "ollama" and hasattr(prov, "list_models"):
@@ -774,8 +795,13 @@ class HybridIntelligenceRouter:
                 )
                 self.last_model_tier = tier_sel.tier.value
                 chosen_override = tier_sel.model if tier_sel.switched else ""
-                if chosen_override or getattr(prov, "model", ""):
-                    self.vram_orchestrator.ensure_fit(prov, chosen_override or getattr(prov, "model", ""))
+                target_m = chosen_override or getattr(prov, "model", "")
+                if target_m:
+                    fit_ok, _unloaded, fit_msg = self.vram_orchestrator.ensure_fit(prov, target_m)
+                    if not fit_ok and chosen_override:
+                        logger.warning("VRAMOrchestrator denied switch to '%s': %s; retaining default model.", chosen_override, fit_msg)
+                        chosen_override = ""
+                        self.last_model_tier = "balanced"
 
         llm_res = self.conversation.process_turn(
             cleaned,

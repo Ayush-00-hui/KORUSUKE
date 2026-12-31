@@ -54,6 +54,36 @@ _ALLOWED_INFO_FAST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Phase 34: Conservative casual conversation matcher so greetings/thanks/small-talk
+# route directly to Tier 1 fast chat with allow_tools=False (zero 7B/tool-schema overhead).
+_CASUAL_CONVERSATION_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:hi|hello|hey|yo|namaste|namaskar|sup|hii+)(?:\s+(?:there|buddy|dost|korusuke|yaar))?(?:\s*[,!]\s*(?:how\s+are\s+you|how'?s\s+it\s+going|kya\s+haal(?:\s+chaal)?|kaise\s+ho|kaisa\s+hai|sab\s+theek))?"
+    r"|good\s+(?:morning|afternoon|evening|night)(?:\s+(?:buddy|dost|korusuke))?"
+    r"|(?:how\s+are\s+you|how'?s\s+it\s+going|kya\s+haal(?:\s+chaal)?|kaise\s+ho|kaisa\s+hai|sab\s+theek)"
+    r"|(?:thanks?(?:\s+a\s+lot|\s+buddy|\s+dost|\s+yaar)?|thank\s+you(?:\s+so\s+much)?|shukriya|dhanyawad|nice|cool|awesome|great)"
+    r"|(?:bye|goodbye|see\s+you|good\s*bye|alvida|kal\s+milte\s+hain)"
+    r")\s*[!?.]*\s*$",
+    re.IGNORECASE,
+)
+
+_ACTION_GUARD_RE = re.compile(
+    r"\b(?:open|launch|start|close|search|find|play|pause|stop|resume|next|prev|volume|mute|"
+    r"brightness|remind|reminder|todo|task|note|email|mail|whatsapp|message|draft|send|"
+    r"delete|remove|move|copy|rename|sleep|restart|shutdown|lock|timer|status|cpu|gpu|battery|disk|kholo|band|bhej|bajao|chalao|laga)\b",
+    re.IGNORECASE,
+)
+
+
+def is_casual_conversation(text: str) -> bool:
+    """Return True ONLY for unambiguous greetings, thanks, farewells, or small-talk with zero action verbs."""
+    cleaned = (text or "").strip()
+    if not cleaned or len(cleaned) > 64:
+        return False
+    if _ACTION_GUARD_RE.search(cleaned):
+        return False
+    return bool(_CASUAL_CONVERSATION_RE.match(cleaned))
+
 _REASONING_HINT_RE = re.compile(
     r"\b(?:analyze|analyse|compare|trade-?off|architecture|design|pros\s+and\s+cons|step\s+by\s+step|"
     r"debug|why\s+does|how\s+does|explain\s+in\s+detail|summarize|difference\s+between|evaluate|plan)\b",

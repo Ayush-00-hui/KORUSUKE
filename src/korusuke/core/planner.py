@@ -66,6 +66,7 @@ class ExecutionPlan:
     step_outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
     step_results: dict[str, TaskResult] = field(default_factory=dict)
     verifications: list[ActionVerification] = field(default_factory=list)
+    verifications_by_step: dict[str, ActionVerification] = field(default_factory=dict)
     clarification_prompt: str = ""
     clarification_kind: str = ""
     is_compound: bool = False
@@ -289,12 +290,12 @@ class GoalPlanner:
                 return plan
             seen_before.add(s.id)
 
-        # Preserve already-verified prerequisite evidence across pause/resume.
-        verif_by_step: dict[str, ActionVerification] = {}
+        # Phase 35: Preserve prerequisite verification strictly keyed by UNIQUE step_id
+        # (fixes prior `prev_v.task` AttributeError AND prevents cross-step bleed when two steps share a tool!).
+        verif_by_step: dict[str, ActionVerification] = dict(plan.verifications_by_step)
         for prev_v in plan.verifications:
-            for s in plan.steps:
-                if s.id in plan.step_results and plan.step_results[s.id] is not None and s.tool == prev_v.task:
-                    verif_by_step.setdefault(s.id, prev_v)
+            if prev_v.step_id and prev_v.step_id not in verif_by_step:
+                verif_by_step[prev_v.step_id] = prev_v
         for idx in range(plan.current_step, len(plan.steps)):
             if plan.state == PlanLifecycleState.PAUSED:
                 return plan
@@ -343,7 +344,7 @@ class GoalPlanner:
                     ),
                 )
                 plan.step_results[step.id] = skip_res
-                verif_by_step[step.id] = self.verifier.verify_task(skip_res)
+                verif_by_step[step.id] = self.verifier.verify_task(skip_res, step_id=step.id)
                 continue
 
             # Centralized permission & emergency-stop check immediately before invoking ANY runner!
@@ -357,7 +358,7 @@ class GoalPlanner:
                     message=perm_reason,
                 )
                 plan.step_results[step.id] = rej_res
-                verif_by_step[step.id] = self.verifier.verify_task(rej_res)
+                verif_by_step[step.id] = self.verifier.verify_task(rej_res, step_id=step.id)
                 continue
 
             resolved_args = _interpolate_args(step.args, plan.step_outputs)
@@ -377,8 +378,9 @@ class GoalPlanner:
             assert res is not None
             plan.step_results[step.id] = res
             # Verify step IMMEDIATELY before proceeding to dependent steps!
-            step_ver = self.verifier.verify_task(res)
+            step_ver = self.verifier.verify_task(res, step_id=step.id)
             verif_by_step[step.id] = step_ver
+            plan.verifications_by_step[step.id] = step_ver
 
             out_dict = dict(res.data or {})
             out_dict["message"] = res.message
@@ -391,17 +393,20 @@ class GoalPlanner:
 
             # Halt immediately if confirmation or clarification is needed (never pretend completed!).
             if step_ver.status in {"pending_confirmation", "clarification_required"}:
+                plan.verifications_by_step = dict(verif_by_step)
                 plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
                 plan.clarification_prompt = res.message
                 self._transition(plan, PlanLifecycleState.PAUSED)
                 return plan
 
             if plan.state == PlanLifecycleState.PAUSED:
+                plan.verifications_by_step = dict(verif_by_step)
                 plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
                 return plan
 
         plan.current_step = len(plan.steps)
         self._transition(plan, PlanLifecycleState.VERIFYING)
+        plan.verifications_by_step = dict(verif_by_step)
         plan.verifications = [verif_by_step[s.id] for s in plan.steps if s.id in verif_by_step]
 
         verified_count = sum(1 for v in plan.verifications if v.verified)

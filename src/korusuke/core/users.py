@@ -131,13 +131,18 @@ class UserSessionManager:
                 notes="Sandboxed read-only chat profile with zero owner memory or file access.",
             ),
         }
-        persisted_hash = self._load_persisted_hash()
+        persisted_hash, self._auth_state_corrupted = self._load_persisted_hash()
         if owner_passphrase:
             self._owner_pass_hash = _hash_passphrase(owner_passphrase)
             self._persist_hash(self._owner_pass_hash)
             # Explicit passphrase provided at startup -> fail closed until unlocked
             self._active_user_id: str = "guest"
             self._owner_session_token: str = ""
+        elif self._auth_state_corrupted:
+            # Phase 33: Corrupted persisted auth file -> FAIL CLOSED into guest mode!
+            self._owner_pass_hash = ""
+            self._active_user_id = "guest"
+            self._owner_session_token = ""
         elif persisted_hash:
             # Restart with persisted owner lock enabled -> FAIL CLOSED into guest mode!
             self._owner_pass_hash = persisted_hash
@@ -152,15 +157,20 @@ class UserSessionManager:
         self._guest_disabled_added: set[str] = set()
         self._on_switch_callbacks: list[Callable[[str, str], None]] = []
 
-    def _load_persisted_hash(self) -> str:
+    def _load_persisted_hash(self) -> tuple[str, bool]:
+        """Return `(pass_hash, is_corrupted)`. Existing unreadable/invalid auth file fails closed."""
         if self._auth_state_path is None or not self._auth_state_path.is_file():
-            return ""
+            return "", False
         try:
             data = json.loads(self._auth_state_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return "", True
             h = str(data.get("owner_pass_hash") or "").strip()
-            return h if "$" in h else ""
+            if "$" not in h or len(h.split("$", 1)[1]) < 32:
+                return "", True
+            return h, False
         except Exception:
-            return ""
+            return "", True
 
     def _persist_hash(self, pass_hash: str) -> None:
         if self._auth_state_path is None:

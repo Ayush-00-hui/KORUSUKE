@@ -78,6 +78,7 @@ class ActionVerification:
     outcome: OutcomeStatus = OutcomeStatus.EXECUTED_UNVERIFIED
     verified: bool = False
     executed: bool = False
+    step_id: str = ""
 
 
 class ActionVerifier:
@@ -224,7 +225,7 @@ class ActionVerifier:
         # Default: NEVER fabricate "verified" when no observable probe exists!
         return "unverified", f"Executed without independent verification probe: {res.message}"
 
-    def verify_task(self, res: TaskResult) -> ActionVerification:
+    def verify_task(self, res: TaskResult, *, step_id: str = "") -> ActionVerification:
         data = res.data or {}
         if data.get("needs_clarification") or res.status == "clarification_required":
             status: VerificationStatus = "clarification_required"
@@ -266,6 +267,7 @@ class ActionVerifier:
             outcome=outcome,
             verified=(outcome == OutcomeStatus.VERIFIED),
             executed=executed,
+            step_id=step_id,
         )
         if self._bus:
             self._bus.publish(

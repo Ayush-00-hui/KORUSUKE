@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import sys
@@ -103,8 +104,12 @@ class AgentAuthManager:
         return req
 
     def verify(self, req: AgentRequest, now: float | None = None) -> tuple[bool, str]:
-        """Verify HMAC signature, timestamp freshness, replay protection, rate limit, and e-stop."""
+        """Verify HMAC signature, finite timestamp freshness, replay protection, rate limit, and e-stop."""
         ts_now = time.time() if now is None else now
+        if not (isinstance(ts_now, (int, float)) and math.isfinite(ts_now)):
+            return False, "Non-finite server clock timestamp rejected."
+        if not (isinstance(req.timestamp, (int, float)) and math.isfinite(req.timestamp)):
+            return False, "Non-finite request timestamp rejected."
 
         # 1. Constant-time HMAC verification (fail fast on unauthenticated requests).
         expected = compute_request_signature(self._token, req)
