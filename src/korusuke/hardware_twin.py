@@ -7,6 +7,7 @@ always gated by `SafetyInterlock` checks.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -85,6 +86,8 @@ class SafetyInterlock:
     ) -> SafetyInterlockResult:
         if emergency_stopped:
             return SafetyInterlockResult(False, "Blocked: emergency stop is active.")
+        if not (math.isfinite(linear_mps) and math.isfinite(angular_rps) and math.isfinite(proximity_cm)):
+            return SafetyInterlockResult(False, "Blocked: non-finite motion or sensor reading.")
         if is_docked and abs(linear_mps) > 0.01:
             return SafetyInterlockResult(False, "Blocked: robot is docked on charger.")
         if linear_mps > 0 and proximity_cm < self.min_obstacle_cm:

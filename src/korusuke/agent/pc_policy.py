@@ -49,6 +49,7 @@ STANDARD_TOOLS: frozenset[str] = BASIC_TOOLS | frozenset(
         "window_control",
         "switch_window",
         "file_manage",
+        "summarize_file",
         "open_file",
         "open_folder",
         "recent_documents",

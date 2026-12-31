@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from korusuke.config import AppConfig
@@ -29,7 +30,9 @@ class MemoryService:
         self.consolidator = MemoryConsolidator(self.memory, self.knowledge_graph, self.embedder)
         self.procedural_skills = ProceduralSkillStore(self.memory)
         self.reflection = ReflectionEngine(self.memory)
-        self.users = UserSessionManager()
+        db_str = str(config.memory.db_path or "").strip()
+        auth_path = None if (not db_str or db_str == ":memory:") else Path(db_str).expanduser().with_name("owner_auth.json")
+        self.users = UserSessionManager(auth_state_path=auth_path)
         self.sync_configured_projects()
 
     def sync_configured_projects(self) -> None:

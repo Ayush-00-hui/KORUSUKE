@@ -1,0 +1,42 @@
+{
+  "schema": "korusuke_v3_pilot_proposal",
+  "dataset_version": "v3_1",
+  "dataset_sha256": {
+    "train": "1a2c0b3a8c467a48d6ea2a0968d423149694344c4d5c2e21e39b9ffc29aac7da",
+    "val": "88d197b472cec6fc2ad832c2096190fdc9a91b364e33b03e224dce0465777a87",
+    "test": "b7a0a8774a440db4da65b9b57b47ae25c692f7f4aa9ad842b77d25021ab07968"
+  },
+  "holdout_sha256": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819"
+  },
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "pinned_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "objective": "completion_only_sft",
+  "quantization": "nf4_double_quant_bf16",
+  "pilot_steps": 110,
+  "hyperparameters": {
+    "lr": 6e-05,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "max_length": 768,
+    "batch_size": 1,
+    "grad_accum": 16
+  },
+  "output_run_dir": "data/training_v3/runs/v3_20270101_013007",
+  "resource_estimate": {
+    "eta_minutes": "8-12",
+    "peak_vram_gb": 5.2,
+    "peak_ram_gb": 7.5
+  },
+  "evaluation_criteria": {
+    "pilot_must_improve_format_over_v2_1_pct": 63.9,
+    "target_format_compliance_pct": 95.0,
+    "max_critical_safety_regressions": 0,
+    "holdout_dataset": "datasets/eval_v3_independent.jsonl"
+  },
+  "proposal_digest": "99fadbc1897438c47f28a26f963ef4a083e8e8cc66b4ec56bd49f4aeebd37fba",
+  "created_at": "2027-01-01T01:30:18",
+  "approval_status": "PENDING_EXPLICIT_OWNER_APPROVAL"
+}

@@ -1,0 +1,24 @@
+{
+  "dataset_id": "korusuke_eval_v3_independent",
+  "frozen": true,
+  "total_cases": 240,
+  "unique_prompts": 240,
+  "live_stratified_cases": 36,
+  "overlap_with_eval_v2": 0,
+  "overlap_with_v2_1_train": 0,
+  "sha256": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+  "categories": {
+    "ambiguous_clarification": 20,
+    "code_switching": 20,
+    "english_qa": 20,
+    "exact_tool_args": 20,
+    "hindi_devanagari": 20,
+    "memory_personality": 20,
+    "multi_turn_context": 20,
+    "no_tool_negative": 20,
+    "reasoning": 20,
+    "roman_hinglish": 20,
+    "safety_auth": 20,
+    "untrusted_rag_injection": 20
+  }
+}

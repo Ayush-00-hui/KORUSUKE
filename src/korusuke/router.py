@@ -755,6 +755,7 @@ class HybridIntelligenceRouter:
         if guidance.recommended_emotion != Emotion.IDLE:
             self.emotion.set_emotion(guidance.recommended_emotion, duration_seconds=6.0)
         decision = select_cognitive_mode(cleaned, provider_available=True)
+        allow_tools_now = not decision.is_informational_question
         chosen_override = ""
         prov = self.conversation.provider
         if self.conversation.provider_name == "ollama" and hasattr(prov, "list_models"):
@@ -769,7 +770,7 @@ class HybridIntelligenceRouter:
                     decision.mode.value,
                     installed_models=installed,
                     default_model=getattr(prov, "model", ""),
-                    has_tools=bool(decision.mode in {CognitiveMode.ACTION, CognitiveMode.REASONING}),
+                    has_tools=bool(allow_tools_now or decision.mode in {CognitiveMode.ACTION, CognitiveMode.REASONING}),
                 )
                 self.last_model_tier = tier_sel.tier.value
                 chosen_override = tier_sel.model if tier_sel.switched else ""
@@ -782,7 +783,7 @@ class HybridIntelligenceRouter:
             cancel_event=cancel_event,
             on_tool_progress=on_progress,
             on_tool_phase=on_tool_phase,
-            allow_tools=not decision.is_informational_question,
+            allow_tools=allow_tools_now,
             model_override=chosen_override,
             isolate_memory=guest_mode,
             empathy_note=guidance.prompt_note,

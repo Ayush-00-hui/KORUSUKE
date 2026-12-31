@@ -136,7 +136,7 @@ class ToolRegistry:
             ToolSpec("list_discovered_apps", "Search installed Windows applications", '{"query":"..."}', PermissionLevel.READ_ONLY),
             ToolSpec("window_control", "Manage windows (list/focus/minimize/maximize/tile/close)", '{"action":"list|focus|minimize|maximize|tile|close","app":"...","left":"...","right":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("spotify_control", "PREFERRED for playing songs, artists, playlists, or Spotify playback (launch/play/pause/resume/next/prev/stop/close)", '{"action":"launch|play|pause|resume|next|prev|stop|close","query":"song or artist"}', PermissionLevel.LOW_RISK),
-            ToolSpec("open_project", "Open configured/remembered project in VS Code or Explorer", '{"project":"indra","vscode":true}', PermissionLevel.LOW_RISK),
+            ToolSpec("open_project", "Open configured/remembered project in VS Code or Explorer", '{"project":"my_project","vscode":true}', PermissionLevel.LOW_RISK),
             ToolSpec("find_files", "Search approved folders for files", '{"query":"DBMS notes","limit":8}', PermissionLevel.READ_ONLY),
             ToolSpec("recent_documents", "List recent files inside approved directories", '{"limit":10}', PermissionLevel.READ_ONLY),
             ToolSpec("file_manage", "Create doc/folder, copy, move, rename, or recycle file", '{"action":"create_document|create_folder|copy|move|rename|delete","path":"...","src":"...","dst":"...","new_name":"...","content":"..."}', PermissionLevel.LOW_RISK),
@@ -279,7 +279,7 @@ class ToolRegistry:
             item = self._pc_pending.pop(cid.strip().lower(), None)
         if item is None:
             return None
-        return TaskResult(ok=True, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
+        return TaskResult(ok=False, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
 
     def execute_tool_call(self, call: ToolCallProposal, source: str = "ai", _user_confirmed: bool = False) -> TaskResult:
         tool = (call.tool or "").strip().lower()
