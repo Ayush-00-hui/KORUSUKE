@@ -272,9 +272,15 @@ class GoalPlanner:
 
         runner = step_runner or _default_runner
 
-        # Validate dependency references upfront (no missing or cyclic/forward references).
-        valid_ids = {s.id for s in plan.steps}
+        # Validate unique step IDs and acyclic dependency references upfront.
+        valid_ids: set[str] = set()
         seen_before: set[str] = set()
+        for s in plan.steps:
+            if s.id in valid_ids:
+                plan.error = f"Duplicate step ID detected: '{s.id}'"
+                self._transition(plan, PlanLifecycleState.FAILED)
+                return plan
+            valid_ids.add(s.id)
         for s in plan.steps:
             bad_deps = [d for d in s.depends_on if d not in valid_ids or d not in seen_before]
             if bad_deps:
@@ -283,7 +289,12 @@ class GoalPlanner:
                 return plan
             seen_before.add(s.id)
 
+        # Preserve already-verified prerequisite evidence across pause/resume.
         verif_by_step: dict[str, ActionVerification] = {}
+        for prev_v in plan.verifications:
+            for s in plan.steps:
+                if s.id in plan.step_results and plan.step_results[s.id] is not None and s.tool == prev_v.task:
+                    verif_by_step.setdefault(s.id, prev_v)
         for idx in range(plan.current_step, len(plan.steps)):
             if plan.state == PlanLifecycleState.PAUSED:
                 return plan
@@ -303,13 +314,21 @@ class GoalPlanner:
             step = plan.steps[idx]
             plan.current_step = idx
 
-            # Strict pre-step dependency check: prerequisite MUST have executed cleanly (never pending/failed/rejected/cancelled/clarification).
+            # Strict pre-step dependency check:
+            # - Prerequisite MUST have executed cleanly (never pending/failed/rejected/cancelled/clarification).
+            # - Consequential dependent steps REQUIRE strictly VERIFIED prerequisites (never unverified!).
+            is_consequential_step = (
+                step.tool in _CONSEQUENTIAL_STEP_TOOLS
+                or step.requires_approval
+                or step.required_permission in {"confirmation_required", "advanced"}
+            )
             deps_ok = all(
                 (
                     d in plan.step_results
                     and d in verif_by_step
                     and verif_by_step[d].status not in {"pending_confirmation", "clarification_required", "failed", "rejected", "cancelled"}
                     and verif_by_step[d].executed
+                    and (not is_consequential_step or verif_by_step[d].verified)
                 )
                 for d in step.depends_on
             )
@@ -318,10 +337,27 @@ class GoalPlanner:
                     ok=False,
                     task=step.tool,
                     status="failed",
-                    message=f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} did not complete safely.",
+                    message=(
+                        f"Skipped '{step.name}' because prerequisite step(s) {step.depends_on} "
+                        f"{'were not verified' if is_consequential_step else 'did not complete safely'}."
+                    ),
                 )
                 plan.step_results[step.id] = skip_res
                 verif_by_step[step.id] = self.verifier.verify_task(skip_res)
+                continue
+
+            # Centralized permission & emergency-stop check immediately before invoking ANY runner!
+            allowed_step, perm_reason = self.permissions.can_run_tool(step.tool)
+            if not allowed_step:
+                rej_res = TaskResult(
+                    ok=False,
+                    task=step.tool,
+                    status="rejected",
+                    permission=PermissionLevel.PROHIBITED,
+                    message=perm_reason,
+                )
+                plan.step_results[step.id] = rej_res
+                verif_by_step[step.id] = self.verifier.verify_task(rej_res)
                 continue
 
             resolved_args = _interpolate_args(step.args, plan.step_outputs)

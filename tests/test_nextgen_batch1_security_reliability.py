@@ -208,6 +208,7 @@ def test_planner_verifies_before_dependent_step_and_stops_on_pending(tmp_path: P
                 return TaskResult(ok=True, task=step.tool, status="pending_confirmation", confirmation_id="c1", message="needs approval")
             return TaskResult(ok=True, task=step.tool, status="executed", message="should not run")
 
+        ctrl.permissions.set_profile("advanced", source="user")
         plan = ctrl.planner.create_plan(
             "Consequential chain",
             [

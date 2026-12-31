@@ -421,6 +421,7 @@ class MemoryManager:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._conn.close()
 
     # --- Conversation history & summaries ---
@@ -430,12 +431,17 @@ class MemoryManager:
         ns = (namespace or "owner").strip() or "owner"
         emo_value = emotion.value if isinstance(emotion, Emotion) else emotion
         with self._lock:
-            cur = self._conn.execute(
-                "INSERT INTO conversations (role, content, emotion, timestamp, namespace) VALUES (?, ?, ?, ?, ?)",
-                (role, content, emo_value, ts, ns),
-            )
-            self._conn.commit()
-            msg_id = cur.lastrowid
+            if getattr(self, "_closed", False):
+                return ChatMessage(id=None, role=role, content=content, emotion=emotion, timestamp=ts)  # type: ignore[arg-type]
+            try:
+                cur = self._conn.execute(
+                    "INSERT INTO conversations (role, content, emotion, timestamp, namespace) VALUES (?, ?, ?, ?, ?)",
+                    (role, content, emo_value, ts, ns),
+                )
+                self._conn.commit()
+                msg_id = cur.lastrowid
+            except sqlite3.ProgrammingError:
+                return ChatMessage(id=None, role=role, content=content, emotion=emotion, timestamp=ts)  # type: ignore[arg-type]
         return ChatMessage(id=msg_id, role=role, content=content, emotion=emotion, timestamp=ts)  # type: ignore[arg-type]
 
     def get_recent_messages(self, limit: int = 20, *, namespace: str | None = "owner") -> list[ChatMessage]:

@@ -279,7 +279,7 @@ class ToolRegistry:
             item = self._pc_pending.pop(cid.strip().lower(), None)
         if item is None:
             return None
-        return TaskResult(ok=True, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
+        return TaskResult(ok=False, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
 
     def execute_tool_call(self, call: ToolCallProposal, source: str = "ai", _user_confirmed: bool = False) -> TaskResult:
         tool = (call.tool or "").strip().lower()

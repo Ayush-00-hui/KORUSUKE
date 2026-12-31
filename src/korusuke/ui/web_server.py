@@ -66,11 +66,25 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
 
     # Shared single-producer broadcast hub prevents multiple browser tabs from
     # accelerating animation (`step_frame`) or stealing each other's `poll_results()`.
-    hub_clients: set[WebSocket] = set()
+    # Separates PUBLIC animation/status frames from PRIVATE owner conversation/tool events,
+    # using loop-aware thread-safe bounded queues so slow clients and TestClient portals never deadlock.
+    hub_clients: dict[WebSocket, tuple[str, asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = {}
     hub_task: asyncio.Task[None] | None = None
-    hub_lock = asyncio.Lock()
+    hub_lock = threading.RLock()
     cached_sys: dict[str, Any] = {}
     last_sys_at = 0.0
+
+    def _enqueue_client_on_loop(q: asyncio.Queue[dict[str, Any]], payload: dict[str, Any]) -> None:
+        try:
+            q.put_nowait(payload)
+        except asyncio.QueueFull:
+            # Drop oldest queued frame for slow clients so hub never stalls.
+            if payload.get("type") == "frame":
+                try:
+                    q.get_nowait()
+                    q.put_nowait(payload)
+                except Exception:
+                    pass
 
     def _sample_sys() -> dict[str, Any]:
         import psutil
@@ -90,20 +104,30 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
             "model": str(controller.config_manager.config.ai.ollama.model),
         }
 
-    async def _broadcast_json(payload: dict[str, Any]) -> None:
-        dead: list[WebSocket] = []
-        for client in list(hub_clients):
+    def _broadcast_json(payload: dict[str, Any], *, owner_only: bool = False, guest_payload: dict[str, Any] | None = None) -> None:
+        with hub_lock:
+            targets = list(hub_clients.items())
+        for _ws, (role, target_loop, q) in targets:
+            if owner_only and role != "owner":
+                continue
+            pkt = guest_payload if (role != "owner" and guest_payload is not None) else payload
             try:
-                await client.send_json(payload)
+                if target_loop.is_closed():
+                    continue
+                if target_loop is asyncio.get_running_loop():
+                    _enqueue_client_on_loop(q, pkt)
+                else:
+                    target_loop.call_soon_threadsafe(_enqueue_client_on_loop, q, pkt)
             except Exception:
-                dead.append(client)
-        for d in dead:
-            hub_clients.discard(d)
+                pass
 
     async def _shared_push_loop() -> None:
         nonlocal cached_sys, last_sys_at
         try:
-            while hub_clients:
+            while True:
+                with hub_lock:
+                    if not hub_clients:
+                        break
                 now_m = asyncio.get_running_loop().time()
                 if not cached_sys or (now_m - last_sys_at) >= 2.5:
                     last_sys_at = now_m
@@ -113,34 +137,44 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                         pass
 
                 fs = controller.step_frame(1.0 / 30.0)
-                st = dict(controller.status_snapshot)
-                st["pc_profile"] = controller.permissions.profile.value
-                st["user"] = controller.memory_service.users.active_profile.display_name
-                await _broadcast_json(
-                    {
-                        "type": "frame",
-                        "state": {
-                            "emotion": fs.emotion.value,
-                            "blink_factor": round(fs.blink_factor, 3),
-                            "gaze_x": round(fs.gaze_x, 3),
-                            "gaze_y": round(fs.gaze_y, 3),
-                            "breath": round(fs.breath, 3),
-                            "pulse": round(fs.pulse, 3),
-                            "speaking_level": round(fs.speaking_level, 3),
-                            "listening_level": round(fs.listening_level, 3),
-                            "thinking_phase": round(fs.thinking_phase, 3),
-                            "sleep_phase": round(fs.sleep_phase, 3),
-                            "busy": controller.is_busy,
-                        },
-                        "status": st,
-                        "sys": cached_sys,
-                        "mic_listening": controller.voice_input.is_listening,
-                        "emergency_stopped": controller.permissions.is_emergency_stopped,
-                        "streaming_text": controller.streaming_preview,
-                    }
-                )
+                st_owner = dict(controller.status_snapshot)
+                st_owner["pc_profile"] = controller.permissions.profile.value
+                st_owner["user"] = controller.memory_service.users.active_profile.display_name
+                st_public = {"mode": st_owner.get("mode", ""), "busy": controller.is_busy}
+                base_state = {
+                    "emotion": fs.emotion.value,
+                    "blink_factor": round(fs.blink_factor, 3),
+                    "gaze_x": round(fs.gaze_x, 3),
+                    "gaze_y": round(fs.gaze_y, 3),
+                    "breath": round(fs.breath, 3),
+                    "pulse": round(fs.pulse, 3),
+                    "speaking_level": round(fs.speaking_level, 3),
+                    "listening_level": round(fs.listening_level, 3),
+                    "thinking_phase": round(fs.thinking_phase, 3),
+                    "sleep_phase": round(fs.sleep_phase, 3),
+                    "busy": controller.is_busy,
+                }
+                owner_frame = {
+                    "type": "frame",
+                    "state": base_state,
+                    "status": st_owner,
+                    "sys": cached_sys,
+                    "mic_listening": controller.voice_input.is_listening,
+                    "emergency_stopped": controller.permissions.is_emergency_stopped,
+                    "streaming_text": controller.streaming_preview,
+                }
+                public_frame = {
+                    "type": "frame",
+                    "state": base_state,
+                    "status": st_public,
+                    "mic_listening": controller.voice_input.is_listening,
+                    "emergency_stopped": controller.permissions.is_emergency_stopped,
+                    "streaming_text": "",
+                }
+                _broadcast_json(owner_frame, guest_payload=public_frame)
                 for res in controller.poll_results():
-                    await _broadcast_json(
+                    # Private conversation/tool results go ONLY to authenticated owner sessions!
+                    _broadcast_json(
                         {
                             "type": "turn_result",
                             "reply": res.reply,
@@ -148,7 +182,8 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                             "route": res.route,
                             "latency_ms": round(float(res.latency_ms or 0.0), 1),
                             "pending_confirmations": list(res.pending_confirmations or []),
-                        }
+                        },
+                        owner_only=True,
                     )
                 await asyncio.sleep(1.0 / 30.0)
         except asyncio.CancelledError:
@@ -189,38 +224,66 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                 return
 
         await websocket.accept()
-        hist = [
-            {
-                "role": m.role,
-                "text": m.content,
-                "emotion": m.emotion.value if m.emotion else "idle",
-            }
-            for m in controller.get_initial_history()[-20:]
-        ]
-        if not hist:
-            cfg = controller.config_manager.config
-            hist.append(
+        users_mgr = controller.memory_service.users
+        supplied_tok = (
+            websocket.query_params.get("token")
+            or websocket.headers.get("x-korusuke-owner-token")
+            or ""
+        ).strip()
+        if users_mgr.has_owner_passphrase:
+            session_role = "owner" if (users_mgr.is_owner_authenticated and users_mgr.validate_owner_token(supplied_tok)) else "guest"
+        else:
+            session_role = "owner" if users_mgr.is_owner_authenticated else "guest"
+
+        if session_role == "owner":
+            hist = [
                 {
-                    "role": "assistant",
-                    "text": (
-                        f"Hey! I'm {cfg.robot.name} (3D Studio UI). Running '{cfg.ai.provider}' "
-                        f"[{cfg.robot.performance_mode.value}]. Drag my 3D model, press F10 to talk, or ask anything in English/Hinglish."
-                    ),
-                    "emotion": "happy",
+                    "role": m.role,
+                    "text": m.content,
+                    "emotion": m.emotion.value if m.emotion else "idle",
                 }
-            )
+                for m in controller.get_initial_history()[-20:]
+            ]
+            if not hist:
+                cfg = controller.config_manager.config
+                hist.append(
+                    {
+                        "role": "assistant",
+                        "text": (
+                            f"Hey! I'm {cfg.robot.name} (3D Studio UI). Running '{cfg.ai.provider}' "
+                            f"[{cfg.robot.performance_mode.value}]. Drag my 3D model, press F10 to talk, or ask anything in English/Hinglish."
+                        ),
+                        "emotion": "happy",
+                    }
+                )
+        else:
+            hist = []
+
         await websocket.send_json(
             {
                 "type": "init",
+                "session_role": session_role,
                 "history": hist,
-                "vram": vram_orch.format_status(controller.conversation.provider),
+                "vram": vram_orch.format_status(controller.conversation.provider) if session_role == "owner" else "",
             }
         )
 
+        out_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
+        my_loop = asyncio.get_running_loop()
+
+        async def _writer() -> None:
+            try:
+                while True:
+                    pkt = await out_queue.get()
+                    await websocket.send_json(pkt)
+            except Exception:
+                pass
+
+        writer_task = asyncio.create_task(_writer())
         msg_timestamps: list[float] = []
         allowed_types = {"chat", "ptt", "emotion", "cancel", "estop", "confirm", "slash", "toggle_mic", "toggle_tts"}
-        async with hub_lock:
-            hub_clients.add(websocket)
+        with hub_lock:
+            hub_clients[websocket] = (session_role, my_loop, out_queue)
             if hub_task is None or hub_task.done():
                 hub_task = asyncio.create_task(_shared_push_loop())
         try:
@@ -267,6 +330,8 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                     if msg.get("engaged", True):
                         controller.permissions.activate_emergency_stop(reason="ui")
                         controller.digital_twin.set_emergency_stop(True)
+                    elif session_role != "owner":
+                        await websocket.send_json({"type": "turn_result", "reply": "Owner authentication required to resume from emergency stop.", "emotion": "concerned"})
                     else:
                         ok_r, msg_r = controller.permissions.resume_emergency_stop(source="user")
                         if ok_r:
@@ -274,19 +339,25 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                         else:
                             await websocket.send_json({"type": "turn_result", "reply": msg_r, "emotion": "concerned"})
                 elif mtype == "confirm":
+                    if session_role != "owner":
+                        await websocket.send_json({"type": "turn_result", "reply": "Owner authentication required to approve or cancel confirmations.", "emotion": "concerned"})
+                        continue
                     cid = str(msg.get("id") or "").strip()
                     cmd = f"/{'confirm' if msg.get('approve', True) else 'cancel'} {cid}"
                     res = await asyncio.to_thread(controller.handle_input_sync, cmd)
                     await websocket.send_json({"type": "turn_result", "reply": res.reply, "emotion": res.emotion.value})
                 elif mtype == "slash":
                     cmd = str(msg.get("cmd") or "").strip()
+                    if session_role != "owner" and not cmd.lower().startswith(("/help", "/time", "/user ")):
+                        await websocket.send_json({"type": "slash_output", "reply": "Owner authentication required for this command."})
+                        continue
                     if cmd.startswith("/"):
                         res = await asyncio.to_thread(controller.handle_input_sync, cmd)
                         await websocket.send_json(
                             {
                                 "type": "slash_output",
                                 "reply": res.reply,
-                                "vram": vram_orch.format_status(controller.conversation.provider),
+                                "vram": vram_orch.format_status(controller.conversation.provider) if session_role == "owner" else "",
                             }
                         )
                 elif mtype == "toggle_mic":
@@ -310,8 +381,9 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
-            async with hub_lock:
-                hub_clients.discard(websocket)
+            writer_task.cancel()
+            with hub_lock:
+                hub_clients.pop(websocket, None)
                 if not hub_clients and hub_task is not None and not hub_task.done():
                     hub_task.cancel()
                     hub_task = None

@@ -67,9 +67,23 @@ class SlashCommandDispatcher:
         mem = self._mem_svc.memory
         priv = self._mem_svc.privacy
 
+        def _sanitize_raw_cmd(txt: str) -> str:
+            toks = txt.split()
+            if len(toks) >= 2 and toks[0].lower() == "/user":
+                sub_c = toks[1].lower()
+                if sub_c == "setpin" and len(toks) >= 3:
+                    return "/user setpin [REDACTED_PIN]" + (" [REDACTED_PIN]" if len(toks) >= 4 else "")
+                if sub_c == "owner" and len(toks) >= 3:
+                    return "/user owner [REDACTED_PIN]"
+                if sub_c == "switch" and len(toks) >= 4:
+                    return f"/user switch {toks[2]} [REDACTED_PIN]"
+            return txt
+
+        safe_raw = _sanitize_raw_cmd(raw)
+
         def _reply(text: str, emotion: Emotion | None = None) -> TurnResult:
             emo = emotion or self._pers_mgr.emotion.current
-            return TurnResult(user_text=raw, reply=text, emotion=emo, provider="system", route="slash")
+            return TurnResult(user_text=safe_raw, reply=text, emotion=emo, provider="system", route="slash")
 
         _owner_only_cmds = {
             "/remember", "/recall", "/forget", "/memory", "/clear", "/reset",
@@ -77,12 +91,17 @@ class SlashCommandDispatcher:
             "/todo", "/note", "/agenda", "/briefing", "/audit", "/kg",
             "/project", "/routine", "/consolidate", "/skills_learned",
             "/contact", "/email", "/whatsapp", "/draft", "/confirmmsg", "/cancelmsg",
-            "/confirm", "/consent", "/deny", "/privacy", "/provider", "/model", "/mcp",
+            "/confirm", "/cancel", "/consent", "/deny", "/privacy", "/provider", "/model", "/mcp",
             "/vram", "/perf",
         }
         users_mgr = getattr(self._mem_svc, "users", None)
-        if users_mgr is not None and users_mgr.is_guest_mode and cmd in _owner_only_cmds:
-            return _reply("Guest mode is active: this owner command is restricted.", Emotion.CONCERNED)
+        if users_mgr is not None and users_mgr.is_guest_mode:
+            if cmd in _owner_only_cmds:
+                return _reply("Guest mode is active: this owner command is restricted.", Emotion.CONCERNED)
+            if cmd == "/pc" and (arg.split()[0].lower() if arg.strip() else "status") != "status":
+                return _reply("Guest mode is active: PC configuration commands require Owner authentication.", Emotion.CONCERNED)
+            if cmd == "/agent" and arg.strip().lower().startswith("resume"):
+                return _reply("Guest mode is active: Owner authentication required to resume from emergency stop.", Emotion.CONCERNED)
 
         if cmd == "/help":
             return _reply(
@@ -322,7 +341,11 @@ class SlashCommandDispatcher:
                 return _reply("Usage: /confirm <id>", Emotion.THINKING)
             res = self._perms.confirm(arg, lambda c, uc: self._exec.tasks.execute(c, user_confirmed=uc))
             if res is None:
-                res = self._exec.tasks.confirm_action(arg)
+                if self._perms.is_emergency_stopped:
+                    return _reply("Emergency stop is active. Authenticated owner must resume first.", Emotion.CONCERNED)
+                if users_mgr is not None and not users_mgr.is_owner_authenticated:
+                    return _reply("Owner authentication required to confirm actions.", Emotion.CONCERNED)
+                return _reply(f"No valid pending confirmation found for '{arg}'.", Emotion.THINKING)
             return _reply(res.message, Emotion.HAPPY if res.ok else Emotion.CONCERNED)
 
         if cmd == "/cancel":
@@ -368,6 +391,10 @@ class SlashCommandDispatcher:
         if cmd == "/confirmmsg":
             if not arg:
                 return _reply("Usage: /confirmmsg <id>", Emotion.THINKING)
+            if self._perms.is_emergency_stopped:
+                return _reply("Emergency stop is active. Authenticated owner must resume before sending messages.", Emotion.CONCERNED)
+            if users_mgr is not None and not users_mgr.is_owner_authenticated:
+                return _reply("Owner authentication required to confirm external messages.", Emotion.CONCERNED)
             ok, msg = self._exec.comms.confirm_and_execute(arg)
             return _reply(msg, Emotion.HAPPY if ok else Emotion.SAD)
 

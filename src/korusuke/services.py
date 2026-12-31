@@ -5,10 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import math
 import secrets
 import threading
 import time
-from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -120,29 +120,67 @@ class DesktopExecutionService:
 
 
 class PairingAuthGuard:
-    """HMAC-SHA256 + timestamp + nonce replay guard for Distributed Brain communication (Section 24)."""
+    """HMAC-SHA256 + finite timestamp + TTL nonce replay guard for Distributed Brain communication (Section 24)."""
 
     PROTOCOL_VERSION = "3.0.0"
 
-    def __init__(self, shared_secret: str | None = None, max_skew_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        shared_secret: str | None = None,
+        max_skew_seconds: float = 60.0,
+        *,
+        allow_unpaired: bool = False,
+        max_active_nonces: int = 10_000,
+    ) -> None:
         self._secret = (shared_secret or secrets.token_hex(24)).encode("utf-8")
         self._max_skew = max(10.0, float(max_skew_seconds))
-        self._paired_devices: set[str] = set()
-        self._seen_nonces: deque[str] = deque(maxlen=500)
+        self._allow_unpaired = bool(allow_unpaired)
+        self._max_active_nonces = max(100, int(max_active_nonces))
+        self._paired_devices: dict[str, set[str]] = {}
+        self._revoked_devices: set[str] = set()
+        # TTL-indexed nonce store: nonce_key -> expires_at_ts (NEVER evicts unexpired nonces!)
+        self._seen_nonces: dict[str, float] = {}
         self._lock = threading.RLock()
 
     @property
     def has_configured_secret(self) -> bool:
         return len(self._secret) >= 16
 
-    def register_device(self, device_id: str) -> None:
+    def register_device(self, device_id: str, *, permissions: set[str] | None = None) -> None:
         cleaned = device_id.strip()
         if cleaned:
             with self._lock:
-                self._paired_devices.add(cleaned)
+                self._revoked_devices.discard(cleaned)
+                self._paired_devices[cleaned] = set(permissions or {"state", "turn", "status", "ws"})
 
-    def sign_request(self, device_id: str, timestamp: str, nonce: str, body: str = "") -> str:
-        msg = f"{device_id}|{timestamp}|{nonce}|{body}".encode("utf-8")
+    def revoke_device(self, device_id: str) -> None:
+        cleaned = device_id.strip()
+        if cleaned:
+            with self._lock:
+                self._paired_devices.pop(cleaned, None)
+                self._revoked_devices.add(cleaned)
+
+    def device_has_permission(self, device_id: str, scope: str) -> bool:
+        with self._lock:
+            perms = self._paired_devices.get(device_id.strip())
+            if perms is None:
+                return False
+            return "*" in perms or scope in perms
+
+    def sign_request(
+        self,
+        device_id: str,
+        timestamp: str,
+        nonce: str,
+        body: str = "",
+        *,
+        method: str = "",
+        path: str = "",
+    ) -> str:
+        if method or path:
+            msg = f"{device_id}|{timestamp}|{nonce}|{method.upper()}|{path}|{body}".encode("utf-8")
+        else:
+            msg = f"{device_id}|{timestamp}|{nonce}|{body}".encode("utf-8")
         return hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
 
     def verify_request(
@@ -153,28 +191,44 @@ class PairingAuthGuard:
         nonce: str,
         signature: str,
         body: str = "",
+        method: str = "",
+        path: str = "",
+        required_scope: str | None = None,
         now_ts: float | None = None,
     ) -> tuple[bool, str]:
         dev = (device_id or "").strip()
         if not dev or not nonce or not signature:
             return False, "Missing required device pairing authentication headers."
         with self._lock:
-            if self._paired_devices and dev not in self._paired_devices:
-                return False, f"Unrecognized device '{dev}'."
+            if dev in self._revoked_devices:
+                return False, f"Device '{dev}' has been revoked."
+            if dev not in self._paired_devices:
+                if not self._allow_unpaired:
+                    return False, f"Unrecognized or unpaired device '{dev}'."
+            elif required_scope and not self.device_has_permission(dev, required_scope):
+                return False, f"Device '{dev}' lacks required permission '{required_scope}'."
             try:
                 ts_val = float(timestamp)
             except (TypeError, ValueError):
                 return False, "Invalid request timestamp."
+            if not math.isfinite(ts_val):
+                return False, "Non-finite request timestamp rejected."
             cur = time.time() if now_ts is None else float(now_ts)
-            if abs(cur - ts_val) > self._max_skew:
+            if not math.isfinite(cur) or abs(cur - ts_val) > self._max_skew:
                 return False, "Expired request timestamp."
+            # Prune strictly expired nonces ONLY (never evict unexpired nonces!)
+            expired = [k for k, exp in self._seen_nonces.items() if exp < cur]
+            for k in expired:
+                del self._seen_nonces[k]
             nonce_key = f"{dev}:{nonce}"
             if nonce_key in self._seen_nonces:
                 return False, "Replay detected: nonce already used."
-            expected = self.sign_request(dev, timestamp, nonce, body)
+            if len(self._seen_nonces) >= self._max_active_nonces:
+                return False, "Replay cache saturated; retry after current window expires."
+            expected = self.sign_request(dev, timestamp, nonce, body, method=method, path=path)
             if not hmac.compare_digest(expected, signature.strip().lower()):
                 return False, "Invalid HMAC pairing signature."
-            self._seen_nonces.append(nonce_key)
+            self._seen_nonces[nonce_key] = ts_val + self._max_skew
         return True, "Authenticated"
 
 

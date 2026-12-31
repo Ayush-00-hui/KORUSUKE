@@ -6,8 +6,11 @@ from dataclasses import dataclass
 from enum import Enum
 import hashlib
 import hmac
+import json
+from pathlib import Path
 import secrets
 import threading
+import time
 from typing import Callable
 
 from korusuke.agent.pc_policy import PermissionProfile
@@ -44,6 +47,7 @@ _GUEST_RESTRICTED_TOOLS: frozenset[str] = frozenset(
         "recall_memory",
         "forget_memory",
         "find_files",
+        "summarize_file",
         "recent_documents",
         "file_manage",
         "open_file",
@@ -95,8 +99,21 @@ def _verify_passphrase_hash(passphrase: str, stored_hash: str) -> bool:
 class UserSessionManager:
     """Manages authenticated local user sessions (`owner` <-> `guest`) with fail-closed privilege checks."""
 
-    def __init__(self, owner_name: str = "Owner", owner_passphrase: str | None = None) -> None:
+    def __init__(
+        self,
+        owner_name: str = "Owner",
+        owner_passphrase: str | None = None,
+        *,
+        auth_state_path: str | Path | None = None,
+        max_failed_attempts: int = 5,
+        lockout_seconds: float = 60.0,
+    ) -> None:
         self._lock = threading.RLock()
+        self._auth_state_path: Path | None = Path(auth_state_path) if auth_state_path else None
+        self._max_failed_attempts = max(1, int(max_failed_attempts))
+        self._lockout_seconds = max(1.0, float(lockout_seconds))
+        self._failed_attempts = 0
+        self._locked_until = 0.0
         self._profiles: dict[str, UserProfile] = {
             "owner": UserProfile(
                 user_id="owner",
@@ -114,13 +131,67 @@ class UserSessionManager:
                 notes="Sandboxed read-only chat profile with zero owner memory or file access.",
             ),
         }
-        self._active_user_id: str = "owner"
-        self._owner_pass_hash: str = _hash_passphrase(owner_passphrase) if owner_passphrase else ""
+        persisted_hash = self._load_persisted_hash()
+        if owner_passphrase:
+            self._owner_pass_hash = _hash_passphrase(owner_passphrase)
+            self._persist_hash(self._owner_pass_hash)
+            # Explicit passphrase provided at startup -> fail closed until unlocked
+            self._active_user_id: str = "guest"
+            self._owner_session_token: str = ""
+        elif persisted_hash:
+            # Restart with persisted owner lock enabled -> FAIL CLOSED into guest mode!
+            self._owner_pass_hash = persisted_hash
+            self._active_user_id = "guest"
+            self._owner_session_token = ""
+        else:
+            self._owner_pass_hash = ""
+            self._active_user_id = "owner"
+            self._owner_session_token = secrets.token_urlsafe(18)
         self._session_id: str = secrets.token_hex(8)
-        self._owner_session_token: str = secrets.token_urlsafe(18)
         self._saved_owner_profile: PermissionProfile | None = None
         self._guest_disabled_added: set[str] = set()
         self._on_switch_callbacks: list[Callable[[str, str], None]] = []
+
+    def _load_persisted_hash(self) -> str:
+        if self._auth_state_path is None or not self._auth_state_path.is_file():
+            return ""
+        try:
+            data = json.loads(self._auth_state_path.read_text(encoding="utf-8"))
+            h = str(data.get("owner_pass_hash") or "").strip()
+            return h if "$" in h else ""
+        except Exception:
+            return ""
+
+    def _persist_hash(self, pass_hash: str) -> None:
+        if self._auth_state_path is None:
+            return
+        try:
+            self._auth_state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._auth_state_path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps({"schema": 1, "algo": "pbkdf2_sha256_200k", "owner_pass_hash": pass_hash}, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(self._auth_state_path)
+        except Exception:
+            pass
+
+    def _check_rate_limit_locked(self) -> tuple[bool, str]:
+        now = time.monotonic()
+        if self._locked_until > now:
+            rem = int(self._locked_until - now) + 1
+            return False, f"Too many failed owner unlock attempts. Locked for {rem}s."
+        return True, ""
+
+    def _record_auth_result_locked(self, ok: bool) -> None:
+        if ok:
+            self._failed_attempts = 0
+            self._locked_until = 0.0
+            return
+        self._failed_attempts += 1
+        if self._failed_attempts >= self._max_failed_attempts:
+            self._locked_until = time.monotonic() + self._lockout_seconds
+            self._failed_attempts = 0
 
     def on_user_switch(self, callback: Callable[[str, str], None]) -> None:
         with self._lock:
@@ -188,6 +259,7 @@ class UserSessionManager:
             if not self.is_owner_authenticated and self._active_user_id != "owner":
                 return False, "Only the authenticated owner can set or change the owner passphrase."
             self._owner_pass_hash = _hash_passphrase(cleaned)
+            self._persist_hash(self._owner_pass_hash)
             return True, "Owner passphrase updated (stored as salted PBKDF2-SHA256 hash)."
 
     def verify_owner_passphrase(self, passphrase: str, *, source: str = "user") -> bool:
@@ -196,7 +268,12 @@ class UserSessionManager:
         with self._lock:
             if not self._owner_pass_hash:
                 return False
-            return _verify_passphrase_hash((passphrase or "").strip(), self._owner_pass_hash)
+            allowed, _ = self._check_rate_limit_locked()
+            if not allowed:
+                return False
+            ok = _verify_passphrase_hash((passphrase or "").strip(), self._owner_pass_hash)
+            self._record_auth_result_locked(ok)
+            return ok
 
     def get_owner_session_token(self) -> str:
         """Return active owner session token (empty string in guest mode)."""
@@ -283,11 +360,16 @@ class UserSessionManager:
 
             # Fail-closed gate for ANY privilege elevation (non-owner -> owner).
             if prof.role == UserRole.OWNER and prev.role != UserRole.OWNER:
+                allowed, lock_msg = self._check_rate_limit_locked()
+                if not allowed:
+                    return False, lock_msg
                 authed = False
-                if self._owner_pass_hash and passphrase and _verify_passphrase_hash(passphrase, self._owner_pass_hash):
-                    authed = True
+                if self._owner_pass_hash and passphrase:
+                    authed = _verify_passphrase_hash(passphrase, self._owner_pass_hash)
+                    self._record_auth_result_locked(authed)
                 elif auth_token and self._owner_session_token and hmac.compare_digest(self._owner_session_token, auth_token):
                     authed = True
+                    self._record_auth_result_locked(True)
                 elif not self._owner_pass_hash and local_console_unlock:
                     authed = True
                 if not authed:

@@ -1,0 +1,48 @@
+{
+  "audit_date": "2026-12-31",
+  "git_branch": "main",
+  "git_commit": "8ea812d",
+  "working_tree_clean": true,
+  "agents_md_present": false,
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.6",
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "driver": "621.40",
+    "vram_used_mb": 1986,
+    "vram_free_mb": 5905,
+    "vram_total_mb": 8151,
+    "gpu_temp_c": 55.97,
+    "ram_total_gb": 16.34,
+    "ram_avail_gb": 4.02,
+    "disk_free_gb": 300.97
+  },
+  "baseline_tests": {
+    "command": "python -m pytest -v",
+    "collected": 131,
+    "passed": 131,
+    "failed": 0,
+    "warnings": 1,
+    "duration_seconds": 94.10
+  },
+  "defects_summary": {
+    "P0": 3,
+    "P1": 6,
+    "P2": 2,
+    "P3": 1
+  },
+  "defects": [
+    {"id": "B6-P0-01", "severity": "P0", "file": "src/korusuke/core/users.py:113", "title": "Owner passphrase not persisted; fresh restart bypasses owner lock into authenticated owner session"},
+    {"id": "B6-P0-02", "severity": "P0", "file": "src/korusuke/services.py:161", "title": "PairingAuthGuard accepts NaN/inf timestamps (float('nan') bypasses expiry skew check)"},
+    {"id": "B6-P0-03", "severity": "P0", "file": "src/korusuke/ui/web_server.py:140", "title": "Shared WebSocket broadcast hub sends private streaming_text, turn_result, and pending_confirmations to all connected clients"},
+    {"id": "B6-P1-01", "severity": "P1", "file": "src/korusuke/services.py:129", "title": "PairingAuthGuard uses deque(maxlen=500) allowing nonce eviction replay within validity window; lacks revoke_device(), per-device permissions, method/path binding, and strict paired-device rejection when registry empty"},
+    {"id": "B6-P1-02", "severity": "P1", "file": "src/korusuke/core/users.py:182", "title": "No failed-attempt rate limiting / lockout on owner passphrase verification"},
+    {"id": "B6-P1-03", "severity": "P1", "file": "src/korusuke/core/commands.py:72", "title": "Guest can invoke /pc bridge/approve/revoke and /cancel; raw PIN echoed in TurnResult.user_text for /user setpin|owner|switch"},
+    {"id": "B6-P1-04", "severity": "P1", "file": "src/korusuke/core/commands.py:323", "title": "/confirm fallback tasks.confirm_action() and /confirmmsg bypass PermissionManager emergency-stop & owner checks"},
+    {"id": "B6-P1-05", "severity": "P1", "file": "src/korusuke/core/planner.py:276", "title": "GoalPlanner allows duplicate step IDs, lets EXECUTED_UNVERIFIED satisfy consequential step prerequisites, skips centralized can_run_tool() before runner, and drops prior verifications on resume"},
+    {"id": "B6-P1-06", "severity": "P1", "file": "src/korusuke/memory.py:433", "title": "Shutdown race writes to closed SQLite connection (sqlite3.ProgrammingError observed in live run)"},
+    {"id": "B6-P2-01", "severity": "P2", "file": "src/korusuke/tools.py:282", "title": "cancel_pc_action() returns ok=True with status='rejected'"},
+    {"id": "B6-P2-02", "severity": "P2", "file": "src/korusuke/ui/web_server.py:92", "title": "WebSocket outbound sends lack bounded queue / slow-client isolation"},
+    {"id": "B6-P3-01", "severity": "P3", "file": "repo root", "title": "AGENTS.md absent (engineering rules provided in prompt)"}
+  ]
+}
