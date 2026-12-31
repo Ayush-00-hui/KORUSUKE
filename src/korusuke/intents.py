@@ -93,7 +93,7 @@ _ESTOP_RE = re.compile(r"\b(emergency stop|agent stop|halt agent)\b", re.IGNOREC
 _RUNNING_APPS_RE = re.compile(r"\b(running apps|open windows|running windows|kaunse apps khule)\b", re.IGNORECASE)
 _SWITCH_WIN_RE = re.compile(r"\b(?:switch\s+to|focus)\s+([a-zA-Z0-9_-]+)\b", re.IGNORECASE)
 
-# Multi-step workflow: "open my INDRA project and play music"
+# Multi-step workflow: "open my project and play music"
 _WORKFLOW_PROJ_MUSIC_RE = re.compile(
     r"\bopen\s+(?:my\s+)?([a-zA-Z0-9_-]+)\s+project\s+(?:and|aur)\s+(?:play music|gaana chalao|music bajao)\b",
     re.IGNORECASE,
@@ -322,7 +322,7 @@ class OfflineIntentEngine:
                 reply="I'm awake and ready!",
             )
 
-        # 2. Multi-step workflow: "Open my INDRA project and play music"
+        # 2. Multi-step workflow: "Open my project and play music"
         m_wf = _WORKFLOW_PROJ_MUSIC_RE.search(cleaned)
         if m_wf:
             project = m_wf.group(1).strip().lower()
