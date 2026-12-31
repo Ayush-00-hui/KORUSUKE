@@ -14,14 +14,34 @@ import tempfile
 import threading
 import time
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from korusuke.config import VoiceSettings
-from korusuke.voice.base import SpeechCallback, SpeechOutputInterface
+from korusuke.voice.base import SpeechCallback, SpeechOutputInterface, SpeechRequest
 from korusuke.voice.null_voice import NullSpeechOutput
 from korusuke.voice.piper_tts import PiperTTS
+
+
+@dataclass(frozen=True)
+class _QueuedUtterance:
+    """Immutable snapshot queued for async synthesis/playback so turn configs never bleed."""
+
+    text: str
+    voice: str
+    lang: str
+    speed: float
+    volume: float
+    pause_s: float
+    seq: int
+    turn_id: str = ""
+    session_id: str = ""
+    cancel_event: threading.Event | None = None
+
+    def is_cancelled(self, current_seq: int) -> bool:
+        return self.seq != current_seq or (self.cancel_event is not None and self.cancel_event.is_set())
 
 logger = logging.getLogger(__name__)
 
@@ -338,14 +358,16 @@ class KokoroTTS(SpeechOutputInterface):
 
         # Dual-thread producer/consumer streaming pipeline:
         # _text_queue -> _synth_loop -> _audio_queue (pre-buffered PCM) -> _play_loop (OutputStream).
-        self._text_queue: queue.Queue[tuple[str, str, int] | None] = queue.Queue()
-        self._audio_queue: queue.Queue[tuple[np.ndarray, int, float, int] | None] = queue.Queue(maxsize=4)
+        self._text_queue: queue.Queue[_QueuedUtterance | None] = queue.Queue()
+        self._audio_queue: queue.Queue[tuple[np.ndarray, int, float, int, float, threading.Event | None] | None] = queue.Queue(maxsize=4)
         self._synth_thread: threading.Thread | None = None
         self._play_thread: threading.Thread | None = None
         self._stream_buf = SentenceStreamBuffer()
         self._stream_active = False
+        self._stream_requested_lang = "auto"
         self._stream_lang = "en"
         self._stream_voice = self._voice
+        self._last_turn_id = ""
 
         self._on_start: SpeechCallback | None = None
         self._on_end: SpeechCallback | None = None
@@ -552,25 +574,61 @@ class KokoroTTS(SpeechOutputInterface):
             self._play_thread = threading.Thread(target=self._play_loop, name="korusuke-kokoro-play", daemon=True)
             self._play_thread.start()
 
-    def speak(self, text: str, language: str = "auto") -> bool:
+    def _compute_speed_locked(self, rate_delta: int = 0) -> float:
+        delta = max(-2, min(2, int(rate_delta)))
+        eff_rate = max(-10, min(10, self._rate + delta))
+        return round(max(0.65, min(1.45, 1.0 + eff_rate * 0.045)), 2)
+
+    def speak_request(self, request: SpeechRequest) -> bool:
+        """Queue an immutable per-utterance SpeechRequest without mutating persisted/shared prosody state."""
         if not self.is_available():
             return False
-        sentences = split_sentences(text)
+        if request.cancel_event is not None and request.cancel_event.is_set():
+            return False
+        sentences = split_sentences(request.text)
         if not sentences:
             return False
         with self._lock:
             if self._muted:
                 return False
+            # Prevent duplicate playback on accidental retry of the same turn_id.
+            if request.turn_id and request.turn_id == self._last_turn_id and self._speaking:
+                return False
             self._stop_locked()
             seq = self._cancel_seq
             self._speaking = True
+            if request.turn_id:
+                self._last_turn_id = request.turn_id
             on_start = self._on_start
-            voice, k_lang = self._resolve_voice_and_lang(text, language=language)
+            eff_lang = request.language if request.language != "auto" else self._language
+            voice, k_lang = self._resolve_voice_and_lang(request.text, language=eff_lang)
+            if request.voice:
+                voice = request.voice
+                if voice.startswith(("hf_", "hm_")):
+                    k_lang = "hi"
+                elif voice.startswith(("bf_", "bm_")):
+                    k_lang = "en-gb"
+            speed = self._compute_speed_locked(request.rate_delta)
+            vol_pct = self._volume if request.volume is None else max(0, min(100, int(request.volume)))
+            vol = vol_pct / 100.0
             self._stream_voice = voice
             self._stream_lang = k_lang
             for idx, s in enumerate(sentences):
                 pause = 0.15 if (idx + 1 < len(sentences) and s.endswith("?")) else (0.10 if idx + 1 < len(sentences) else 0.0)
-                self._text_queue.put((s, f"{voice}|{k_lang}|{pause}", seq))
+                self._text_queue.put(
+                    _QueuedUtterance(
+                        text=s,
+                        voice=voice,
+                        lang=k_lang,
+                        speed=speed,
+                        volume=vol,
+                        pause_s=pause,
+                        seq=seq,
+                        turn_id=request.turn_id,
+                        session_id=request.session_id,
+                        cancel_event=request.cancel_event,
+                    )
+                )
             self._start_workers_locked()
         if on_start:
             try:
@@ -578,6 +636,11 @@ class KokoroTTS(SpeechOutputInterface):
             except Exception:
                 pass
         return True
+
+    def speak(self, text: str, language: str = "auto") -> bool:
+        with self._lock:
+            delta = self._turn_rate_delta
+        return self.speak_request(SpeechRequest(text=text, language=language, rate_delta=delta))
 
     def begin_stream(self, language: str = "auto") -> bool:
         if not self.is_available():
@@ -588,7 +651,8 @@ class KokoroTTS(SpeechOutputInterface):
             self._stop_locked()
             self._stream_buf = SentenceStreamBuffer()
             self._stream_active = True
-            self._stream_voice, self._stream_lang = self._resolve_voice_and_lang("", language=language)
+            self._stream_requested_lang = (language or "auto").strip().lower()
+            self._stream_voice, self._stream_lang = self._resolve_voice_and_lang("", language=self._stream_requested_lang)
             return True
 
     def push_stream_text(self, token: str) -> None:
@@ -602,18 +666,31 @@ class KokoroTTS(SpeechOutputInterface):
             if not sentences_to_queue:
                 return
             if not self._speaking:
-                # Re-resolve voice/lang on first actual sentence (detects Devanagari vs Hinglish vs EN once!).
+                # Honor language requested in begin_stream() instead of ignoring it.
+                req_lang = self._stream_requested_lang if self._stream_requested_lang != "auto" else self._language
                 self._stream_voice, self._stream_lang = self._resolve_voice_and_lang(
-                    sentences_to_queue[0], language=self._language
+                    sentences_to_queue[0], language=req_lang
                 )
                 self._speaking = True
                 started_now = True
             seq = self._cancel_seq
+            speed = self._compute_speed_locked(self._turn_rate_delta)
+            vol = self._volume / 100.0
             for s in sentences_to_queue:
                 norm_s = smooth_text_for_speech(s)
                 if norm_s:
                     pause = 0.14 if norm_s.endswith("?") else 0.10
-                    self._text_queue.put((norm_s, f"{self._stream_voice}|{self._stream_lang}|{pause}", seq))
+                    self._text_queue.put(
+                        _QueuedUtterance(
+                            text=norm_s,
+                            voice=self._stream_voice,
+                            lang=self._stream_lang,
+                            speed=speed,
+                            volume=vol,
+                            pause_s=pause,
+                            seq=seq,
+                        )
+                    )
             self._start_workers_locked()
             on_start = self._on_start
         if started_now and on_start:
@@ -632,12 +709,25 @@ class KokoroTTS(SpeechOutputInterface):
             rem = self._stream_buf.flush()
             if rem and not self._muted:
                 if not self._speaking:
-                    self._stream_voice, self._stream_lang = self._resolve_voice_and_lang(rem[0], language=self._language)
+                    req_lang = self._stream_requested_lang if self._stream_requested_lang != "auto" else self._language
+                    self._stream_voice, self._stream_lang = self._resolve_voice_and_lang(rem[0], language=req_lang)
                     self._speaking = True
                     started_now = True
                 seq = self._cancel_seq
+                speed = self._compute_speed_locked(self._turn_rate_delta)
+                vol = self._volume / 100.0
                 for s in split_sentences(rem[0]):
-                    self._text_queue.put((s, f"{self._stream_voice}|{self._stream_lang}|0.0", seq))
+                    self._text_queue.put(
+                        _QueuedUtterance(
+                            text=s,
+                            voice=self._stream_voice,
+                            lang=self._stream_lang,
+                            speed=speed,
+                            volume=vol,
+                            pause_s=0.0,
+                            seq=seq,
+                        )
+                    )
                 self._start_workers_locked()
             on_start = self._on_start
         if started_now and on_start:
@@ -659,14 +749,9 @@ class KokoroTTS(SpeechOutputInterface):
 
             if item is None:
                 return
-            sentence, meta, seq = item
-            voice, k_lang, pause_str = meta.split("|")
-            pause_s = float(pause_str)
             with self._lock:
-                if seq != self._cancel_seq or self._muted:
+                if item.is_cancelled(self._cancel_seq) or self._muted:
                     continue
-                eff_rate = max(-10, min(10, self._rate + self._turn_rate_delta))
-                speed = round(max(0.65, min(1.45, 1.0 + eff_rate * 0.045)), 2)
 
             try:
                 with self._model_lock:
@@ -674,20 +759,21 @@ class KokoroTTS(SpeechOutputInterface):
                     if self._kokoro is None:
                         continue
                     t0 = time.perf_counter()
-                    samples, sr = self._kokoro.create(sentence, voice=voice, speed=speed, lang=k_lang)
+                    # Use immutable snapshot fields from `_QueuedUtterance` (zero cross-turn bleed!)
+                    samples, sr = self._kokoro.create(item.text, voice=item.voice, speed=item.speed, lang=item.lang)
                 self.last_synth_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 norm = _normalize_audio_chunk(samples, int(sr))
                 with self._lock:
-                    if seq != self._cancel_seq or self._muted:
+                    if item.is_cancelled(self._cancel_seq) or self._muted:
                         continue
                 # Enqueue audio chunk (blocks only when 4 pre-buffered sentences are already waiting).
                 while True:
                     with self._lock:
-                        if seq != self._cancel_seq or self._muted:
+                        if item.is_cancelled(self._cancel_seq) or self._muted:
                             norm = np.zeros(0, dtype=np.float32)
                             break
                     try:
-                        self._audio_queue.put((norm, int(sr), pause_s, seq), timeout=0.15)
+                        self._audio_queue.put((norm, int(sr), item.pause_s, item.seq, item.volume, item.cancel_event), timeout=0.15)
                         break
                     except queue.Full:
                         continue
@@ -718,12 +804,12 @@ class KokoroTTS(SpeechOutputInterface):
 
             if item is None:
                 return
-            audio, sr, pause_s, seq = item
+            audio, sr, pause_s, seq, vol, cancel_event = item
             with self._lock:
-                if seq != self._cancel_seq or self._muted or audio.size == 0:
+                cancelled = seq != self._cancel_seq or (cancel_event is not None and cancel_event.is_set())
+                if cancelled or self._muted or audio.size == 0:
                     continue
-                vol = self._volume / 100.0
-            self._stream_audio_interruptible(audio, sr, pause_s, vol, seq)
+            self._stream_audio_interruptible(audio, sr, pause_s, vol, seq, cancel_event=cancel_event)
 
     def _stream_audio_interruptible(
         self,
@@ -732,6 +818,7 @@ class KokoroTTS(SpeechOutputInterface):
         pause_s: float,
         vol: float,
         seq: int,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         scaled = (audio * max(0.0, min(1.0, vol))).astype(np.float32)
         if pause_s > 0.0:
@@ -745,7 +832,7 @@ class KokoroTTS(SpeechOutputInterface):
                 on_frame = self._on_audio_frame
                 with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
                     for i in range(0, scaled.size, block):
-                        if seq != self._cancel_seq or self._muted:
+                        if seq != self._cancel_seq or self._muted or (cancel_event is not None and cancel_event.is_set()):
                             return
                         chunk = scaled[i : i + block]
                         if on_frame is not None:
@@ -769,7 +856,11 @@ class KokoroTTS(SpeechOutputInterface):
                 wf.setsampwidth(2)
                 wf.setframerate(sr)
                 wf.writeframes(pcm16)
-            _play_wav_interruptible(wav_path, 1.0, lambda: seq != self._cancel_seq)
+            _play_wav_interruptible(
+                wav_path,
+                1.0,
+                lambda: seq != self._cancel_seq or (cancel_event is not None and cancel_event.is_set()),
+            )
         finally:
             if wav_path and os.path.exists(wav_path):
                 try:
@@ -788,10 +879,26 @@ class KokoroTTS(SpeechOutputInterface):
             except Exception:
                 pass
 
+    def close(self) -> None:
+        """Stop playback cleanly and signal background workers to exit."""
+        self.stop()
+        with self._lock:
+            synth_t = self._synth_thread
+            play_t = self._play_thread
+        for q in (self._text_queue, self._audio_queue):
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
+        for t in (synth_t, play_t):
+            if t is not None and t.is_alive():
+                t.join(timeout=1.0)
+
     def _stop_locked(self) -> None:
         self._cancel_seq += 1
         self._speaking = False
         self._stream_active = False
+        self._last_turn_id = ""
         self._stream_buf = SentenceStreamBuffer()
         for q in (self._text_queue, self._audio_queue):
             while True:
@@ -827,10 +934,11 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
         self._cancel_seq = 0
         self._proc: subprocess.Popen[bytes] | None = None
         self._cached_voices: list[str] | None = None
-        self._queue: queue.Queue[tuple[str, int] | None] = queue.Queue()
+        self._queue: queue.Queue[_QueuedUtterance | None] = queue.Queue()
         self._worker_thread: threading.Thread | None = None
         self._stream_buf = SentenceStreamBuffer()
         self._stream_active = False
+        self._last_turn_id = ""
         self._on_start: SpeechCallback | None = None
         self._on_end: SpeechCallback | None = None
 
@@ -951,21 +1059,46 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
         state = "muted" if self._muted else ("speaking" if self._speaking else "ready")
         return f"Windows OneCore ({state}) | voice={self._voice or 'default'} | rate={self._rate} | vol={self._volume}"
 
-    def speak(self, text: str, language: str = "auto") -> bool:
+    def speak_request(self, request: SpeechRequest) -> bool:
         if not self._ps_path or not sys.platform.startswith("win"):
             return False
-        sentences = split_sentences(text)
+        if request.cancel_event is not None and request.cancel_event.is_set():
+            return False
+        sentences = split_sentences(request.text)
         if not sentences:
             return False
         with self._lock:
             if self._muted:
                 return False
+            if request.turn_id and request.turn_id == self._last_turn_id and self._speaking:
+                return False
             self._stop_locked()
             seq = self._cancel_seq
             self._speaking = True
+            if request.turn_id:
+                self._last_turn_id = request.turn_id
             on_start = self._on_start
+            voice = request.voice if request.voice is not None else self._voice
+            delta = max(-2, min(2, int(request.rate_delta)))
+            eff_rate = max(-10, min(10, self._rate + delta))
+            speaking_rate = round(max(0.6, min(1.6, 1.0 + eff_rate * 0.055)), 2)
+            vol_pct = self._volume if request.volume is None else max(0, min(100, int(request.volume)))
+            vol = round(vol_pct / 100.0, 2)
             for s in sentences:
-                self._queue.put((s, seq))
+                self._queue.put(
+                    _QueuedUtterance(
+                        text=s,
+                        voice=voice or "",
+                        lang=request.language,
+                        speed=speaking_rate,
+                        volume=vol,
+                        pause_s=0.0,
+                        seq=seq,
+                        turn_id=request.turn_id,
+                        session_id=request.session_id,
+                        cancel_event=request.cancel_event,
+                    )
+                )
             if self._worker_thread is None or not self._worker_thread.is_alive():
                 self._worker_thread = threading.Thread(target=self._queue_loop, name="korusuke-onecore-tts", daemon=True)
                 self._worker_thread.start()
@@ -976,6 +1109,11 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             except Exception:
                 pass
         return True
+
+    def speak(self, text: str, language: str = "auto") -> bool:
+        with self._lock:
+            delta = self._turn_rate_delta
+        return self.speak_request(SpeechRequest(text=text, language=language, rate_delta=delta))
 
     def begin_stream(self, language: str = "auto") -> bool:
         if not self.is_available():
@@ -1020,7 +1158,20 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
                 self._speaking = True
                 started_now = True
             seq = self._cancel_seq
-            self._queue.put((spoken, seq))
+            eff_rate = max(-10, min(10, self._rate + self._turn_rate_delta))
+            speaking_rate = round(max(0.6, min(1.6, 1.0 + eff_rate * 0.055)), 2)
+            vol = round(self._volume / 100.0, 2)
+            self._queue.put(
+                _QueuedUtterance(
+                    text=spoken,
+                    voice=self._voice or "",
+                    lang=self._language,
+                    speed=speaking_rate,
+                    volume=vol,
+                    pause_s=0.0,
+                    seq=seq,
+                )
+            )
             if self._worker_thread is None or not self._worker_thread.is_alive():
                 self._worker_thread = threading.Thread(target=self._queue_loop, name="korusuke-onecore-tts", daemon=True)
                 self._worker_thread.start()
@@ -1054,15 +1205,17 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
 
             if item is None:
                 return
-            sentence, seq = item
             with self._lock:
-                if seq != self._cancel_seq or self._muted:
+                if item.is_cancelled(self._cancel_seq) or self._muted:
                     continue
-                voice = self._voice
-                eff_rate = max(-10, min(10, self._rate + self._turn_rate_delta))
-                speaking_rate = round(max(0.6, min(1.6, 1.0 + eff_rate * 0.055)), 2)
-                vol = round(self._volume / 100.0, 2)
-            self._synthesize_and_play(sentence, voice, speaking_rate, vol, seq)
+            self._synthesize_and_play(
+                item.text,
+                item.voice or None,
+                item.speed,
+                item.volume,
+                item.seq,
+                cancel_event=item.cancel_event,
+            )
 
     def _synthesize_and_play(
         self,
@@ -1071,6 +1224,7 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
         speaking_rate: float,
         volume: float,
         seq: int,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         wav_path = ""
         proc: subprocess.Popen[bytes] | None = None
@@ -1098,7 +1252,7 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             )
             payload = f"{wav_path}\n{voice or ''}\n{text}".encode("utf-8")
             with self._lock:
-                if seq != self._cancel_seq:
+                if seq != self._cancel_seq or (cancel_event is not None and cancel_event.is_set()):
                     return
                 proc = subprocess.Popen(
                     [self._ps_path, "-NoProfile", "-NonInteractive", "-Command", script],  # type: ignore[list-item]
@@ -1116,7 +1270,11 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             with self._lock:
                 if seq != self._cancel_seq or proc.returncode != 0 or not os.path.exists(wav_path):
                     return
-            _play_wav_interruptible(wav_path, volume, lambda: seq != self._cancel_seq)
+            _play_wav_interruptible(
+                wav_path,
+                volume,
+                lambda: seq != self._cancel_seq or (cancel_event is not None and cancel_event.is_set()),
+            )
         except Exception as exc:
             logger.warning("WindowsOneCoreTTS playback failed: %s", exc)
         finally:
@@ -1140,10 +1298,26 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             except Exception:
                 pass
 
+    def close(self) -> None:
+        """Stop playback cleanly and signal background workers to exit."""
+        self.stop()
+        with self._lock:
+            synth_t = self._synth_thread
+            play_t = self._play_thread
+        for q in (self._text_queue, self._audio_queue):
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
+        for t in (synth_t, play_t):
+            if t is not None and t.is_alive():
+                t.join(timeout=1.0)
+
     def _stop_locked(self) -> None:
         self._cancel_seq += 1
         self._speaking = False
         self._stream_active = False
+        self._last_turn_id = ""
         self._stream_buf = SentenceStreamBuffer()
         while True:
             try:
@@ -1315,20 +1489,23 @@ class WindowsSapiTTS(SpeechOutputInterface):
         v = self._voice or "system default"
         return f"Windows SAPI ({state}) | voice={v} | rate={self._rate} | vol={self._volume}"
 
-    def speak(self, text: str, language: str = "auto") -> bool:
+    def speak_request(self, request: SpeechRequest) -> bool:
         if not self._available or not self._ps_path:
+            return False
+        if request.cancel_event is not None and request.cancel_event.is_set():
             return False
         with self._lock:
             if self._muted:
                 return False
-            spoken = smooth_text_for_speech(text)
+            spoken = smooth_text_for_speech(request.text)
             if not spoken:
                 return False
             self._stop_locked()
             seq = self._cancel_seq
-            voice = self._voice
-            rate = max(-10, min(10, self._rate + self._turn_rate_delta))
-            volume = self._volume
+            voice = request.voice if request.voice is not None else self._voice
+            delta = max(-2, min(2, int(request.rate_delta)))
+            rate = max(-10, min(10, self._rate + delta))
+            volume = self._volume if request.volume is None else max(0, min(100, int(request.volume)))
             on_start = self._on_start
             on_end = self._on_end
             self._speaking = True
@@ -1341,7 +1518,7 @@ class WindowsSapiTTS(SpeechOutputInterface):
 
         thread = threading.Thread(
             target=self._playback_worker,
-            args=(spoken, voice, rate, volume, seq, on_end),
+            args=(spoken, voice, rate, volume, seq, on_end, request.cancel_event),
             name="korusuke-sapi-tts",
             daemon=True,
         )
@@ -1349,6 +1526,11 @@ class WindowsSapiTTS(SpeechOutputInterface):
             self._thread = thread
         thread.start()
         return True
+
+    def speak(self, text: str, language: str = "auto") -> bool:
+        with self._lock:
+            delta = self._turn_rate_delta
+        return self.speak_request(SpeechRequest(text=text, language=language, rate_delta=delta))
 
     def _playback_worker(
         self,
@@ -1358,6 +1540,7 @@ class WindowsSapiTTS(SpeechOutputInterface):
         volume: int,
         seq: int,
         on_end: SpeechCallback | None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         script = (
             "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
@@ -1375,7 +1558,7 @@ class WindowsSapiTTS(SpeechOutputInterface):
         proc: subprocess.Popen[bytes] | None = None
         try:
             with self._lock:
-                if seq != self._cancel_seq:
+                if seq != self._cancel_seq or (cancel_event is not None and cancel_event.is_set()):
                     return
                 proc = subprocess.Popen(
                     [self._ps_path, "-NoProfile", "-NonInteractive", "-Command", script],  # type: ignore[list-item]

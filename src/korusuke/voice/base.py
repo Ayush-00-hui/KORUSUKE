@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import threading
 from typing import Callable
 
 
@@ -29,13 +30,18 @@ class VoiceTranscript:
 
 @dataclass(frozen=True)
 class SpeechRequest:
-    """Typed per-utterance synthesis request keeping affective prosody separate from persisted settings."""
+    """Immutable per-utterance synthesis request keeping turn prosody & identity isolated across async queues."""
 
     text: str
     language: str = "auto"
     rate_delta: int = 0
     emotion: str = "idle"
     allow_fallback: bool = True
+    voice: str | None = None
+    volume: int | None = None
+    turn_id: str = ""
+    session_id: str = ""
+    cancel_event: threading.Event | None = None
 
 
 SpeechCallback = Callable[[], None]

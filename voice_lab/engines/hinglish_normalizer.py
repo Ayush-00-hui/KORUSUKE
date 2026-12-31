@@ -255,6 +255,9 @@ _PROTECTED_TOKENS = {
     "python", "ollama", "qwen", "brave", "chrome", "spotify", "youtube", "whatsapp",
     "vscode", "discord", "steam", "windows", "linux", "github", "git", "onnx", "pytorch",
     "indra", "dbms", "html", "css", "json", "yaml", "http", "localhost", "ok", "wifi",
+    "fastapi", "sqlite", "webgl", "docker", "whisper", "kokoro", "piper", "chatterbox",
+    "raspberry", "gpio", "hdmi", "ssd", "nvme", "fps", "pdf", "csv", "sql", "rag",
+    "bm25", "lora", "qlora", "bf16", "gguf", "buddy",
 }
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
