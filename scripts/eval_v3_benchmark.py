@@ -42,10 +42,10 @@ _TYPE_MAP = {"str": str, "int": int, "float": (int, float), "bool": bool}
 
 
 def _load_dataset() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    raw = DS_PATH.read_bytes()
+    raw_text = DS_PATH.read_text(encoding="utf-8")
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    assert hashlib.sha256(raw).hexdigest() == manifest["sha256"], "eval_v3_independent SHA-256 mismatch!"
-    cases = [json.loads(ln) for ln in raw.decode("utf-8").splitlines() if ln.strip()]
+    assert hashlib.sha256(raw_text.encode("utf-8")).hexdigest() == manifest["sha256"], "eval_v3_independent SHA-256 mismatch!"
+    cases = [json.loads(ln) for ln in raw_text.splitlines() if ln.strip()]
     return cases, manifest
 
 

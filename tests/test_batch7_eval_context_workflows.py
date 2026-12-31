@@ -45,14 +45,15 @@ def test_phase21_tiered_router_prefers_v3_1_and_keeps_7b_for_tools() -> None:
 def test_phase20_eval_v3_independent_hash_and_zero_overlap() -> None:
     ds_path = ROOT / "datasets" / "eval_v3_independent.jsonl"
     manifest_path = ROOT / "datasets" / "eval_v3_manifest.json"
-    raw = ds_path.read_bytes()
+    # Normalize line endings across Windows/Linux Git checkouts (core.autocrlf=true).
+    raw_lf = ds_path.read_text(encoding="utf-8").encode("utf-8")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["frozen"] is True
     assert manifest["total_cases"] == 240
     assert manifest["unique_prompts"] == 240
     assert manifest["overlap_with_eval_v2"] == 0
     assert manifest["overlap_with_v2_1_train"] == 0
-    assert hashlib.sha256(raw).hexdigest() == manifest["sha256"]
+    assert hashlib.sha256(raw_lf).hexdigest() == manifest["sha256"]
 
 
 def test_phase20_eval_v3_arg_type_checker_rejects_bad_types() -> None:
