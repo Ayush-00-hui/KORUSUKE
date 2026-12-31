@@ -37,6 +37,9 @@ class ContinuousVoiceListener:
         aec: AcousticEchoCanceller | None = None,
         full_duplex_barge_in: bool = False,
         on_barge_in: Callable[[], None] | None = None,
+        prefer_wake_backend: bool = False,
+        min_transcript_confidence: float = 0.35,
+        on_low_confidence: Callable[[str, float], None] | None = None,
     ) -> None:
         self._voice_input = voice_input
         self._vad = vad
@@ -52,6 +55,9 @@ class ContinuousVoiceListener:
         self._aec = aec
         self._full_duplex_barge_in = bool(full_duplex_barge_in)
         self._on_barge_in = on_barge_in
+        self._prefer_wake_backend = bool(prefer_wake_backend)
+        self._min_transcript_confidence = max(0.0, min(1.0, float(min_transcript_confidence)))
+        self._on_low_confidence = on_low_confidence
         self._barge_in_active_until = 0.0
 
         self._lock = threading.RLock()
@@ -263,33 +269,73 @@ class ContinuousVoiceListener:
         self._fsm.check_timeout()
         require_wake = not self._fsm.continuous_mode and self._fsm.state != VoiceState.LISTENING
 
-        # Prefer full STT + TranscriptWakeWordDetector whenever a real recognizer is available so
-        # one-shot commands like "Hey Korusuke, open Chrome" never lose their remainder.
         recognizer_ready = (
             self._voice_input.recognizer_available()
             if hasattr(self._voice_input, "recognizer_available")
             else True
         )
-        if require_wake and not recognizer_ready and self._wake_backend.is_available():
+        # Phase 36: Wake-first idle gating — when a dedicated streaming wake backend (or explicit
+        # `prefer_wake_backend=True`) is active, filter non-wake room chatter BEFORE running STT!
+        # `WindowsGrammarWakeWordBackend` stays fallback-only unless explicitly preferred so one-shot
+        # STT commands like "Hey Korusuke, open calculator" never drop their remainder.
+        use_wake_gate = (
+            require_wake
+            and self._wake_backend.is_available()
+            and (
+                not recognizer_ready
+                or self._prefer_wake_backend
+                or bool(getattr(self._wake_backend, "supports_streaming_gate", False))
+            )
+        )
+        if use_wake_gate:
             m_wake = self._wake_backend.detect_audio(pcm, sample_rate=self._sample_rate)
-            if m_wake.detected:
-                self._last_wake_state = f"woke({m_wake.phrase})"
-                self._fsm.on_wake_detected()
-                if m_wake.remainder:
-                    if self._on_wake:
-                        self._on_wake()
-                    self._on_transcript(m_wake.remainder)
-                else:
-                    self._fsm.on_start_listening()
-                    if self._on_bare_wake:
-                        self._on_bare_wake()
-                    elif self._on_wake:
-                        self._on_wake()
+            if not m_wake.detected:
+                with self._lock:
+                    self._last_wake_state = "ignored(wake gate)"
                 return
+            with self._lock:
+                self._last_wake_state = f"woke({m_wake.phrase})"
+            self._fsm.on_wake_detected()
+            # If full STT is ready, refine the one-shot command remainder accurately;
+            # otherwise fall back to the wake backend's own remainder.
+            refined_remainder = m_wake.remainder
+            if recognizer_ready:
+                tx_w: VoiceTranscript = self._voice_input.transcribe_pcm(pcm)
+                if tx_w.text.strip():
+                    if 0.0 < tx_w.confidence < self._min_transcript_confidence:
+                        with self._lock:
+                            self._last_wake_state = f"low_confidence({tx_w.confidence:.2f})"
+                        if self._on_low_confidence:
+                            self._on_low_confidence(tx_w.text.strip(), tx_w.confidence)
+                        return
+                    with self._lock:
+                        self._last_heard = tx_w.text.strip()
+                    mt = self._wake_detector.match_text(tx_w.text.strip())
+                    if mt.detected and mt.remainder:
+                        refined_remainder = mt.remainder
+            if refined_remainder:
+                if self._on_wake:
+                    self._on_wake()
+                self._on_transcript(refined_remainder)
+            else:
+                self._fsm.on_start_listening()
+                if self._on_bare_wake:
+                    self._on_bare_wake()
+                elif self._on_wake:
+                    self._on_wake()
+            return
 
         tx: VoiceTranscript = self._voice_input.transcribe_pcm(pcm)
         text = tx.text.strip()
         if not text:
+            return
+        # Phase 36: Confidence-aware guard — never execute commands from ultra-low-confidence STT.
+        if 0.0 < tx.confidence < self._min_transcript_confidence:
+            with self._lock:
+                self._last_heard = text
+                self._last_wake_state = f"low_confidence({tx.confidence:.2f})"
+            if self._on_low_confidence:
+                self._on_low_confidence(text, tx.confidence)
             return
         with self._lock:
             self._last_heard = text
