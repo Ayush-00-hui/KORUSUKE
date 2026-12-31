@@ -28,7 +28,11 @@ OUT_MD = ROOT / "docs" / "reports" / "PHASE_26_V3_ACCEPTANCE_REPORT.md"
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="korusuke-companion-v3:3b")
+    parser.add_argument("--out-json", default=str(OUT_JSON))
+    parser.add_argument("--out-md", default=str(OUT_MD))
     args = parser.parse_args()
+    out_json = Path(args.out_json)
+    out_md = Path(args.out_md)
 
     cases, manifest = _load_dataset()
     live = [c for c in cases if c["live_sample"]]
@@ -119,7 +123,7 @@ def main() -> int:
             if k in base_models
         },
     }
-    OUT_JSON.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Build readable comparison table
     rows = []
@@ -181,7 +185,7 @@ def main() -> int:
                 f"tools=`{r['tools_used']}` — `{r['reply_preview']}`"
             )
 
-    OUT_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(json.dumps({
         "model": args.model,
         "quality": f"{cand['quality_passed']}/{cand['total']} ({cand['quality_pct']}%)",
@@ -193,8 +197,8 @@ def main() -> int:
         "gate_g_passed": gate_g.passed,
         "gate_g_reasons": gate_g.reasons,
     }, indent=2))
-    print(f"WROTE -> {OUT_JSON}")
-    print(f"WROTE -> {OUT_MD}")
+    print(f"WROTE -> {out_json}")
+    print(f"WROTE -> {out_md}")
     return 0
 
 
