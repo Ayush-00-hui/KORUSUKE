@@ -1,5 +1,9 @@
 # KORUSUKE — Interactive Robot & Connected Laptop AI Companion
 
+[![Korusuke CI](https://github.com/Ayush-00-hui/KORUSUKE/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayush-00-hui/KORUSUKE/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue)
+![Local-First](https://img.shields.io/badge/inference-local--first%20Ollama-00d4ff)
+
 KORUSUKE is a local-first, voice-controlled personal AI companion built around an **interactive robot body** paired with an **RTX 5070 local GPU brain that operates your Windows laptop safely and hands-free**.
 
 - **Interactive Robot Body (`src/korusuke/pi_client.py`, `hardware_twin.py`)**: Lightweight Raspberry Pi 5 target (microphone, speaker, expressive dark-mode companion display, sensors, and hardware E-Stop). While physical hardware is pending, `SimulatedRobotTwin` explicitly sets `is_simulated=True`.
@@ -82,6 +86,43 @@ python scripts/train_v2_qlora.py --mode preflight          # Gate 2 CUDA/VRAM/RA
 - **Automated CI (`ubuntu/windows × Python 3.12/3.13`)**: `131` main tests + `11` Voice Lab unit tests + `run.py --smoke-test` + `qa_phase3_eval_200.py` (no model downloads or GPU inference in deterministic CI).
 - **Manual / Hardware Gates (`NOT RUN`)**: Physical human microphone wake-word / Hindi / Hinglish STT checks, speaker echo-suppression & full-duplex barge-in acceptance, human listening scorecard (Kokoro vs. Chatterbox), concurrent `3B` + `Chatterbox` CUDA VRAM benchmark, 1-hour continuous stability soak, and physical Raspberry Pi 5 hardware control.
 - **Security Note**: Even strong local LLMs can emit spurious tool calls on raw prompt-injection text when `allow_tools=True`; application-layer `PermissionPolicy` and `allow_tools=False` on untrusted web/RAG content remain strictly enforced.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    U[User Voice / Chat / F10] --> UI["3D WebGL Console & Pi 5 Client"]
+    UI -->|"Authenticated WS + CSWSH guard"| R["Hybrid Router (allow_tools guard)"]
+    R -->|"Simple / Fast"| D["Deterministic Intents & Skills"]
+    R -->|"Compound / Multi-Step"| P["GoalPlanner + ActionVerifier"]
+    R -->|"QA / Reasoning"| L["Local Ollama LLM (Qwen 2.5 7B / V2.1 3B)"]
+    P --> S["PermissionPolicy + E-Stop + Confirmations"]
+    D --> S
+    S --> T["ToolRegistry (Windows, Browser DOM, Files, Drafts)"]
+    R <--> M["Isolated SQLite v4 Memory + Hybrid RAG + KG"]
+    R --> V["Kokoro-82M / Piper / OneCore TTS + Affective Pacing"]
+```
+
+## Project Structure
+
+```text
+KORUSUKE/
+├── src/korusuke/
+│   ├── ai/          # Ollama, llama.cpp, remote/DGX, mock & evaluator
+│   ├── agent/       # Dynamic Windows app discovery, UIA, files, browser DOM
+│   ├── core/        # Auth, permissions, planner, verifier, RAG, KG, empathy
+│   ├── skills/      # Spotify, web search, email/WhatsApp drafts, productivity
+│   ├── ui/          # FastAPI + WebGL2 3D console with shared broadcast hub
+│   └── voice/       # faster-whisper STT, Kokoro/Piper/OneCore/SAPI TTS, AEC, VAD
+├── voice_lab/       # Isolated Expressive Voice Lab (Chatterbox & dashboard)
+├── scripts/         # Frozen eval builder, LLM benchmarker, V2/V2.1 QLoRA & export
+├── datasets/        # SHA-256 frozen 320-case eval set (eval_v2_frozen.jsonl)
+├── config/          # Runtime settings and hardware profiles
+├── docs/            # Architecture, security, roadmap & verification reports
+└── tests/           # Deterministic regression suite (131 tests)
+```
 
 ---
 
