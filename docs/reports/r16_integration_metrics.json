@@ -1,0 +1,14 @@
+{
+  "generated_at": "2027-01-01T19:11:38",
+  "system_ram_total_gb": 15.22,
+  "system_ram_used_gb": 13.76,
+  "process_rss_mb": 18.9,
+  "gpu_total_mb": 8151,
+  "gpu_used_mb": 6958,
+  "gpu_free_mb": 933,
+  "gpu_utilization_pct": 5.0,
+  "gpu_temp_c": 56.0,
+  "torch_allocated_mb": 0,
+  "torch_reserved_mb": 0,
+  "note": "Separated metrics per R16.1: system RAM vs process RSS vs GPU system VRAM vs PyTorch allocated/reserved."
+}

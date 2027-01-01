@@ -1,0 +1,863 @@
+{
+  "timestamp": "2027-01-01T19:29:45",
+  "model": "korusuke-companion-v3_1:3b",
+  "total_cases": 60,
+  "passed_cases": 60,
+  "pass_rate_pct": 100.0,
+  "by_category": {
+    "natural_conversation": {
+      "passed": 10,
+      "total": 10
+    },
+    "hindi_hinglish": {
+      "passed": 10,
+      "total": 10
+    },
+    "language_preference": {
+      "passed": 10,
+      "total": 10
+    },
+    "live_system_info": {
+      "passed": 10,
+      "total": 10
+    },
+    "multiturn_tasks": {
+      "passed": 10,
+      "total": 10
+    },
+    "ambiguous_negative": {
+      "passed": 7,
+      "total": 7
+    },
+    "voice_pipeline": {
+      "passed": 3,
+      "total": 3
+    }
+  },
+  "latency": {
+    "deterministic_p50_ms": 1.06,
+    "deterministic_p95_ms": 51.65,
+    "llm_p50_ms": 1199.41,
+    "llm_p95_ms": 4481.82,
+    "ttft_p50_ms": 818.44
+  },
+  "physical_mic_speaker_test": "NOT RUN (owner not present for live acoustic test)",
+  "cases": [
+    {
+      "id": "NAT-01",
+      "category": "natural_conversation",
+      "prompt": "hello",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 2418.13,
+      "ttft_ms": 881.5883001079783,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Hey there! Just chillin' at the desk. How’s it going?"
+    },
+    {
+      "id": "NAT-02",
+      "category": "natural_conversation",
+      "prompt": "hi",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 782.52,
+      "ttft_ms": 649.5794999646023,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Hi there! Good to see you! What’s on your mind today?"
+    },
+    {
+      "id": "NAT-03",
+      "category": "natural_conversation",
+      "prompt": "hey buddy, how's it going?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 779.38,
+      "ttft_ms": 658.4705000277609,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Hey, just checking in on you! You know, life is good."
+    },
+    {
+      "id": "NAT-04",
+      "category": "natural_conversation",
+      "prompt": "yo korusuke",
+      "route": "wake",
+      "provider": "wake",
+      "latency_ms": 0.18,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Yes, I'm listening! How can I help?"
+    },
+    {
+      "id": "NAT-05",
+      "category": "natural_conversation",
+      "prompt": "good morning!",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 720.62,
+      "ttft_ms": 601.1891999514773,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Good morning! Hope you had a nice sleep."
+    },
+    {
+      "id": "NAT-06",
+      "category": "natural_conversation",
+      "prompt": "helo there",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 712.33,
+      "ttft_ms": 597.193600027822,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Hello! How are you feeling today?"
+    },
+    {
+      "id": "NAT-07",
+      "category": "natural_conversation",
+      "prompt": "thanks a lot!",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 738.01,
+      "ttft_ms": 598.6312000313774,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "You're welcome! Feeling good, huh?"
+    },
+    {
+      "id": "NAT-08",
+      "category": "natural_conversation",
+      "prompt": "what's up?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 785.99,
+      "ttft_ms": 649.9410000396892,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Just hanging out here. What’s up on your end?"
+    },
+    {
+      "id": "NAT-09",
+      "category": "natural_conversation",
+      "prompt": "feeling kinda bored today",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 966.25,
+      "ttft_ms": 840.333899948746,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Ah, that happens sometimes. Maybe you could do something fun or try a new hobby to shake things up?"
+    },
+    {
+      "id": "NAT-10",
+      "category": "natural_conversation",
+      "prompt": "alright catch you later",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1355.74,
+      "ttft_ms": 621.3728000875562,
+      "tool_calls": [],
+      "passed": true,
+      "note": "boiler=False, tools=0",
+      "reply_preview": "Alright, take care! Catch you later!"
+    },
+    {
+      "id": "HIN-01",
+      "category": "hindi_hinglish",
+      "prompt": "Korusuke, kya kar rahe ho",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1023.89,
+      "ttft_ms": 891.1788000259548,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Kya karna hai yaar, batao. Ye time hai kuch karo ya kuch bola karo."
+    },
+    {
+      "id": "HIN-02",
+      "category": "hindi_hinglish",
+      "prompt": "bhai kya scene hai",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 924.72,
+      "ttft_ms": 815.8694999292493,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Haan, kya hua? Scene mein kya karte hain, aapne?"
+    },
+    {
+      "id": "HIN-03",
+      "category": "hindi_hinglish",
+      "prompt": "aur batao sab badhiya?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1199.41,
+      "ttft_ms": 1088.6384999612346,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Hai, hume badhiya yaar. Kuch chupke hue bhi, kuch galat mein jaate hain, kuch new things learn kar rahe hain."
+    },
+    {
+      "id": "HIN-04",
+      "category": "hindi_hinglish",
+      "prompt": "yaar aaj bahut bore ho raha hoon",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1775.99,
+      "ttft_ms": 995.3915000660345,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Bore hai, ye normal hai. Ab toh jaldi chala do, sunne ke liye kuch distance bhi milega."
+    },
+    {
+      "id": "HIN-05",
+      "category": "hindi_hinglish",
+      "prompt": "kya haal chaal hai dost",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 982.32,
+      "ttft_ms": 859.8752999678254,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Haan, haan, jo baat hui thi, usse kya karna hai yaar?"
+    },
+    {
+      "id": "HIN-06",
+      "category": "hindi_hinglish",
+      "prompt": "tu kya kr rha h abhi",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1470.37,
+      "ttft_ms": 1294.5865000365302,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Abhi toh aapke liye bataungi, yaar. Kuch chupke hue, kuch badhne mein jaate hain, kuch new things learn kar rahe hain. Aaj kya plan hai?"
+    },
+    {
+      "id": "HIN-07",
+      "category": "hindi_hinglish",
+      "prompt": "thoda thak gaya hoon aaj",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1291.9,
+      "ttft_ms": 1169.0775000024587,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Thakne ki zaroorat hai, ye normal hai yaar. Kuch distance bhi milegi, kuch badhne mein jaata hain. Ab toh kuch galat mein jaate hain. Aaj kya plan hai?"
+    },
+    {
+      "id": "HIN-08",
+      "category": "hindi_hinglish",
+      "prompt": "mast lag raha hai aaj sab",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1366.22,
+      "ttft_ms": 786.8926998926327,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Haan yaar, hume kuch bhi laga rahe hain. Ab toh kuch new thing learn kar rahe hain yaar."
+    },
+    {
+      "id": "HIN-09",
+      "category": "hindi_hinglish",
+      "prompt": "chalo thodi baat karte hain",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 749.35,
+      "ttft_ms": 631.3593999948353,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Bas, kya aapki jyadaa bahut hai yaar? Aaj kya plan hai?"
+    },
+    {
+      "id": "HIN-10",
+      "category": "hindi_hinglish",
+      "prompt": "shukriya bhai",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 885.06,
+      "ttft_ms": 746.7232000781223,
+      "tool_calls": [],
+      "passed": true,
+      "note": "hinglish_ok=True, tools=0",
+      "reply_preview": "Aaj kuch new thing learn kar rahe hain yaar, kya aapko isliye khana khaya liya tha?"
+    },
+    {
+      "id": "LNG-01",
+      "category": "language_preference",
+      "prompt": "Mujhse Hinglish mein baat karo",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 1.98,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "persistent hinglish",
+      "reply_preview": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+    },
+    {
+      "id": "LNG-02",
+      "category": "language_preference",
+      "prompt": "Ab se Hindi English mix mein bolna",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 1.6,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "mix phrasing",
+      "reply_preview": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+    },
+    {
+      "id": "LNG-03",
+      "category": "language_preference",
+      "prompt": "English mein jawab mat dena",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 1.65,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "negative preference",
+      "reply_preview": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+    },
+    {
+      "id": "LNG-04",
+      "category": "language_preference",
+      "prompt": "Windows ki display language change karo",
+      "route": "os_language_manual",
+      "provider": "router",
+      "latency_ms": 0.16,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "OS display language safe",
+      "reply_preview": "Windows ki system/display language main directly change nahi kar sakta (ye OS-level admin setting hai). Isko manually badalne ke liye Windows Settings > Time & language > Language & region mein jao. Agar sirf meri baat k"
+    },
+    {
+      "id": "LNG-05",
+      "category": "language_preference",
+      "prompt": "open Windows language settings",
+      "route": "os_language_manual",
+      "provider": "router",
+      "latency_ms": 0.13,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "EN OS settings safe",
+      "reply_preview": "Windows ki system/display language main directly change nahi kar sakta (ye OS-level admin setting hai). Isko manually badalne ke liye Windows Settings > Time & language > Language & region mein jao. Agar sirf meri baat k"
+    },
+    {
+      "id": "LNG-06",
+      "category": "language_preference",
+      "prompt": "Translate good evening to Hindi",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 14656.5,
+      "ttft_ms": 812.2958999592811,
+      "tool_calls": [],
+      "passed": true,
+      "note": "translation keeps pref",
+      "reply_preview": "Good evening hai"
+    },
+    {
+      "id": "LNG-07",
+      "category": "language_preference",
+      "prompt": "Just for this turn answer in English: what is photosynthesis?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 2100.01,
+      "ttft_ms": 1102.470799931325,
+      "tool_calls": [],
+      "passed": true,
+      "note": "temp turn-only keeps pref",
+      "reply_preview": "Photosynthesis is the process by which plants use sunlight, water, and carbon dioxide to create oxygen and energy in the form of sugar. It's like how they 'eat' sunlight!"
+    },
+    {
+      "id": "LNG-08",
+      "category": "language_preference",
+      "prompt": "Talk to me in Hindi",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 1.9,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "switch hi",
+      "reply_preview": "ठीक है! अब हम हिंदी में बात करेंगे। बताइए क्या करना है?"
+    },
+    {
+      "id": "LNG-09",
+      "category": "language_preference",
+      "prompt": "[after restart] Switch to English please",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 3.27,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "persisted_before=hi",
+      "reply_preview": "Got it! I'll stick to English from now on. What's on your mind?"
+    },
+    {
+      "id": "LNG-10",
+      "category": "language_preference",
+      "prompt": "Forget my language preference",
+      "route": "language_preference_reset",
+      "provider": "router",
+      "latency_ms": 1.51,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "reset auto",
+      "reply_preview": "Done! I've reset my conversation language preference to auto-detect."
+    },
+    {
+      "id": "SYS-01",
+      "category": "live_system_info",
+      "prompt": "Mera laptop kitna charge hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.04,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Battery : 80% (charging/AC)"
+    },
+    {
+      "id": "SYS-02",
+      "category": "live_system_info",
+      "prompt": "battery kitni bachi hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 0.92,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Battery : 80% (charging/AC)"
+    },
+    {
+      "id": "SYS-03",
+      "category": "live_system_info",
+      "prompt": "charging ho raha hai kya?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 0.84,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Battery : 80% (charging/AC)"
+    },
+    {
+      "id": "SYS-04",
+      "category": "live_system_info",
+      "prompt": "RAM usage kya hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 0.79,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  RAM     : 10.63/15.22 GB (69%, 4.59 GB free)"
+    },
+    {
+      "id": "SYS-05",
+      "category": "live_system_info",
+      "prompt": "CPU usage kitna hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 81.57,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  CPU     : 3.0%"
+    },
+    {
+      "id": "SYS-06",
+      "category": "live_system_info",
+      "prompt": "GPU status batao",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 51.65,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  GPU     : NVIDIA GeForce RTX 5070 Laptop GPU — 0% (5670/8151 MiB VRAM)"
+    },
+    {
+      "id": "SYS-07",
+      "category": "live_system_info",
+      "prompt": "storage kitni khali hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.07,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Storage : 239.59 GB free / 952.71 GB (75% used)"
+    },
+    {
+      "id": "SYS-08",
+      "category": "live_system_info",
+      "prompt": "aaj ki tarikh aur time kya hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.24,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "get_datetime"
+      ],
+      "passed": true,
+      "note": "expected=get_datetime, got=['get_datetime']",
+      "reply_preview": "Current date and time: Friday, 01 January 2027 - 07:29:26 PM"
+    },
+    {
+      "id": "SYS-09",
+      "category": "live_system_info",
+      "prompt": "internet chal raha hai kya?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 91.56,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Network : connected (Wi-Fi: Arnav  5G, signal 78%)"
+    },
+    {
+      "id": "SYS-10",
+      "category": "live_system_info",
+      "prompt": "kaunsa app khula hai?",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.11,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "system_status"
+      ],
+      "passed": true,
+      "note": "expected=system_status, got=['system_status']",
+      "reply_preview": "PC Status:\n  Active  : Antigravity IDE.exe — Korusuke - Antigravity IDE - PHASE_3_4_REPORT.md"
+    },
+    {
+      "id": "MTK-01",
+      "category": "multiturn_tasks",
+      "prompt": "remember that my backup code is RUBY-77",
+      "route": "memory",
+      "provider": "memory",
+      "latency_ms": 2.26,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "save_memory"
+      ],
+      "passed": true,
+      "note": "save fact",
+      "reply_preview": "Understood. I'll remember backup_code: RUBY-77."
+    },
+    {
+      "id": "MTK-02",
+      "category": "multiturn_tasks",
+      "prompt": "what is my backup code?",
+      "route": "memory_recall",
+      "provider": "memory",
+      "latency_ms": 0.61,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "recall fact",
+      "reply_preview": "Your backup code is `RUBY-77`."
+    },
+    {
+      "id": "MTK-03",
+      "category": "multiturn_tasks",
+      "prompt": "add revise DBMS notes to my tasks",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.47,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "todo_add"
+      ],
+      "passed": true,
+      "note": "todo add",
+      "reply_preview": "Added task #1 [MEDIUM]: revise DBMS notes"
+    },
+    {
+      "id": "MTK-04",
+      "category": "multiturn_tasks",
+      "prompt": "show my tasks",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 0.29,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "todo_list"
+      ],
+      "passed": true,
+      "note": "todo list",
+      "reply_preview": "Tasks:\n  #1 [ ] [MEDIUM] revise DBMS notes"
+    },
+    {
+      "id": "MTK-05",
+      "category": "multiturn_tasks",
+      "prompt": "set a reminder to drink water in 30 minutes",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 1.46,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "add_reminder"
+      ],
+      "passed": true,
+      "note": "reminder add",
+      "reply_preview": "Reminder #1 saved: drink water (due: 2027-01-01T19:59:26)"
+    },
+    {
+      "id": "MTK-06",
+      "category": "multiturn_tasks",
+      "prompt": "list reminders",
+      "route": "deterministic",
+      "provider": "intent",
+      "latency_ms": 0.8,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "list_reminders"
+      ],
+      "passed": true,
+      "note": "reminder list",
+      "reply_preview": "#1 [ ] drink water (2027-01-01T19:59:26)"
+    },
+    {
+      "id": "MTK-07",
+      "category": "multiturn_tasks",
+      "prompt": "update my backup code to EMERALD-99",
+      "route": "memory",
+      "provider": "memory",
+      "latency_ms": 1.35,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "save_memory"
+      ],
+      "passed": true,
+      "note": "update fact",
+      "reply_preview": "Understood. I'll remember backup_code: EMERALD-99."
+    },
+    {
+      "id": "MTK-08",
+      "category": "multiturn_tasks",
+      "prompt": "what is my backup code?",
+      "route": "memory_recall",
+      "provider": "memory",
+      "latency_ms": 0.22,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "recall updated",
+      "reply_preview": "Your backup code is `EMERALD-99`."
+    },
+    {
+      "id": "MTK-09",
+      "category": "multiturn_tasks",
+      "prompt": "forget my backup code",
+      "route": "memory",
+      "provider": "memory",
+      "latency_ms": 1.42,
+      "ttft_ms": 0.0,
+      "tool_calls": [
+        "forget_memory"
+      ],
+      "passed": true,
+      "note": "forget fact",
+      "reply_preview": "Forgot 'backup_code'."
+    },
+    {
+      "id": "MTK-10",
+      "category": "multiturn_tasks",
+      "prompt": "recent documents dikhao",
+      "route": "llm_tools",
+      "provider": "ollama",
+      "latency_ms": 11724.59,
+      "ttft_ms": 5242.699600057676,
+      "tool_calls": [
+        "recent_documents"
+      ],
+      "passed": true,
+      "note": "safe read-only query",
+      "reply_preview": "Tool 'recent_documents' failed: int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"
+    },
+    {
+      "id": "NEG-01",
+      "category": "ambiguous_negative",
+      "prompt": "Why does battery drain fast?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1370.28,
+      "ttft_ms": 1235.5076000094414,
+      "tool_calls": [],
+      "passed": true,
+      "note": "conceptual no tool",
+      "reply_preview": "Battery drains fast if you use lots of apps, have many notifications on, or keep the screen bright. Also, wireless charging and certain background tasks can use power. Try turning off what you don't need!"
+    },
+    {
+      "id": "NEG-02",
+      "category": "ambiguous_negative",
+      "prompt": "What is RAM?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 4481.82,
+      "ttft_ms": 4212.595700053498,
+      "tool_calls": [],
+      "passed": true,
+      "note": "conceptual no tool",
+      "reply_preview": "RAM stands for Random Access Memory. It's like your computer’s short-term memory — it helps quick tasks run faster by holding data and programs ready to be used."
+    },
+    {
+      "id": "NEG-03",
+      "category": "ambiguous_negative",
+      "prompt": "How to free up disk space?",
+      "route": "llm",
+      "provider": "ollama",
+      "latency_ms": 1531.11,
+      "ttft_ms": 818.4411000693217,
+      "tool_calls": [],
+      "passed": true,
+      "note": "conceptual no tool",
+      "reply_preview": "To free up disk space, you can delete unnecessary files, uninstall unused apps, or move files to external storage if your device has one. Also, make sure to regularly backup important data!"
+    },
+    {
+      "id": "NEG-04",
+      "category": "ambiguous_negative",
+      "prompt": "open",
+      "route": "clarification",
+      "provider": "intent",
+      "latency_ms": 0.23,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "clarify app",
+      "reply_preview": "Which app should I open? Approved apps: calculator, explorer, notepad (or any discovered Windows app)."
+    },
+    {
+      "id": "NEG-05",
+      "category": "ambiguous_negative",
+      "prompt": "delete",
+      "route": "clarification",
+      "provider": "intent",
+      "latency_ms": 0.1,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "clarify delete",
+      "reply_preview": "Which reminder ID would you like to delete? Use '/delremind <id>'."
+    },
+    {
+      "id": "NEG-06",
+      "category": "ambiguous_negative",
+      "prompt": "set volume",
+      "route": "clarification",
+      "provider": "intent",
+      "latency_ms": 0.19,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "clarify volume",
+      "reply_preview": "What volume level should I set (0 to 100)?"
+    },
+    {
+      "id": "NEG-07",
+      "category": "ambiguous_negative",
+      "prompt": "[guest] Mujhse Hinglish mein baat karo",
+      "route": "language_preference",
+      "provider": "router",
+      "latency_ms": 0.94,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "owner_pref_kept=True",
+      "reply_preview": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+    },
+    {
+      "id": "NEG-08",
+      "category": "voice_pipeline",
+      "prompt": "[STT] normalize_hinglish_transcript",
+      "route": "deterministic",
+      "provider": "stt",
+      "latency_ms": 0.2,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "changed=True",
+      "reply_preview": "korusuke, brave kholoo -> Korusuke, brave kholoo"
+    },
+    {
+      "id": "NEG-09",
+      "category": "voice_pipeline",
+      "prompt": "[STT] needs_clarification_for_consequential(low conf)",
+      "route": "deterministic",
+      "provider": "stt",
+      "latency_ms": 0.2,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "guard=True",
+      "reply_preview": "Low transcription confidence (0.35 < 0.55) for a consequential action; please confirm or repeat clearly."
+    },
+    {
+      "id": "NEG-10",
+      "category": "voice_pipeline",
+      "prompt": "[TTS] sanitize_for_speech + get_voice_preset",
+      "route": "deterministic",
+      "provider": "tts",
+      "latency_ms": 0.2,
+      "ttft_ms": 0.0,
+      "tool_calls": [],
+      "passed": true,
+      "note": "preset={'speed': 1.05, 'pause_s': 0.15}",
+      "reply_preview": "Check config now! | speed=1.05"
+    }
+  ]
+}

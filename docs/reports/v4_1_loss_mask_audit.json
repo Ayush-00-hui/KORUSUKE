@@ -1,0 +1,229 @@
+{
+  "rows_inspected": 1669,
+  "max_length": 1280,
+  "est_tokens_p50": 277,
+  "est_tokens_p95": 692,
+  "est_tokens_p99": 958,
+  "est_tokens_max": 1495,
+  "truncated_count": 1,
+  "truncated_pct": 0.06,
+  "assistant_supervised_rows": 1669,
+  "non_assistant_leak_count": 0,
+  "mask_audit_passed": true,
+  "samples": [
+    {
+      "index": 0,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 655,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 1,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 622,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 2,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 587,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 3,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 346,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 2,
+      "total_turns": 5
+    },
+    {
+      "index": 4,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 590,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 5,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 595,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 6,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 594,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 7,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 691,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 8,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 585,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 9,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 691,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 10,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 604,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 11,
+      "category": "clarification_authorization",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 627,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 99,
+      "category": "failure_recovery",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 671,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 100,
+      "category": "failure_recovery",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 337,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 2,
+      "total_turns": 5
+    },
+    {
+      "index": 101,
+      "category": "failure_recovery",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 303,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 1,
+      "total_turns": 3
+    },
+    {
+      "index": 102,
+      "category": "failure_recovery",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant"
+      ],
+      "est_tokens": 372,
+      "truncated_at_max_len": false,
+      "supervised_assistant_turns": 2,
+      "total_turns": 5
+    }
+  ]
+}

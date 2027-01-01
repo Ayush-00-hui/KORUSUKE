@@ -1,0 +1,234 @@
+{
+  "timestamp": "2027-01-01T20:34:13",
+  "steps": [
+    {
+      "step": "0_ambiguous_no_default_brave",
+      "prompt": "Pichle tab par jao. (before any browser set)",
+      "route": "clarification",
+      "status": "PASS",
+      "reply": "Kaunse browser ka pichla tab kholna hai? (e.g., Brave, Chrome, ya Edge)",
+      "observation": "Clarified instead of defaulting to Brave."
+    },
+    {
+      "step": "1_brave_open",
+      "prompt": "Brave kholo.",
+      "route": "deterministic",
+      "latency_ms": 4.4,
+      "status": "PASS",
+      "reply": "Brave pehle se khula hua hai — usi window par switch kar diya (Jokhay, Umair, Talha Anjum, Talhah Yunus - HOME (Official Music Video) - YouTube - Brave).",
+      "reused_existing": true,
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "Jokhay, Umair, Talha Anjum, Talhah Yunus - HOME (Official Music Video) - YouTube - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          },
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          }
+        ],
+        "foreground": {
+          "title": "Jokhay, Umair, Talha Anjum, Talhah Yunus - HOME (Official Music Video) - YouTube - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "2_usmein_youtube",
+      "prompt": "Ab usmein YouTube kholo.",
+      "route": "context_browser",
+      "latency_ms": 1000.3,
+      "status": "PASS",
+      "reply": "Brave mein Youtube khol diya. Opened URL in brave: https://www.youtube.com. Verified window 'Jokhay, Umair, Talha Anjum, Talhah Yunus - HOME (Official Music Video) - YouTube - Brave' opened in brave.",
+      "title_verified_youtube": true,
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "YouTube - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          },
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          }
+        ],
+        "foreground": {
+          "title": "YouTube - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "3_wikipedia",
+      "prompt": "Ab Wikipedia kholo.",
+      "route": "context_browser",
+      "latency_ms": 2626.5,
+      "status": "PASS",
+      "reply": "Brave mein Wikipedia khol diya. Opened URL in brave: https://www.wikipedia.org. Opened URL in brave (window 'Wikipedia - Brave' detected; page title 'www.wikipedia.org' unconfirmed).",
+      "title_verified_wiki": true,
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "Wikipedia - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          },
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          }
+        ],
+        "foreground": {
+          "title": "Wikipedia - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "4_prev_tab",
+      "prompt": "Pichle tab par jao.",
+      "route": "context_tab",
+      "latency_ms": 254.0,
+      "status": "PARTIAL",
+      "reply": "Tool 'hotkey_action' is blocked under 'STANDARD' profile (requires ADVANCED).",
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "Wikipedia - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          },
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          }
+        ],
+        "foreground": {
+          "title": "Wikipedia - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "5_minimize_window",
+      "prompt": "Wahi window minimize karo.",
+      "route": "deterministic",
+      "latency_ms": 6.0,
+      "status": "PASS",
+      "reply": "Brave window minimize kar di.",
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          },
+          {
+            "title": "Wikipedia - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          }
+        ],
+        "foreground": {
+          "title": "Wikipedia - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "6_reopen_brave",
+      "prompt": "Brave wapas kholo.",
+      "route": "deterministic",
+      "latency_ms": 1.9,
+      "status": "PASS",
+      "reply": "Brave pehle se khula hua hai — usi window par switch kar diya (KORUSUKE Voice Lab Prompt - Brave).",
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          },
+          {
+            "title": "Wikipedia - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          }
+        ],
+        "foreground": {
+          "title": "Wikipedia - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "7_close_current_tab",
+      "prompt": "Nahi, current tab band karo.",
+      "route": "context_tab",
+      "latency_ms": 260.3,
+      "status": "PARTIAL",
+      "reply": "Tool 'hotkey_action' is blocked under 'STANDARD' profile (requires ADVANCED).",
+      "obs": {
+        "brave_count": 2,
+        "brave_windows": [
+          {
+            "title": "KORUSUKE Voice Lab Prompt - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 1051130
+          },
+          {
+            "title": "Wikipedia - Brave",
+            "process": "brave.exe",
+            "pid": 27516,
+            "hwnd": 920138
+          }
+        ],
+        "foreground": {
+          "title": "KORUSUKE Voice Lab Prompt - Brave",
+          "process": "brave.exe",
+          "pid": 27516
+        }
+      }
+    },
+    {
+      "step": "8_lang_pref_recall",
+      "prompt": "Maine tumhe kis language mein baat karne ko bola tha?",
+      "route": "language_preference_recall",
+      "latency_ms": 0.22,
+      "status": "PASS",
+      "reply": "Tumne mujhe Hinglish mein baat karne ko bola tha."
+    }
+  ]
+}

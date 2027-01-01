@@ -1,0 +1,25 @@
+{
+  "timestamp": "2027-01-01T20:35:01",
+  "holdouts_checked": [
+    "eval_v2_frozen",
+    "eval_v3_independent",
+    "eval_v4_realistic",
+    "eval_v5_acceptance",
+    "eval_v6_frozen"
+  ],
+  "holdout_sha256_lf": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc",
+    "eval_v6_frozen": "cc7b6eabf23d023489fcfe4e81096923df5205c0898c9c60502b3015d5231a09"
+  },
+  "total_holdout_prompts_indexed": 812,
+  "contaminated_rows_rejected": 1,
+  "final_v4_5_contamination": 0,
+  "shared_group_ids_across_splits": 0,
+  "rejections_breakdown": {
+    "holdout_contamination": 1,
+    "exact_duplicate": 8
+  }
+}

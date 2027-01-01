@@ -489,6 +489,13 @@ class SlashCommandDispatcher:
                 f"{stats['routines']} routines, {stats['active_reminders']} reminders, {stats['pending_tasks']} tasks."
             )
 
+        if cmd == "/new":
+            # Non-destructive fresh conversation context: preserves all long-term memories & SQLite history.
+            if hasattr(self._exec, "router") and hasattr(self._exec.router, "start_new_conversation"):
+                res = self._exec.router.start_new_conversation()
+                return _reply(res.reply, res.emotion)
+            return _reply("Started a fresh conversation window (long-term memories preserved).", Emotion.HAPPY)
+
         if cmd == "/clear":
             count = mem.clear_conversations()
             return _reply(f"Cleared {count} conversation messages.", Emotion.IDLE)
@@ -600,14 +607,25 @@ class SlashCommandDispatcher:
                 return _reply(msg_p, Emotion.HAPPY if ok_p else Emotion.CONCERNED)
             if sub == "guest":
                 ok_u, msg_u = users.switch_user("guest", tool_registry=self._perms.tool_registry, source="user")
+                wm = getattr(self._ctx_mgr, "working_memory", None)
+                if ok_u and wm is not None and hasattr(wm, "switch_session"):
+                    wm.switch_session("guest")
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
             if sub == "owner":
                 pin = tokens[1] if len(tokens) >= 2 else ""
                 ok_u, msg_u = users.switch_user("owner", tool_registry=self._perms.tool_registry, passphrase=pin, source="user")
+                wm = getattr(self._ctx_mgr, "working_memory", None)
+                if ok_u and wm is not None and hasattr(wm, "switch_session"):
+                    wm.switch_session("owner")
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
-            if sub == "switch" and len(tokens) >= 2:
+            if sub == "switch":
+                if len(tokens) < 2:
+                    return _reply("Usage: /user switch <id> [pin]")
                 pin = tokens[2] if len(tokens) >= 3 else ""
                 ok_u, msg_u = users.switch_user(tokens[1], tool_registry=self._perms.tool_registry, passphrase=pin, source="user")
+                wm = getattr(self._ctx_mgr, "working_memory", None)
+                if ok_u and wm is not None and hasattr(wm, "switch_session"):
+                    wm.switch_session(users.active_profile.user_id)
                 return _reply(msg_u, Emotion.HAPPY if ok_u else Emotion.CONCERNED)
             if sub == "add" and len(tokens) >= 2:
                 role = tokens[2] if len(tokens) >= 3 else "guest"

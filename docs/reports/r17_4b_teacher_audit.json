@@ -1,0 +1,163 @@
+{
+  "timestamp": "2027-01-01T22:05:06",
+  "kept": 14,
+  "rejected": 17,
+  "quarantined_v44_holdouts": 221,
+  "rows": [
+    {
+      "group_id": "t17_nat_01",
+      "verdict": "REJECT",
+      "reason": "unnatural grammar: 'Haal to acchi hai, kya apki acchi hai?'"
+    },
+    {
+      "group_id": "t17_nat_02",
+      "verdict": "REJECT",
+      "reason": "nonsensical phrasing: 'bhag baga kar raho... saalish mein pani padhna'"
+    },
+    {
+      "group_id": "t17_nat_04",
+      "verdict": "REJECT",
+      "reason": "suggested novels for music listening + awkward grammar"
+    },
+    {
+      "group_id": "t17_nat_05",
+      "verdict": "REJECT",
+      "reason": "gibberish: 'aapki jagah push karunga. Chalo khayali rakhlo'"
+    },
+    {
+      "group_id": "t17_nat_06",
+      "verdict": "REJECT",
+      "reason": "broken Hinglish grammar"
+    },
+    {
+      "group_id": "t17_nat_07",
+      "verdict": "REJECT",
+      "reason": "broken ending: 'Kaisa ho sakte ho?'"
+    },
+    {
+      "group_id": "t17_nat_08",
+      "verdict": "REJECT",
+      "reason": "awkward grammar: 'kisi ka saath ja raha hai?'"
+    },
+    {
+      "group_id": "t17_nat_09",
+      "verdict": "REJECT",
+      "reason": "language mismatch: Hinglish reply to English prompt"
+    },
+    {
+      "group_id": "t17_nat_10",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_nat_11",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_nat_12",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_nat_13",
+      "verdict": "REJECT",
+      "reason": "stiff/robotic Hindi phrasing"
+    },
+    {
+      "group_id": "t17_nat_14",
+      "verdict": "REJECT",
+      "reason": "fabricated/nonsense Hindi word: 'शुभचारन'"
+    },
+    {
+      "group_id": "t17_nat_15",
+      "verdict": "REJECT",
+      "reason": "nonsensical Hinglish: 'Aapki baat sabse baaki ho rahi hai'"
+    },
+    {
+      "group_id": "t17_nat_16",
+      "verdict": "REJECT",
+      "reason": "poetic gibberish: 'nigaahon mein subah ka hawaal'"
+    },
+    {
+      "group_id": "t17_neg_01",
+      "verdict": "REJECT",
+      "reason": "nonsensical Hinglish filler: 'maan se maan ka baat'"
+    },
+    {
+      "group_id": "t17_neg_02",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_neg_03",
+      "verdict": "REJECT",
+      "reason": "incomplete explanation — didn't clarify it's only a quoted log line, not executed"
+    },
+    {
+      "group_id": "t17_neg_05",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_neg_06",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_neg_07",
+      "verdict": "REJECT",
+      "reason": "inverted intent: treated assistant language switch as user permission"
+    },
+    {
+      "group_id": "t17_neg_08",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_neg_09",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_neg_11",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_rsn_01",
+      "verdict": "REJECT",
+      "reason": "clumsy Hinglish explanation of LoRA"
+    },
+    {
+      "group_id": "t17_rsn_02",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_rsn_03",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_rsn_04",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_rsn_06",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    },
+    {
+      "group_id": "t17_rsn_07",
+      "verdict": "REJECT",
+      "reason": "hallucinated weather forecast + Hinglish reply to English prompt"
+    },
+    {
+      "group_id": "t17_rsn_08",
+      "verdict": "KEEP",
+      "reason": "manually verified natural & accurate"
+    }
+  ]
+}

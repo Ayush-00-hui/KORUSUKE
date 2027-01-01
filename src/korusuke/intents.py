@@ -69,11 +69,18 @@ def normalize_hinglish(text: str) -> tuple[str, bool]:
 
 
 _TIME_RE = re.compile(
-    r"\b(what(?:'s| is)? (?:the )?(?:current )?time|what time is it|current time|time kya hua|kya time|samay|waqt|kitne baje|what is today'?s date|today'?s date|aaj ki date|what date)\b",
+    r"\b(what(?:'s| is)? (?:the )?(?:current )?time|what time is it|current time|time kya hua|time kya hai|kya time|samay|waqt|kitne baje|kitna baja|what is today'?s date|today'?s date|aaj ki (?:date|tarikh|tareekh)|date kya hai|what date)\b",
     re.IGNORECASE,
 )
 _PC_STATUS_RE = re.compile(
-    r"\b(pc status|laptop status|system status|computer status|system stats|hardware status|battery|ram usage|cpu usage|gpu usage|gpu status|storage|disk space|uptime)\b",
+    r"\b(pc status|laptop status|system status|computer status|system stats|hardware status|"
+    r"battery|charging|(?:laptop|pc|system|kitn[ai]|mera|meri)\b.{0,18}\bcharge\b|\bcharge\b.{0,14}\b(?:hai|kitn[ai]|percent|%)|"
+    r"ram(?:\s+usage|\s+kitn[ai]|\s+free)?|memory\s+(?:usage|kitn[ai]|free|left)|"
+    r"cpu(?:\s+usage|\s+load|\s+kitn[ai])?|gpu(?:\s+usage|\s+status|\s+load|\s+kitn[ai])?|vram|"
+    r"storage(?:\s+kitn[ai]|\s+free|\s+left|\s+status)?|disk\s+space|disk\s+kitn[ai]|free\s+space|space\s+khali|jagah\s+khali|"
+    r"uptime|"
+    r"network\s+(?:status|connected|info|check)|internet\s+(?:status|connected|chal\s+raha|chal\s+rha|aa\s+raha)|wifi\s+connected|"
+    r"active\s+app|foreground\s+app|current\s+app|kauns[ai]\s+app\s+khul[aei]?|kons[ai]\s+app\s+khul[aei]?|kauns[ai]\s+window\s+khul[aei]?)\b",
     re.IGNORECASE,
 )
 _SLEEP_RE = re.compile(r"\b(go to sleep|sleep mode|so jao|take a nap|good\s*night)\b", re.IGNORECASE)
@@ -90,7 +97,7 @@ _MUSIC_VOL_RE = re.compile(r"\b(?:music\s+)?(?:volume|vol|awaaz)\s*(?:to\s*)?(\d
 _MUSIC_PLAY_RE = re.compile(r"\b(?:play music|play song|gaana chalao|music bajao|play track)\s*(.*)", re.IGNORECASE)
 
 _ESTOP_RE = re.compile(r"\b(emergency stop|agent stop|halt agent)\b", re.IGNORECASE)
-_RUNNING_APPS_RE = re.compile(r"\b(running apps|open windows|running windows|kaunse apps khule)\b", re.IGNORECASE)
+_RUNNING_APPS_RE = re.compile(r"\b(running apps|open windows|running windows|kaunse apps khule|kaun se apps khule|konse apps khule|kaunse app chal rahe)\b", re.IGNORECASE)
 _SWITCH_WIN_RE = re.compile(r"\b(?:switch\s+to|focus)\s+([a-zA-Z0-9_-]+)\b", re.IGNORECASE)
 
 # Multi-step workflow: "open my project and play music"
@@ -100,17 +107,37 @@ _WORKFLOW_PROJ_MUSIC_RE = re.compile(
 )
 # Project opener (English & Hinglish)
 _PROJECT_EN_RE = re.compile(r"\bopen\s+(?:my\s+)?([a-zA-Z0-9_-]+)?\s*project\b", re.IGNORECASE)
-_PROJECT_HI_RE = re.compile(r"\b([a-zA-Z0-9_-]+)\s+project\s+(?:kholo|khol do)\b", re.IGNORECASE)
+_PROJECT_HI_RE = re.compile(r"\b([a-zA-Z0-9_-]+)\s+project\s+(?:kholo|khol do)\s*[.?!]*$", re.IGNORECASE)
 
 # Local file search (English & Hinglish)
-_FIND_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:find|search|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?$", re.IGNORECASE)
-_FIND_HI_RE = re.compile(r"\b(.+?)\s+(?:dhundo|search karo|khojo)\b", re.IGNORECASE)
+_FIND_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:find|search|locate)\s+(?:my\s+)?(.+?)(?:\s+files?)?\s*[.?!]*$", re.IGNORECASE)
+_FIND_HI_RE = re.compile(r"\b(.+?)\s+(?:dhundo|search karo|khojo)\s*[.?!]*$", re.IGNORECASE)
 
-_OPEN_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch)\s*([a-zA-Z0-9_. -]*)\s*$", re.IGNORECASE)
-_OPEN_HI_RE = re.compile(r"^\s*([a-zA-Z0-9_. -]*)\s+(?:kholo|khol do|chalao)\s*$", re.IGNORECASE)
-_MINIMIZE_RE = re.compile(r"^\s*(?:please\s+)?minimize\s+(.+?)\s*$", re.IGNORECASE)
-_MAXIMIZE_RE = re.compile(r"^\s*(?:please\s+)?maximize\s+(.+?)\s*$", re.IGNORECASE)
-_CLOSE_WIN_RE = re.compile(r"^\s*(?:please\s+)?close\s+(.+?)\s*$", re.IGNORECASE)
+_OPEN_EN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch|reopen)\s*([a-zA-Z0-9_. -]*)\s*[.?!]*$", re.IGNORECASE)
+_OPEN_HI_RE = re.compile(r"^\s*([a-zA-Z0-9_. -]*?)\s+(?:kholo|khol do|chalao|open karo|open kro)\s*[.?!]*$", re.IGNORECASE)
+_MINIMIZE_RE = re.compile(r"^\s*(?:please\s+)?(?:minimize\s+(.+?)|(.+?)\s+minimize\s+(?:karo|kro|kar do))\s*[.?!]*$", re.IGNORECASE)
+_MAXIMIZE_RE = re.compile(r"^\s*(?:please\s+)?(?:maximize\s+(.+?)|(.+?)\s+maximize\s+(?:karo|kro|kar do))\s*[.?!]*$", re.IGNORECASE)
+_CLOSE_WIN_RE = re.compile(r"^\s*(?:please\s+)?(?:close\s+(.+?)|(.+?)\s+(?:band|close)\s+(?:karo|kro|kar do))\s*[.?!]*$", re.IGNORECASE)
+
+_KNOWN_WEBSITES: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "yt": "https://www.youtube.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "wiki": "https://www.wikipedia.org",
+    "github": "https://github.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "reddit": "https://www.reddit.com",
+    "linkedin": "https://www.linkedin.com",
+    "stackoverflow": "https://stackoverflow.com",
+    "stack overflow": "https://stackoverflow.com",
+    "twitter": "https://x.com",
+    "instagram": "https://www.instagram.com",
+    "netflix": "https://www.netflix.com",
+    "coursera": "https://www.coursera.org",
+    "amazon": "https://www.amazon.in",
+    "chatgpt": "https://chatgpt.com",
+}
 _TILE_WIN_RE = re.compile(
     r"\b(?:tile\s+(.+?)\s+(?:and|&)\s+(.+?)(?:\s+side\s+by\s+side)?|(?:arrange|snap|put)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+side\s+by\s+side)\s*$",
     re.IGNORECASE,
@@ -170,9 +197,11 @@ def _is_multi_action_or_contextual(cleaned: str) -> bool:
     if re.match(r"^\s*(?:please\s+)?open\s+(?:google|youtube)\s+and\s+search\b", low):
         return False
     # Contextual pronouns / corrections routed through WorkingMemory & Multi-Step Planner
+    # (Do NOT match casual Hinglish mood negation like "mann nahi lag raha" or "pata nahi"!)
     if re.search(
         r"\b(?:the\s+(?:browser|app|window|song|track|tab)\s+(?:you\s+just|i\s+just|that\s+was)|"
-        r"same\s+tab|same\s+browser|next\s+one|previous\s+one|nahi\b|nope\b|actually\b|instead\b)\b",
+        r"same\s+tab|same\s+browser|next\s+one|previous\s+one|nope\b|actually\b|instead\b)\b"
+        r"|\bnahi\s*[,:-]|\bnahi\s+(?:dusra|doosra|wo|woh|ye|yeh|iska|brave|chrome|edge|firefox|spotify|youtube|notepad)\b",
         low,
     ):
         return True
@@ -198,7 +227,8 @@ is_multi_action_or_contextual = _is_multi_action_or_contextual
 
 
 _OPEN_DISALLOWED_CAPTURE_RE = re.compile(
-    r"\b(?:and|then|aur|phir|karke|search|play|for|the\s+browser|you\s+just\s+opened|same\s+tab|same\s+browser)\b",
+    r"\b(?:and|then|aur|phir|karke|search|play|for|the\s+browser|you\s+just\s+opened|same\s+tab|same\s+browser|"
+    r"usmein|usme|ismein|isme|wahi|wohi|woh|same|tab|ab|pichl[aei]|current|ye|yeh|isko|usko|wapas|dobara|dubara|mein|me|se|par|pe|karo|kro|band|minimize|maximize|close)\b",
     re.IGNORECASE,
 )
 
@@ -401,7 +431,13 @@ class OfflineIntentEngine:
                 ],
             )
 
-        # 6. Local file search ("Find my DBMS notes", "DBMS notes dhundo")
+        # 6. Local file search ("Find my DBMS notes", "DBMS notes dhundo", or bare "find")
+        if re.match(r"^\s*(?:please\s+)?(?:find|locate|dhundo|khojo)\s*[?.!]*$", raw, re.IGNORECASE):
+            return IntentMatch(
+                intent="find_clarify",
+                clarification=True,
+                reply="What filename or keyword should I search for?",
+            )
         m_find = _FIND_EN_RE.search(cleaned) or _FIND_HI_RE.search(cleaned)
         _is_web_target = bool(re.search(r"\b(?:the\s+web|web\s+for|online|google|internet|youtube)\b", low))
         if m_find and not low.startswith("what") and not _is_compound and not _is_web_target:
@@ -436,16 +472,26 @@ class OfflineIntentEngine:
 
         # 8. System monitoring (read-only — avoid swallowing general knowledge or compound multi-domain commands)
         _has_other_domain = any(
-            kw in low for kw in ("window", "timer", "music", "open ", "launch ", "recent", "email", "whatsapp", "create ")
+            kw in low for kw in ("window", "timer", "music", "open ", "launch ", "recent", "email", "whatsapp", "create ", "change ", "settings")
         )
-        _is_general_q = bool(re.search(r"\b(tip|tips|why|how|explain|what is|define)\b", low))
+        _is_general_q = bool(re.search(r"\b(tip|tips|why|how|explain|what is (?:a |an )?(?:ram|cpu|gpu|vram|battery|storage|disk)|define|saving|drain|health|buy|upgrade|price)\b", low))
         if _PC_STATUS_RE.search(cleaned) and not _is_general_q and not (_has_other_domain and (" and " in low or "," in low or " aur " in low)):
-            if any(w in low for w in ("pc", "laptop", "system")):
+            if any(w in low for w in ("pc status", "laptop status", "system status", "computer status", "system stats", "hardware status")):
                 metric = "all"
             else:
-                metrics = []
-                for kw, m in (("cpu", "cpu"), ("ram", "ram"), ("gpu", "gpu"), ("battery", "battery"), ("storage", "disk"), ("disk", "disk"), ("uptime", "uptime")):
-                    if kw in low and m not in metrics:
+                metrics: list[str] = []
+                metric_rules = (
+                    (("cpu",), "cpu"),
+                    (("ram", "memory"), "ram"),
+                    (("gpu", "vram"), "gpu"),
+                    (("battery", "charge", "charging"), "battery"),
+                    (("storage", "disk", "space", "jagah"), "disk"),
+                    (("uptime",), "uptime"),
+                    (("network", "internet", "wifi", "wi-fi"), "network"),
+                    (("active app", "foreground app", "current app", "kaunsa app", "kaunsi app", "konsa app", "konsi app", "kaunsa window", "kaunsi window"), "active_app"),
+                )
+                for kws, m in metric_rules:
+                    if any(kw in low for kw in kws) and m not in metrics:
                         metrics.append(m)
                 metric = ",".join(metrics) if metrics else "all"
             return IntentMatch(
@@ -558,14 +604,20 @@ class OfflineIntentEngine:
             )
         if not _multi_step:
             m_min = _MINIMIZE_RE.match(cleaned)
-            if m_min and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_min.group(1)):
-                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "minimize", "app": m_min.group(1).strip()})
+            if m_min:
+                tgt = (m_min.group(1) or m_min.group(2) or "").strip()
+                if tgt and not _OPEN_DISALLOWED_CAPTURE_RE.search(tgt):
+                    return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "minimize", "app": tgt})
             m_max = _MAXIMIZE_RE.match(cleaned)
-            if m_max and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_max.group(1)):
-                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "maximize", "app": m_max.group(1).strip()})
+            if m_max:
+                tgt = (m_max.group(1) or m_max.group(2) or "").strip()
+                if tgt and not _OPEN_DISALLOWED_CAPTURE_RE.search(tgt):
+                    return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "maximize", "app": tgt})
             m_close = _CLOSE_WIN_RE.match(cleaned)
-            if m_close and not _OPEN_DISALLOWED_CAPTURE_RE.search(m_close.group(1)):
-                return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "close", "app": m_close.group(1).strip()})
+            if m_close:
+                tgt = (m_close.group(1) or m_close.group(2) or "").strip()
+                if tgt and not _OPEN_DISALLOWED_CAPTURE_RE.search(tgt):
+                    return IntentMatch(intent="pc_tool", action_data={"tool": "window_control", "action": "close", "app": tgt})
             if _RECENT_DOCS_RE.search(cleaned):
                 return IntentMatch(intent="pc_tool", action_data={"tool": "recent_documents"})
             m_set = _SETTINGS_OPEN_RE.search(cleaned)
@@ -595,10 +647,10 @@ class OfflineIntentEngine:
             if m_gs:
                 return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "search", "query": m_gs.group(1).strip(" .!?")})
 
-        # 11. Open single app ONLY (strictly reject compound/multi-action phrases!)
+        # 11. Open single app OR known website (strictly reject contextual pronouns & multi-word phrases!)
         m_open = None if _multi_step else (_OPEN_EN_RE.match(cleaned) or _OPEN_HI_RE.match(cleaned))
         if m_open:
-            app_name = m_open.group(1).strip().lower()
+            app_name = m_open.group(1).strip(" .?!").lower()
             if _OPEN_DISALLOWED_CAPTURE_RE.search(app_name):
                 return None
             if not app_name:
@@ -613,6 +665,14 @@ class OfflineIntentEngine:
                     intent="music_play",
                     commands=[TaskCommand(name=TaskName.MUSIC_CONTROL, args={"action": "play"}, source="user")],
                 )
+            # Distinguish known websites from installed desktop applications!
+            if app_name in _KNOWN_WEBSITES:
+                if app_name in {"youtube", "yt"}:
+                    return IntentMatch(intent="pc_tool", action_data={"tool": "browser_action", "action": "youtube", "query": "", "same_tab": "true"})
+                return IntentMatch(
+                    intent="pc_tool",
+                    action_data={"tool": "browser_action", "action": "open_site", "url": _KNOWN_WEBSITES[app_name], "same_tab": "true"},
+                )
             if app_name in self._approved_apps:
                 return IntentMatch(
                     intent="open_app",
@@ -620,7 +680,7 @@ class OfflineIntentEngine:
                 )
             return IntentMatch(
                 intent="pc_tool",
-                action_data={"tool": "open_discovered_app", "app": app_name},
+                action_data={"tool": "open_discovered_app", "app": app_name, "wait_ready": "true"},
             )
 
         return None

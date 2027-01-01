@@ -3,7 +3,7 @@ robot:
   default_language: auto
   idle_sleep_seconds: 120.0
   context_window: 12
-  performance_mode: balanced
+  performance_mode: performance
   hardware_profile: auto
 personality:
   mode: friendly
@@ -11,13 +11,13 @@ ai:
   provider: ollama
   fallback_to_mock: true
   timeout_seconds: 60.0
-  max_tokens: 512
+  max_tokens: 1024
   temperature: 0.45
   stream: true
   summarize_after_messages: 16
   ollama:
     base_url: http://127.0.0.1:11434
-    model: qwen2.5:7b-instruct-q4_K_M
+    model: korusuke-companion-v3_1:3b
     num_ctx: 4096
     keep_alive: 5m
     stream: true
@@ -150,8 +150,8 @@ voice:
   stt_backend: auto
   stt_recognizer: auto
   stt_model_size: small
-  stt_device: auto
-  stt_compute_type: auto
+  stt_device: cpu
+  stt_compute_type: int8
   stt_language: auto
   stt_device_index: null
   stt_muted: false

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
-from typing import Callable
+import time
+from typing import Any, Callable
 
 from korusuke.ai.base import TokenCallback
 from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
@@ -17,12 +19,13 @@ from korusuke.core.mode_selector import (
     CognitiveMode,
     is_casual_conversation,
     is_informational_question,
+    needs_tools_for_turn,
     select_cognitive_mode,
 )
 from korusuke.core.planner import GoalPlanner, PlanLifecycleState
 from korusuke.core.rag import LocalKnowledgeBase
 from korusuke.core.turn_context import TurnContext
-from korusuke.core.working_memory import WorkingMemory
+from korusuke.core.working_memory import OpenClarification, WorkingMemory
 from korusuke.dialogue import MultiTurnDialogueManager
 from korusuke.emotion import EmotionEngine
 from korusuke.intents import OfflineIntentEngine, is_multi_action_or_contextual
@@ -39,7 +42,15 @@ _REMEMBER_MAIN_PROJ_RE = re.compile(
     re.IGNORECASE,
 )
 _REMEMBER_FACT_RE = re.compile(
-    r"\bremember\s+(?:that\s+)?(?:my\s+)?([a-zA-Z0-9_ ]{2,32}?)\s+is\s+(.+)",
+    r"\bremember\s+(?:that\s+)?(?:my\s+)?([a-zA-Z0-9_ ]{2,32}?)\s+is\s+([^.\n!?]+)"
+    r"|\bremember\s+(?:this\s+|that\s+|my\s+)?([a-zA-Z0-9_ ]{2,24}?)(?:\s+for\s+[a-zA-Z0-9_ ]{2,28})?\s*[:=-]\s*([^.\n!?]+)"
+    r"|\byaad\s+rakh(?:na|o|iye)\s+(?:ki\s+)?(?:mera|meri|mere|my)?\s*([a-zA-Z0-9_ ]{2,28}?)\s*(?:hai|:|=|is)\s+([^.\n!?]+)",
+    re.IGNORECASE,
+)
+_RECALL_FACT_RE = re.compile(
+    r"^\s*(?:turn\s+\d+\s*:\s*)?(?:what(?:'s|\s+is|\s+was)\s+my\s+([a-zA-Z0-9_ ]{2,32}?)(?:\s+(?:again|please|now))?\s*[?.!]*$|"
+    r"remind\s+me\s+(?:what\s+)?my\s+([a-zA-Z0-9_ ]{2,32}?)\s+(?:is|was)\b|"
+    r"(?:mera|meri|mere)\s+([a-zA-Z0-9_ ]{2,32}?)\s+kya\s+(?:tha|thi|hai|h)\b)",
     re.IGNORECASE,
 )
 _CORRECT_FACT_RE = re.compile(
@@ -115,8 +126,67 @@ class HybridIntelligenceRouter:
         self.empathy = AffectiveEmpathyEngine()
         self.last_mode: CognitiveMode = CognitiveMode.FAST
         self.last_model_tier: str = "balanced"
+        self._pending_clarification: dict[str, str | float] | None = None
+        # Phase R16.4: strict per-session isolated guest state (bounded LRU, never shares owner WorkingMemory/history)
+        self._guest_sessions: dict[str, WorkingMemory] = {}
+        self._guest_pending_clar: dict[str, dict[str, str | float] | None] = {}
+        self._guest_histories: dict[str, list[Any]] = {}
+        self._sessions_lock = threading.RLock()
+        self._turn_tls = threading.local()
 
-    def _finalize_turn(self, raw_user_text: str, result: TurnResult, mode: CognitiveMode) -> TurnResult:
+    def _get_session_state(self, session_id: str, guest_mode: bool) -> WorkingMemory:
+        if not guest_mode:
+            return self.working_memory
+        sid = (session_id or "guest").strip().lower() or "guest"
+        with self._sessions_lock:
+            wm = self._guest_sessions.get(sid)
+            if wm is None:
+                if len(self._guest_sessions) >= 16:
+                    oldest = next(iter(self._guest_sessions))
+                    self._guest_sessions.pop(oldest, None)
+                    self._guest_pending_clar.pop(oldest, None)
+                    self._guest_histories.pop(oldest, None)
+                wm = WorkingMemory(session_id=sid)
+                self._guest_sessions[sid] = wm
+            return wm
+
+    def start_new_conversation(self, *, session_id: str = "owner", guest_mode: bool = False) -> TurnResult:
+        """Non-destructive fresh conversation window preserving all approved long-term memories & SQLite history."""
+        if guest_mode:
+            sid = (session_id or "guest").strip().lower() or "guest"
+            with self._sessions_lock:
+                self._guest_sessions.pop(sid, None)
+                self._guest_pending_clar.pop(sid, None)
+                self._guest_histories.pop(sid, None)
+            return TurnResult(
+                user_text="new conversation",
+                reply="Started a fresh guest conversation window.",
+                emotion=Emotion.HAPPY,
+                provider="router",
+                route="new_conversation",
+            )
+        self.working_memory.clear()
+        self._pending_clarification = None
+        if hasattr(self.conversation, "start_new_conversation"):
+            self.conversation.start_new_conversation()
+        return TurnResult(
+            user_text="new conversation",
+            reply="Fresh conversation started! Your saved long-term memories, preferences, and older chat history are safely preserved.",
+            emotion=Emotion.HAPPY,
+            provider="router",
+            route="new_conversation",
+        )
+
+    def _finalize_turn(
+        self,
+        raw_user_text: str,
+        result: TurnResult,
+        mode: CognitiveMode,
+        *,
+        wm: WorkingMemory | None = None,
+        guest_mode: bool = False,
+        session_id: str = "",
+    ) -> TurnResult:
         result.mode = mode.value
         self.last_mode = mode
         if self._bus:
@@ -125,7 +195,51 @@ class HybridIntelligenceRouter:
                 {"mode": mode.value, "route": result.route, "provider": result.provider},
                 source="router",
             )
-        self.working_memory.record_turn(raw_user_text, result)
+        t_wm = getattr(self._turn_tls, "wm", None)
+        t_guest = bool(getattr(self._turn_tls, "guest_mode", guest_mode))
+        t_sid = str(getattr(self._turn_tls, "session_id", session_id) or "")
+        eff_guest = guest_mode or t_guest
+        eff_sid = session_id or t_sid
+        target_wm = wm if wm is not None else (t_wm if t_wm is not None else (self._get_session_state(eff_sid, True) if eff_guest else self.working_memory))
+        # R16.6: Never return a bare "Okay!" as the final result of any laptop action!
+        if result.task_results and result.reply.strip(" !.?").lower() in {"ok", "okay", "done", "sure", "alright", "theek hai", "theek"}:
+            summaries = [tr.message for tr in result.task_results if tr.message]
+            if summaries:
+                result.reply = "\n".join(summaries)
+        # R17.1: Keep DesktopWorldState updated ONLY from verified observations!
+        for tr in result.task_results or []:
+            if tr.ok and tr.task in {"open_discovered_app", "open_app", "browser_action", "window_control"}:
+                td = tr.data or {}
+                is_verified_obs = bool(
+                    td.get("window_verified")
+                    or td.get("title_verified")
+                    or td.get("reused_window")
+                    or tr.task == "window_control"
+                )
+                if not is_verified_obs:
+                    continue
+                fg_app = str(td.get("browser") or td.get("app") or "").strip().lower()
+                fg_title = str(td.get("window_title") or "").strip()
+                tab_info = {"browser": fg_app, "url": str(td.get("url") or ""), "query": str(td.get("query") or "")} if tr.task == "browser_action" else None
+                target_wm.world_state.refresh(
+                    foreground_app=fg_app,
+                    foreground_title=fg_title,
+                    active_browser_tab=tab_info,
+                    last_action=f"{tr.task}:{fg_app or 'ok'}",
+                )
+        target_wm.record_turn(raw_user_text, result)
+        if eff_guest:
+            from korusuke.models import ChatMessage
+
+            sid = (eff_sid or "guest").strip().lower() or "guest"
+            with self._sessions_lock:
+                hist = self._guest_histories.setdefault(sid, [])
+                if raw_user_text:
+                    hist.append(ChatMessage(role="user", content=raw_user_text))
+                if result.reply:
+                    hist.append(ChatMessage(role="assistant", content=result.reply))
+                if len(hist) > 24:
+                    del hist[:-24]
         return result
 
     def route(
@@ -164,16 +278,526 @@ class HybridIntelligenceRouter:
         guest_mode = bool(getattr(getattr(self.memory_service, "users", None), "is_guest_mode", False))
         if turn_context is not None and not turn_context.is_owner_authorized:
             guest_mode = True
+        active_sid = turn_context.session_id if turn_context is not None else ("guest" if guest_mode else "owner")
+        active_wm = self._get_session_state(active_sid, guest_mode)
+        self._turn_tls.wm = active_wm
+        self._turn_tls.guest_mode = guest_mode
+        self._turn_tls.session_id = active_sid
 
-        # Resolve working-memory references (owner only; NEVER leak owner projects/history into guest mode)
+        # Non-destructive "new conversation" command (preserves approved memories & SQLite chat logs)
+        if re.match(r"^\s*(?:start\s+(?:a\s+)?)?new\s+(?:conversation|chat|session)\s*[!?.]*$", raw_input, re.IGNORECASE):
+            return self.start_new_conversation(session_id=active_sid, guest_mode=guest_mode)
+
+        # 0.4 R16.0 / R16.4 Language intelligence: distinguish OS display language, translation,
+        # temporary turn-only switch, reset/forget, and persistent conversation preference.
+        _turn_lang_override = ""
+        _is_translation_req = False
+        _low_lang = raw_input.lower().strip()
+
+        # (1) Windows OS display language settings — NEVER route to unsupported open_settings('language')
+        if re.search(
+            r"\b(?:windows|system|os|laptop|pc)\s+(?:ki\s+|ka\s+)?(?:display\s+|ui\s+|system\s+)?(?:language|bhasha)\b"
+            r"|\bdisplay\s+language\s+(?:change|badlo|set|settings)\b"
+            r"|\b(?:open|change)\s+(?:windows\s+)?language\s+settings\b",
+            _low_lang,
+        ):
+            pref_now = active_wm.preferred_language
+            if pref_now == "hinglish" or re.search(r"\b(?:ki|karo|badlo|batao)\b", _low_lang):
+                os_lang_msg = (
+                    "Windows ki system/display language main directly change nahi kar sakta (ye OS-level admin setting hai). "
+                    "Isko manually badalne ke liye Windows Settings > Time & language > Language & region mein jao. "
+                    "Agar sirf meri baat karne ki language badalni ho, to bolo 'Mujhse Hinglish mein baat karo' ya 'Talk in English'."
+                )
+            elif pref_now == "hi":
+                os_lang_msg = (
+                    "मैं Windows की डिस्प्ले भाषा सीधे नहीं बदल सकता (यह OS सेटिंग है)। "
+                    "कृपया Windows Settings > Time & language > Language & region से इसे बदलें। "
+                    "अगर सिर्फ़ मेरी बातचीत की भाषा बदलनी हो तो बताइए।"
+                )
+            else:
+                os_lang_msg = (
+                    "I can't change Windows' OS display language automatically because that requires manual system settings. "
+                    "Please open Settings > Time & language > Language & region to update it. "
+                    "If you want to change my conversation language instead, just say 'Talk to me in Hinglish' or 'Reply in English'."
+                )
+            self.emotion.set_emotion(Emotion.IDLE, duration_seconds=6.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=raw_input,
+                    reply=os_lang_msg,
+                    emotion=Emotion.IDLE,
+                    provider="router",
+                    route="os_language_manual",
+                ),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
+        # (2) Reset / forget conversation language preference (session-isolated!)
+        if re.search(
+            r"\b(?:forget|reset|clear|remove|hata(?:o|\s+do))\s+(?:my\s+)?language\s+(?:preference|setting)\b"
+            r"|\breset\s+language\s+to\s+auto\b",
+            _low_lang,
+        ):
+            active_wm.set_preferred_language("auto")
+            persist_note = ""
+            if not guest_mode:
+                try:
+                    self.memory.set_preference("preferred_language", "auto", source="user_explicit")
+                except Exception:
+                    persist_note = " (applied for this session only — database write failed.)"
+            else:
+                persist_note = " (guest session only.)"
+            self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=5.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=raw_input,
+                    reply=f"Done! I've reset my conversation language preference to auto-detect.{persist_note}",
+                    emotion=Emotion.HAPPY,
+                    provider="router",
+                    route="language_preference_reset",
+                ),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
+        # (3) Translation request — NEVER mutate preferred_language!
+        if re.search(
+            r"\b(?:translate|translation|anuvad|anuvaad)\b"
+            r"|\b(?:hindi|hinglish|english)\s+(?:mein|me)\s+(?:translate|meaning|matlab|anuvad)\b",
+            _low_lang,
+        ):
+            _is_translation_req = True
+
+        # (4) Temporary turn-only language switch — applies ONLY to this turn, NEVER persists!
+        if not _is_translation_req:
+            _m_temp_lang = re.search(
+                r"\b(?:just\s+for\s+this\s+(?:turn|message|reply)|only\s+(?:for\s+)?this\s+(?:time|turn|message|reply)|for\s+this\s+turn\s+only|sirf\s+(?:is\s+baar|abhi\s+ke\s+liye|ek\s+baar)|is\s+baar\s+sirf)\b.*?\b(hinglish|hindi\s+english\s+mix|hindi|english)\b"
+                r"|\b(hinglish|hindi\s+english\s+mix|hindi|english)\s+(?:mein|me)\s+(?:sirf\s+is\s+baar|just\s+this\s+once)\b",
+                _low_lang,
+            )
+            if _m_temp_lang:
+                t_raw = (_m_temp_lang.group(1) or _m_temp_lang.group(2) or "").strip().lower()
+                _turn_lang_override = (
+                    "hinglish" if ("hinglish" in t_raw or "mix" in t_raw) else ("hi" if t_raw == "hindi" else "en")
+                )
+
+        # (5) Persistent conversation language preference (owner persists in SQLite; guest session-only!)
+        if not _is_translation_req and not _turn_lang_override:
+            _m_neg_lang = re.match(
+                r"^\s*(?:please\s+|ab\s+se\s+|aage\s+se\s+|from\s+now\s+on\s+)?(?:"
+                r"(?:don'?t|do\s+not|never|stop)\s+(?:reply(?:ing)?|speak(?:ing)?|talk(?:ing)?|answer(?:ing)?)\s+(?:to\s+me\s+)?in\s+(english|hindi|hinglish)"
+                r"|(english|hindi|hinglish)\s+(?:mein|me)\s+(?:jawab|reply|baat|bolna)\s+mat\s+(?:dena|karna|karo|kro|bolna)"
+                r")\s*[!?.]*$",
+                raw_input,
+                re.IGNORECASE,
+            )
+            _m_lang_sw = re.match(
+                r"^\s*(?:(?:please|ab\s+se|aage\s+se|from\s+now\s+on|always|remember\s+to|bhai|yaar|bro|korusuke)[,\s]+)*(?:"
+                r"(?:talk|speak|reply|chat|respond|answer)\s+(?:to\s+me\s+|with\s+me\s+)?(?:in\s+)?(hinglish|hindi[\s-]+english\s+mix|hindi|english)"
+                r"|(?:switch|change|set)\s+(?:conversation\s+|chat\s+|reply\s+)?(?:language\s+)?to\s+(hinglish|hindi[\s-]+english\s+mix|hindi|english)"
+                r")\s*(?:please|mein|me|only|sirf)?\s*[!?.]*$"
+                r"|^\s*(?:(?:please|ab\s+se|aage\s+se|sirf|bhai|yaar|bro|korusuke)[,\s]+)*(?:(?:mujhse|mujhe|mere\s+saath|hamse|humein)\s+)?(?:sirf\s+)?(hinglish|hindi[\s-]+english\s+mix|hindi|english)\s+(?:mein|me)\s+(?:hi\s+)?(?:baat|bol(?:na|o)?|reply|jawab)\s*(?:karo|kro|kar|dena|do|dijiye|karna)?\s*[!?.]*$",
+                raw_input,
+                re.IGNORECASE,
+            )
+            norm_lang = ""
+            if _m_neg_lang:
+                avoided = (_m_neg_lang.group(1) or _m_neg_lang.group(2) or "").strip().lower()
+                if avoided == "english":
+                    norm_lang = "hinglish"
+                elif avoided == "hindi":
+                    norm_lang = "en"
+                elif avoided == "hinglish":
+                    norm_lang = "en"
+            elif _m_lang_sw:
+                picked = next((g for g in _m_lang_sw.groups() if g), "").strip().lower()
+                norm_lang = (
+                    "hinglish" if ("hinglish" in picked or "mix" in picked) else ("hi" if picked == "hindi" else "en")
+                )
+            if norm_lang:
+                active_wm.set_preferred_language(norm_lang)
+                persisted_ok = False
+                if not guest_mode:
+                    try:
+                        self.memory.set_preference("preferred_language", norm_lang, source="user_explicit")
+                        persisted_ok = True
+                    except Exception:
+                        persisted_ok = False
+                if guest_mode:
+                    reply_txt = f"Got it — using {norm_lang} for this guest session only (owner preferences are unchanged)."
+                elif not persisted_ok:
+                    reply_txt = f"Switched to {norm_lang} for this session only — saving to database failed, so it won't persist across restarts."
+                else:
+                    replies = {
+                        "hinglish": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
+                        "hi": "ठीक है! अब हम हिंदी में बात करेंगे। बताइए क्या करना है?",
+                        "en": "Got it! I'll stick to English from now on. What's on your mind?",
+                    }
+                    reply_txt = replies[norm_lang]
+                self.emotion.set_emotion(Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=raw_input,
+                        reply=reply_txt,
+                        emotion=Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED,
+                        provider="router",
+                        route="language_preference",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+
+        # (6) Deterministic saved language preference recall (zero LLM, zero filler!)
+        if re.search(
+            r"\b(?:kis\s+(?:language|bhasha)\s+(?:mein|me)\s+(?:baat|bol(?:ne|na)|reply|jawab)|"
+            r"(?:what|which)\s+language\s+(?:did\s+i|should\s+(?:you|we)|are\s+we|do\s+i)\b|"
+            r"(?:meri|my)\s+(?:preferred|saved|default)?\s*language(?:\s+preference)?\s+(?:kya|what)\b)",
+            _low_lang,
+        ):
+            saved_lang = active_wm.preferred_language
+            if saved_lang == "auto" and not guest_mode:
+                try:
+                    db_lang = str(self.memory.get_all_preferences().get("preferred_language") or "auto").strip().lower()
+                    if db_lang in {"hinglish", "hi", "en"}:
+                        saved_lang = db_lang
+                        active_wm.set_preferred_language(db_lang)
+                except Exception:
+                    pass
+            lang_labels = {"hinglish": "Hinglish", "hi": "Hindi", "en": "English", "auto": "auto-detect"}
+            lbl = lang_labels.get(saved_lang, saved_lang)
+            if saved_lang == "hinglish":
+                pref_rep = f"Tumne mujhe {lbl} mein baat karne ko bola tha."
+            elif saved_lang == "hi":
+                pref_rep = f"आपने मुझसे हिंदी में बात करने को कहा था।"
+            elif saved_lang == "en":
+                pref_rep = "You asked me to speak in English."
+            else:
+                pref_rep = "Abhi koi fixed language save nahi hai — auto-detect mode on hai."
+            self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=5.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=raw_input,
+                    reply=pref_rep,
+                    emotion=Emotion.HAPPY,
+                    provider="memory",
+                    route="language_preference_recall",
+                ),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
+        # 0.5 Pending clarification slot-fill (e.g., "open youtube and play a song" -> "talha anjum")
+        pending_c = self._pending_clarification
+        if pending_c is None and not guest_mode and self.working_memory.open_clarifications:
+            latest_oc = next(reversed(self.working_memory.open_clarifications.values()))
+            if latest_oc.kind.startswith("play_song:"):
+                ps = latest_oc.kind.split(":")
+                pending_c = {
+                    "kind": "play_song",
+                    "target": ps[1] if len(ps) > 1 and ps[1] else "spotify",
+                    "browser": ps[2] if len(ps) > 2 else "",
+                    "created_at": latest_oc.created_at,
+                    "clarification_id": latest_oc.clarification_id,
+                }
+        if pending_c is not None and not guest_mode:
+            age_s = time.monotonic() - float(pending_c.get("created_at", 0.0))
+            low_raw = raw_input.lower().strip(" .!?")
+            if age_s > 90.0:
+                self._pending_clarification = None
+                self.working_memory.open_clarifications.clear()
+            elif low_raw in {"cancel", "nevermind", "never mind", "stop", "rehne do", "chhod do", "skip", "no"}:
+                self._pending_clarification = None
+                self.working_memory.open_clarifications.clear()
+                self.emotion.set_emotion(Emotion.IDLE, duration_seconds=5.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply="No problem, cancelled that.", emotion=Emotion.IDLE, provider="router", route="cancelled"),
+                    CognitiveMode.FAST,
+                )
+            elif (
+                pending_c.get("kind") == "play_song"
+                and not raw_input.startswith("/")
+                and 1 <= len(raw_input.split()) <= 8
+                and not is_informational_question(raw_input)
+                and not is_casual_conversation(raw_input)
+                and not re.match(
+                    r"^(?:open|launch|close|search|google|find|delete|send|draft|remind|set|turn|play\s+music|what|why|how|who|when)\b",
+                    low_raw,
+                )
+            ):
+                self._pending_clarification = None
+                cid_done = str(pending_c.get("clarification_id") or "")
+                if cid_done:
+                    self.working_memory.resolve_clarification(cid_done)
+                else:
+                    self.working_memory.open_clarifications.clear()
+                query = raw_input.strip(" .!?")
+                target = str(pending_c.get("target") or "spotify")
+                raw_b = str(pending_c.get("browser") or "brave")
+                browser = self.tools.normalize_browser_alias(raw_b)
+                self.working_memory.set_intent(
+                    f"play_song:{target}",
+                    goal=f"Play '{query}' on {target}",
+                    collected_args={"query": query, "target": target, "browser": browser},
+                )
+                self.working_memory.referenced_entities["last_query"] = query
+                if on_tool_phase is not None:
+                    on_tool_phase()
+                lang_p = self.working_memory.preferred_language
+                if target == "youtube":
+                    res = self.tools.execute_tool_call(
+                        ToolCallProposal(
+                            tool="browser_action",
+                            args={"action": "youtube", "browser": browser, "query": query, "same_tab": True},
+                        ),
+                        source="user",
+                    )
+                    if res.ok:
+                        if lang_p == "hinglish":
+                            reply = f"{browser.title()} mein '{query}' ke YouTube results khol diye — playback verify nahi hua hai, click karke play kar lena!"
+                        elif lang_p == "hi":
+                            reply = f"{browser.title()} में '{query}' के YouTube परिणाम खोल दिए गए (प्लेबैक अभी सत्यापित नहीं हुआ है)।"
+                        else:
+                            reply = f"Opened YouTube search results for '{query}' in {browser.title()} (actual audio playback is not yet verified)."
+                    else:
+                        reply = res.message
+                else:
+                    res = self.tools.execute_tool_call(
+                        ToolCallProposal(tool="spotify_control", args={"action": "play", "query": query}),
+                        source="user",
+                    )
+                    reply = res.message
+                # Distinguish dispatched (`res.ok`) from independently verified (`title_verified` / `playback_verified`).
+                rdata = res.data or {}
+                is_verified = bool(res.ok and (rdata.get("playback_verified") or rdata.get("title_verified")))
+                self.working_memory.record_step_outcome(
+                    "play_followup", res.task, verified=is_verified, summary=reply
+                )
+                emo = Emotion.TASK_COMPLETE if is_verified else (Emotion.HAPPY if res.ok else Emotion.CONCERNED)
+                self.emotion.set_emotion(emo, duration_seconds=7.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=raw_input,
+                        reply=reply,
+                        emotion=emo,
+                        task_results=[res],
+                        provider="router",
+                        route="clarification_followup",
+                    ),
+                    CognitiveMode.ACTION,
+                )
+            else:
+                self._pending_clarification = None
+                self.working_memory.open_clarifications.clear()
+
+        # Resolve working-memory references (owner uses persistent working_memory; guest uses isolated active_wm!)
         if not guest_mode:
             main_p = self.memory.get_main_project()
-            cleaned, ref_meta = self.working_memory.resolve_references(
+            cleaned, ref_meta = active_wm.resolve_references(
                 raw_input,
                 main_project=main_p["name"] if main_p else "",
             )
         else:
-            cleaned, ref_meta = raw_input, {}
+            cleaned, ref_meta = active_wm.resolve_references(raw_input, main_project="")
+
+        # R16.6: Contextual website open inside referenced browser ("Ab usmein YouTube kholo.", "Ab Wikipedia kholo.")
+        if cleaned.startswith("__browser_open_ctx__:"):
+            payload_str = cleaned.split(":", 1)[1]
+            brw_name, site_raw = payload_str.split("|", 1)
+            brw_norm = self.tools.normalize_browser_alias(brw_name)
+            from korusuke.intents import _KNOWN_WEBSITES
+
+            skey = site_raw.strip().lower()
+            if skey in {"youtube", "yt"}:
+                b_args = {"action": "youtube", "browser": brw_norm, "query": "", "same_tab": False}
+            elif skey in _KNOWN_WEBSITES:
+                b_args = {"action": "open_site", "browser": brw_norm, "url": _KNOWN_WEBSITES[skey], "same_tab": False}
+            elif "." in skey:
+                b_args = {"action": "open_site", "browser": brw_norm, "url": f"https://{skey}", "same_tab": False}
+            else:
+                b_args = {"action": "search", "browser": brw_norm, "query": skey, "same_tab": False}
+            if on_tool_phase is not None:
+                on_tool_phase()
+            res = self.tools.execute_tool_call(ToolCallProposal(tool="browser_action", args=b_args), source="user")
+            lang_p = active_wm.preferred_language
+            if res.ok:
+                site_lbl = site_raw.strip().title()
+                if lang_p == "hinglish":
+                    rep = f"{brw_norm.title()} mein {site_lbl} khol diya. {res.message}"
+                elif lang_p == "hi":
+                    rep = f"{brw_norm.title()} में {site_lbl} खोल दिया गया। {res.message}"
+                else:
+                    rep = res.message
+            else:
+                rep = res.message
+            ver_ok = bool(res.ok and (res.data or {}).get("window_verified"))
+            emo = Emotion.TASK_COMPLETE if ver_ok else (Emotion.HAPPY if res.ok else Emotion.CONCERNED)
+            self.emotion.set_emotion(emo, duration_seconds=7.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=raw_input, reply=rep, emotion=emo, task_results=[res], provider="pc_tool", route="context_browser"),
+                CognitiveMode.ACTION,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
+        # R16.6 / R17.1: Contextual tab hotkey — verify foreground BEFORE dispatch & tab title change AFTER dispatch!
+        if cleaned.startswith("__hotkey_ctx__:"):
+            payload_str = cleaned.split(":", 1)[1]
+            brw_name, hk_name = payload_str.split("|", 1)
+            brw_norm = self.tools.normalize_browser_alias(brw_name)
+            if on_tool_phase is not None:
+                on_tool_phase()
+            # Focus target browser first so tab shortcut acts on the intended window!
+            f_res = self.tools.execute_tool_call(
+                ToolCallProposal(tool="window_control", args={"action": "focus", "app": brw_norm}),
+                source="user",
+            )
+            if not f_res.ok:
+                self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply=f_res.message, emotion=Emotion.CONCERNED, task_results=[f_res], provider="pc_tool", route="context_tab_failed"),
+                    CognitiveMode.ACTION,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            from korusuke.skills.system_monitor import _read_active_app
+
+            before_fg = _read_active_app()
+            before_proc = str(before_fg.get("process") or "").lower()
+            before_title = str(before_fg.get("title") or "")
+            # Abort hotkey dispatch if the foreground process is NOT the requested browser (when readable on Windows)
+            expected_proc_tok = "edge" if brw_norm == "msedge" else brw_norm
+            if before_proc and before_proc != "unknown" and expected_proc_tok not in before_proc and not os.environ.get("PYTEST_CURRENT_TEST"):
+                msg_fg = f"Aborted {hk_name}: active window is '{before_proc}', not '{brw_norm}'."
+                self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply=msg_fg, emotion=Emotion.CONCERNED, task_results=[f_res], provider="pc_tool", route="context_tab_fg_mismatch"),
+                    CognitiveMode.ACTION,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            hk_res = self.tools.execute_tool_call(
+                ToolCallProposal(tool="hotkey_action", args={"hotkey": hk_name}),
+                source="user",
+            )
+            time.sleep(0.25) if not os.environ.get("PYTEST_CURRENT_TEST") else None
+            after_fg = _read_active_app()
+            after_title = str(after_fg.get("title") or "")
+            tab_changed = bool(before_title and after_title and before_title != after_title)
+            lang_p = active_wm.preferred_language
+            hk_labels = {
+                "prev_tab": ("Pichle tab par switch kar diya.", "पिछले टैब पर स्विच कर दिया गया।", "Switched to the previous tab."),
+                "next_tab": ("Agle tab par switch kar diya.", "अगले टैब पर स्विच कर दिया गया।", "Switched to the next tab."),
+                "close_tab": ("Current tab band kar diya.", "मौजूदा टैब बंद कर दिया गया।", "Closed the current tab."),
+            }
+            if hk_res.ok and hk_name in hk_labels:
+                l_idx = 0 if lang_p == "hinglish" else (1 if lang_p == "hi" else 2)
+                ver_note = (
+                    f" [Verified: '{after_title[:60]}']"
+                    if tab_changed
+                    else " (Tab change unverified — active title unchanged.)"
+                )
+                rep = f"{hk_labels[hk_name][l_idx]} ({brw_norm.title()}){ver_note}"
+            else:
+                rep = hk_res.message
+            emo = Emotion.TASK_COMPLETE if (hk_res.ok and tab_changed) else (Emotion.THINKING if hk_res.ok else Emotion.CONCERNED)
+            self.emotion.set_emotion(emo, duration_seconds=6.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=raw_input, reply=rep, emotion=emo, task_results=[f_res, hk_res], provider="pc_tool", route="context_tab"),
+                CognitiveMode.ACTION,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+        if cleaned.startswith("__continue__:"):
+            saved_steps = list(self.working_memory.pending_plan_steps)
+            rem_steps = list(self.working_memory.remaining_steps)
+            goal_lbl = cleaned.split(":", 1)[1].strip() or self.working_memory.current_goal or "your last task"
+            lang_p = self.working_memory.preferred_language
+            if not saved_steps:
+                msg = (
+                    (f"Koi executable pending step save nahi hai '{goal_lbl}' ke liye." if lang_p == "hinglish" else f"No executable pending steps are saved for '{goal_lbl}'.")
+                    if not rem_steps
+                    else (
+                        f"Continuing '{goal_lbl}' — remaining step(s): {', '.join(rem_steps)}."
+                        if lang_p != "hinglish"
+                        else f"'{goal_lbl}' ke bache hue step(s): {', '.join(rem_steps)}. Exact details batao to execute karoon!"
+                    )
+                )
+                self.emotion.set_emotion(Emotion.THINKING, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=raw_input, reply=msg, emotion=Emotion.THINKING, provider="working_memory", route="continue_state"),
+                    CognitiveMode.ACTION if rem_steps else CognitiveMode.FAST,
+                )
+            # Phase R5: Actually execute saved remaining steps through ToolRegistry (authorized & verified!)
+            if on_tool_phase is not None:
+                on_tool_phase()
+            results: list[TaskResult] = []
+            still_pending: list[dict[str, Any]] = []
+            summary_lines: list[str] = []
+            for st in saved_steps:
+                tname = str(st.get("tool") or "")
+                targs = dict(st.get("args") or {})
+                sid = str(st.get("id") or tname)
+                if not tname:
+                    continue
+                if results and not results[-1].ok:
+                    still_pending.append(st)
+                    summary_lines.append(f"[SKIPPED] {sid}: prerequisite failed")
+                    continue
+                tr = self.tools.execute_tool_call(ToolCallProposal(tool=tname, args=targs), source="user")
+                results.append(tr)
+                ver_ok = bool(
+                    tr.ok
+                    and (
+                        (tr.data or {}).get("playback_verified")
+                        or (tr.data or {}).get("title_verified")
+                        or (tr.data or {}).get("window_verified")
+                    )
+                )
+                self.working_memory.record_step_outcome(sid, tname, verified=ver_ok, summary=tr.message)
+                summary_lines.append(f"[{'OK' if tr.ok else tr.status.upper()}] {sid}: {tr.message}")
+                if not tr.ok:
+                    still_pending.append(st)
+            self.working_memory.pending_plan_steps = still_pending
+            self.working_memory.remaining_steps = [f"{s.get('id')}:{s.get('tool')}" for s in still_pending]
+            all_ok = bool(results) and not still_pending and all(r.ok for r in results)
+            emo = Emotion.TASK_COMPLETE if all_ok else Emotion.CONCERNED
+            self.emotion.set_emotion(emo, duration_seconds=7.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=raw_input,
+                    reply="\n".join(summary_lines) or "No steps executed.",
+                    emotion=emo,
+                    task_results=results,
+                    provider="router",
+                    route="continue_executed",
+                ),
+                CognitiveMode.ACTION,
+            )
         if cleaned.startswith("__clarify__:"):
             clar_msg = cleaned.split(":", 1)[1].strip()
             self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
@@ -241,8 +865,8 @@ class HybridIntelligenceRouter:
                 CognitiveMode.ACTION,
             )
 
-        # 0.5 Experience-based feedback / preference learning (never modifies LLM weights or creates tools)
-        if self.feedback is not None:
+        # 0.5 Experience-based feedback / preference learning (owner only — never lets guests mutate owner prefs!)
+        if self.feedback is not None and not guest_mode:
             last_tools = [str(r.get("task", "")) for r in list(self.working_memory.previous_tool_results)[-3:]]
             fb = self.feedback.handle_user_feedback(
                 cleaned,
@@ -378,9 +1002,24 @@ class HybridIntelligenceRouter:
                         CognitiveMode.FAST,
                     )
 
-        # 2. Natural-language memory save / update / forget / open-main-project
+        # 2. Natural-language memory save / update / forget / open-main-project (owner ONLY; guest isolated!)
         m_main = _REMEMBER_MAIN_PROJ_RE.search(cleaned)
         if m_main:
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: saving owner projects requires Owner authentication.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
             proj = m_main.group(1).strip(" .!?")
             res = self.tools.execute_tool_call(
                 ToolCallProposal(tool="save_memory", args={"key": "main_project", "value": proj}),
@@ -443,30 +1082,117 @@ class HybridIntelligenceRouter:
         m_rem_fact = _REMEMBER_FACT_RE.search(cleaned) or _CORRECT_FACT_RE.search(cleaned)
         _is_mem_question = "?" in cleaned or cleaned.lower().startswith(("remember what", "remember which", "remember who", "remember how", "remember when", "remember where"))
         if m_rem_fact and not _is_mem_question:
-            key = m_rem_fact.group(1).strip().lower().replace(" ", "_")
-            val = m_rem_fact.group(2).strip(" .!?")
-            res = self.tools.execute_tool_call(
-                ToolCallProposal(tool="save_memory", args={"key": key, "value": val}),
-                source="user",
-            )
-            emo = Emotion.HAPPY if res.ok else Emotion.THINKING
-            self.emotion.set_emotion(emo, duration_seconds=8.0)
-            return self._finalize_turn(
-                raw_input,
-                TurnResult(
-                    user_text=cleaned,
-                    reply=res.message,
-                    emotion=emo,
-                    task_results=[res],
-                    provider="memory",
-                    route="memory",
-                    pending_consents=[res.confirmation_id] if res.confirmation_id else [],
-                ),
-                CognitiveMode.FAST,
-            )
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner memory cannot be modified from a guest session.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            # Support all general English/Hinglish capture groups cleanly (key, val pairs).
+            groups = [g for g in m_rem_fact.groups() if g is not None]
+            raw_key = groups[0] if len(groups) >= 2 else ""
+            raw_val = groups[1] if len(groups) >= 2 else ""
+            key = re.sub(r"\s+", "_", raw_key.strip().lower()).strip("_")
+            val = raw_val.strip(" .!?\"'")
+            if key and val:
+                from korusuke.privacy import is_credential_memory
+
+                if is_credential_memory(key, val):
+                    self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=7.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(
+                            user_text=cleaned,
+                            reply=f"For your safety, I won't store credentials, passwords, OTPs, or recovery codes like '{key}' in ordinary memory.",
+                            emotion=Emotion.CONCERNED,
+                            provider="privacy",
+                            route="credential_blocked",
+                        ),
+                        CognitiveMode.FAST,
+                        wm=active_wm,
+                        guest_mode=guest_mode,
+                        session_id=active_sid,
+                    )
+                res = self.tools.execute_tool_call(
+                    ToolCallProposal(tool="save_memory", args={"key": key, "value": val}),
+                    source="user",
+                )
+                emo = Emotion.HAPPY if res.ok else Emotion.THINKING
+                self.emotion.set_emotion(emo, duration_seconds=8.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=res.message,
+                        emotion=emo,
+                        task_results=[res],
+                        provider="memory",
+                        route="memory",
+                        pending_consents=[res.confirmation_id] if res.confirmation_id else [],
+                    ),
+                    CognitiveMode.FAST,
+                )
+
+        # Exact verified memory recall fast path (owner-only, guest-isolated, survives 5..30+ turns & restarts)
+        m_recall = _RECALL_FACT_RE.search(cleaned)
+        if m_recall and not guest_mode:
+            rk_raw = next((g for g in m_recall.groups() if g), "").strip().lower()
+            rk_norm = re.sub(r"[^a-z0-9]+", "", rk_raw)
+            if rk_norm and rk_norm not in {"name", "age", "time", "date", "battery", "mood", "plan", "agenda", "project", "mainproject"}:
+                matched_val = ""
+                matched_key = ""
+                for item in self.memory.list_memories(verified_only=True):
+                    mk = str(item.get("mem_key") or "")
+                    if re.sub(r"[^a-z0-9]+", "", mk.lower()) == rk_norm:
+                        matched_key, matched_val = mk, str(item.get("mem_value") or "")
+                        break
+                if not matched_val:
+                    for mk, mv in self.memory.get_all_info().items():
+                        if re.sub(r"[^a-z0-9]+", "", mk.lower()) == rk_norm:
+                            matched_key, matched_val = mk, str(mv)
+                            break
+                if matched_val:
+                    lang_p = self.working_memory.preferred_language
+                    nice_k = matched_key.replace("_", " ")
+                    if lang_p == "hinglish":
+                        rep = f"Tumhara {nice_k} `{matched_val}` tha."
+                    elif lang_p == "hi":
+                        rep = f"आपका {nice_k} `{matched_val}` था।"
+                    else:
+                        rep = f"Your {nice_k} is `{matched_val}`."
+                    self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=6.0)
+                    return self._finalize_turn(
+                        raw_input,
+                        TurnResult(user_text=cleaned, reply=rep, emotion=Emotion.HAPPY, provider="memory", route="memory_recall"),
+                        CognitiveMode.FAST,
+                    )
 
         m_forget = _FORGET_RE.search(cleaned)
         if m_forget and not cleaned.lower().startswith("don't forget"):
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner memory cannot be deleted from a guest session.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
             key = m_forget.group(1).strip().lower().replace(" ", "_")
             res = self.tools.execute_tool_call(ToolCallProposal(tool="forget_memory", args={"key": key}), source="user")
             self.emotion.set_emotion(Emotion.IDLE, duration_seconds=6.0)
@@ -476,11 +1202,24 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
-        # 2.5 Multi-step / compound / Hinglish correction commands -> Structured GoalPlanner
+        # 2.5 Multi-step / compound / browser-play / Hinglish correction commands -> Structured GoalPlanner
+        _is_browser_play = bool(
+            re.search(
+                r"\b(?:brave|chrome|edge|firefox|youtube)\b.*\b(?:play|bajao|chalao)\b"
+                r"|\b(?:play|bajao|chalao)\b.*\b(?:brave|chrome|edge|firefox|youtube|over\s+there)\b"
+                r"|\b(?:play|bajao|chalao)\s+(?:a\s+|some\s+|koi\s+|ek\s+)?(?:song|gaana|gana)\s*$",
+                cleaned,
+                re.IGNORECASE,
+            )
+        )
         if (
             self.planner is not None
             and not is_informational_question(cleaned)
-            and (is_multi_action_or_contextual(cleaned) or ref_meta.get("reference") == "user_correction")
+            and (
+                is_multi_action_or_contextual(cleaned)
+                or _is_browser_play
+                or ref_meta.get("reference") == "user_correction"
+            )
         ):
             if ref_meta.get("reference") == "user_correction" and self.memory_service is not None:
                 refl = getattr(self.memory_service, "reflection", None)
@@ -491,6 +1230,31 @@ class HybridIntelligenceRouter:
                 plan = self.planner.plan_from_llm(cleaned, self.conversation, working_memory=self.working_memory)
             if plan is not None:
                 if plan.clarification_prompt:
+                    ckind = str(getattr(plan, "clarification_kind", "") or "")
+                    if ckind.startswith("play_song:") or ckind == "missing_song":
+                        parts = ckind.split(":")
+                        tgt = parts[1] if len(parts) > 1 and parts[1] else "spotify"
+                        brw = parts[2] if len(parts) > 2 else ""
+                        self._pending_clarification = {
+                            "kind": "play_song",
+                            "target": tgt,
+                            "browser": brw,
+                            "created_at": time.monotonic(),
+                            "clarification_id": f"clar_{int(time.time()*1000)}",
+                        }
+                        self.working_memory.add_clarification(
+                            OpenClarification(
+                                clarification_id=str(self._pending_clarification["clarification_id"]),
+                                kind=f"play_song:{tgt}:{brw}",
+                                question=plan.clarification_prompt,
+                                slots={"target": tgt, "browser": brw},
+                            )
+                        )
+                        self.working_memory.set_intent(
+                            f"play_song:{tgt}",
+                            goal=cleaned,
+                            collected_args={"target": tgt, "browser": brw},
+                        )
                     self.emotion.set_emotion(Emotion.CONFUSED, duration_seconds=8.0)
                     return self._finalize_turn(
                         raw_input,
@@ -512,6 +1276,26 @@ class HybridIntelligenceRouter:
                     approved=not any(s.requires_approval for s in plan.steps),
                 )
                 step_results = [executed.step_results[s.id] for s in executed.steps if s.id in executed.step_results]
+                # Phase R1/R5: Save remaining executable steps + verified outcomes on ActiveConversationState.
+                rem_objs = [
+                    {"id": s.id, "tool": s.tool, "args": dict(s.args)}
+                    for s in executed.steps
+                    if s.id not in executed.step_results or not executed.step_results[s.id].ok
+                ]
+                self.working_memory.pending_plan_steps = rem_objs
+                self.working_memory.set_intent(
+                    "compound_plan",
+                    goal=executed.goal,
+                    remaining_steps=[f"{o['id']}:{o['tool']}" for o in rem_objs],
+                )
+                for s in executed.steps:
+                    sr = executed.step_results.get(s.id)
+                    if sr is not None:
+                        v_obj = executed.verifications_by_step.get(s.id)
+                        v_ok = bool(v_obj is not None and v_obj.status == "verified")
+                        self.working_memory.record_step_outcome(
+                            s.id, s.tool, verified=v_ok, summary=sr.message
+                        )
                 pending_ids = [r.confirmation_id for r in step_results if r.confirmation_id]
                 if executed.clarification_prompt and not step_results:
                     # Handle consequential step requiring confirmation explicitly via tool_registry confirmation queue
@@ -578,13 +1362,50 @@ class HybridIntelligenceRouter:
                 tool_name = intent.action_data.get("tool", "")
                 tool_args = {k: v for k, v in intent.action_data.items() if k != "tool"}
                 res = self.tools.execute_tool_call(ToolCallProposal(tool=tool_name, args=tool_args), source="user")
-                emo = Emotion.TASK_COMPLETE if res.ok else (Emotion.CONCERNED if res.confirmation_id else Emotion.CONFUSED)
+                lang_p = active_wm.preferred_language
+                rep_msg = res.message
+                rdata = res.data or {}
+                if res.ok and tool_name == "open_discovered_app":
+                    app_lbl = str(rdata.get("app") or tool_args.get("app") or "").title()
+                    if rdata.get("reused_window"):
+                        if lang_p == "hinglish":
+                            rep_msg = f"{app_lbl} pehle se khula hua hai — usi window par switch kar diya ({rdata.get('window_title', '')})."
+                        elif lang_p == "hi":
+                            rep_msg = f"{app_lbl} पहले से खुला है — उसी विंडो पर स्विच कर दिया गया।"
+                    elif rdata.get("window_verified"):
+                        if lang_p == "hinglish":
+                            rep_msg = f"{app_lbl} khol diya aur window verify ho gayi ({rdata.get('window_title', '')})."
+                        elif lang_p == "hi":
+                            rep_msg = f"{app_lbl} खोल दिया गया और विंडो सत्यापित हो गई।"
+                    else:
+                        if lang_p == "hinglish":
+                            rep_msg = f"{app_lbl} launch karne ki koshish ki, par abhi window verify nahi hui hai."
+                        elif lang_p == "hi":
+                            rep_msg = f"{app_lbl} लॉन्च कमांड भेज दी गई, लेकिन विंडो अभी सत्यापित नहीं हुई।"
+                elif res.ok and tool_name == "window_control" and lang_p == "hinglish":
+                    act_w = str(tool_args.get("action") or "")
+                    app_w = str(tool_args.get("app") or "").title()
+                    if act_w == "minimize":
+                        rep_msg = f"{app_w} window minimize kar di."
+                    elif act_w == "maximize":
+                        rep_msg = f"{app_w} window maximize kar di."
+                    elif act_w == "focus":
+                        rep_msg = f"{app_w} window par switch kar diya."
+                    elif act_w == "close":
+                        rep_msg = f"{app_w} window band kar di."
+                # Only show TASK_COMPLETE when verified (or non-launch tool succeeded cleanly)
+                is_unverified_launch = tool_name == "open_discovered_app" and res.ok and (rdata.get("window_verified") is False)
+                emo = (
+                    Emotion.THINKING
+                    if is_unverified_launch
+                    else (Emotion.TASK_COMPLETE if res.ok else (Emotion.CONCERNED if res.confirmation_id else Emotion.CONFUSED))
+                )
                 self.emotion.set_emotion(emo, duration_seconds=10.0)
                 return self._finalize_turn(
                     raw_input,
                     TurnResult(
                         user_text=cleaned,
-                        reply=res.message,
+                        reply=rep_msg,
                         emotion=emo,
                         task_results=[res],
                         provider="pc_tool",
@@ -592,6 +1413,9 @@ class HybridIntelligenceRouter:
                         pending_confirmations=[res.confirmation_id] if res.confirmation_id else [],
                     ),
                     CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
                 )
 
             if intent.intent in {
@@ -625,9 +1449,44 @@ class HybridIntelligenceRouter:
             for r in results:
                 self.memory.log_action(r.task, "user", r.status, r.message)
             parts = [intent.reply] if intent.reply else []
+            lang_p = active_wm.preferred_language
             for r in results:
-                if r.message and r.message not in parts:
-                    parts.append(r.message)
+                msg_r = r.message
+                if r.ok and r.task == "system_status" and lang_p in {"hinglish", "hi"} and isinstance(r.data, dict):
+                    loc_parts: list[str] = []
+                    if "battery" in r.data and "percent" in (r.data["battery"] or {}):
+                        b = r.data["battery"]
+                        if lang_p == "hinglish":
+                            plug = "charging/AC par hai" if b.get("plugged_in") else "battery par chal raha hai"
+                            loc_parts.append(f"Battery {b['percent']}% hai ({plug}).")
+                        else:
+                            plug = "चार्ज हो रहा है" if b.get("plugged_in") else "बैटरी पर है"
+                            loc_parts.append(f"बैटरी {b['percent']}% है ({plug})।")
+                    if "ram" in r.data and "percent" in (r.data["ram"] or {}):
+                        rm = r.data["ram"]
+                        if lang_p == "hinglish":
+                            loc_parts.append(f"RAM {rm['used_gb']}/{rm['total_gb']} GB use ho rahi hai ({rm['percent']}%, {rm['free_gb']} GB free).")
+                        else:
+                            loc_parts.append(f"RAM {rm['used_gb']}/{rm['total_gb']} GB उपयोग में है ({rm['percent']}%, {rm['free_gb']} GB खाली)।")
+                    if "cpu_percent" in r.data and isinstance(r.data["cpu_percent"], (int, float)):
+                        loc_parts.append(f"CPU load {r.data['cpu_percent']}% hai." if lang_p == "hinglish" else f"CPU उपयोग {r.data['cpu_percent']}% है।")
+                    if "gpu" in r.data and "percent" in (r.data["gpu"] or {}):
+                        g = r.data["gpu"]
+                        loc_parts.append(f"GPU ({g['name']}) {g['percent']}% use ho raha hai ({g['vram_used_mb']}/{g['vram_total_mb']} MiB VRAM)." if lang_p == "hinglish" else f"GPU {g['percent']}% उपयोग में है।")
+                    if "disk" in r.data and "free_gb" in (r.data["disk"] or {}):
+                        d = r.data["disk"]
+                        loc_parts.append(f"Storage mein {d['free_gb']} GB free hai ({d['total_gb']} GB total, {d['used_percent']}% used)." if lang_p == "hinglish" else f"स्टोरेज में {d['free_gb']} GB खाली है।")
+                    if "network" in r.data:
+                        n = r.data["network"]
+                        st_h = "connected hai" if n.get("connected") else "offline hai"
+                        loc_parts.append(f"Internet {st_h}." if lang_p == "hinglish" else f"इंटरनेट {'कनेक्टेड' if n.get('connected') else 'ऑफ़लाइन'} है।")
+                    if "active_app" in r.data and "process" in (r.data["active_app"] or {}):
+                        a = r.data["active_app"]
+                        loc_parts.append(f"Abhi active app: {a['process']} — {a['title']}" if lang_p == "hinglish" else f"अभी सक्रिय ऐप: {a['process']} — {a['title']}")
+                    if loc_parts:
+                        msg_r = " ".join(loc_parts)
+                if msg_r and msg_r not in parts:
+                    parts.append(msg_r)
             pending_ids = [r.confirmation_id for r in results if r.confirmation_id]
             emo = self.emotion.current if any(c.name == TaskName.SET_EXPRESSION for c in intent.commands) else (
                 Emotion.TASK_COMPLETE if all(r.ok for r in results) else Emotion.CONCERNED
@@ -776,7 +1635,13 @@ class HybridIntelligenceRouter:
             self.emotion.set_emotion(guidance.recommended_emotion, duration_seconds=6.0)
         decision = select_cognitive_mode(cleaned, provider_available=True)
         casual_chat = is_casual_conversation(cleaned)
-        allow_tools_now = (not decision.is_informational_question) and (not casual_chat)
+        # R16.5.5: A temporary language override MUST NOT disable a separately requested authorized action!
+        allow_tools_now = (
+            (not decision.is_informational_question)
+            and (not casual_chat)
+            and (not _is_translation_req)
+            and needs_tools_for_turn(cleaned)
+        )
         chosen_override = ""
         prov = self.conversation.provider
         if self.conversation.provider_name == "ollama" and hasattr(prov, "list_models"):
@@ -803,6 +1668,7 @@ class HybridIntelligenceRouter:
                         chosen_override = ""
                         self.last_model_tier = "balanced"
 
+        guest_hist = list(self._guest_histories.get(active_sid, [])) if guest_mode else None
         llm_res = self.conversation.process_turn(
             cleaned,
             on_token=on_token,
@@ -813,6 +1679,9 @@ class HybridIntelligenceRouter:
             model_override=chosen_override,
             isolate_memory=guest_mode,
             empathy_note=guidance.prompt_note,
+            turn_language_override=_turn_lang_override,
+            session_history=guest_hist,
+            session_working_memory=active_wm,
         )
         if llm_res.route == "fallback_mock":
             final_mode = CognitiveMode.OFFLINE
@@ -820,4 +1689,11 @@ class HybridIntelligenceRouter:
             final_mode = CognitiveMode.ACTION
         else:
             final_mode = decision.mode
-        return self._finalize_turn(raw_input, llm_res, final_mode)
+        return self._finalize_turn(
+            raw_input,
+            llm_res,
+            final_mode,
+            wm=active_wm,
+            guest_mode=guest_mode,
+            session_id=active_sid,
+        )

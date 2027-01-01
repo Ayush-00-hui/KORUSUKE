@@ -153,7 +153,16 @@ class WindowsUIAController:
                 continue
         return best
 
-    def click_element(self, window_query: str, element_name: str, control_type: str | None = None) -> tuple[bool, str]:
+    def click_element(
+        self,
+        window_query: str,
+        element_name: str,
+        control_type: str | None = None,
+        *,
+        cancel_event=None,
+    ) -> tuple[bool, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "Blocked: emergency stop / cancellation active."
         if not self.is_available():
             return False, "Windows UI Automation unavailable."
         if not element_name.strip():
@@ -174,6 +183,18 @@ class WindowsUIAController:
                     return False, f"Accessible element '{element_name}' not found in '{win.Name}'."
                 if self._is_sensitive_control(ctrl):
                     return False, "Refusing to interact with a password/credential UI field."
+                # Phase R15.3.4: Revalidate foreground window & cancellation strictly before dispatch!
+                from korusuke.agent.action_hierarchy import verify_foreground_unchanged
+
+                fg_now = auto.GetForegroundControl()
+                top_now = fg_now.GetTopLevelControl() if fg_now else None
+                fg_chk = verify_foreground_unchanged(
+                    int(getattr(win, "NativeWindowHandle", 0) or 0),
+                    int(getattr(top_now, "NativeWindowHandle", 0) or 0),
+                    cancel_event=cancel_event,
+                )
+                if not fg_chk.allowed:
+                    return False, fg_chk.reason
                 # Prefer accessibility pattern invocation over raw screen coordinates.
                 try:
                     inv = ctrl.GetInvokePattern()
@@ -194,7 +215,16 @@ class WindowsUIAController:
         except Exception as exc:
             return False, f"UIA click failed: {exc}"
 
-    def type_text(self, window_query: str, element_name: str, text: str) -> tuple[bool, str]:
+    def type_text(
+        self,
+        window_query: str,
+        element_name: str,
+        text: str,
+        *,
+        cancel_event=None,
+    ) -> tuple[bool, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "Blocked: emergency stop / cancellation active."
         if not self.is_available():
             return False, "Windows UI Automation unavailable."
         import uiautomation as auto
@@ -217,6 +247,17 @@ class WindowsUIAController:
                     return False, f"No accessible text input found in '{win.Name}'."
                 if self._is_sensitive_control(ctrl):
                     return False, "Refusing to type into a password/credential field."
+                from korusuke.agent.action_hierarchy import verify_foreground_unchanged
+
+                fg_now = auto.GetForegroundControl()
+                top_now = fg_now.GetTopLevelControl() if fg_now else None
+                fg_chk = verify_foreground_unchanged(
+                    int(getattr(win, "NativeWindowHandle", 0) or 0),
+                    int(getattr(top_now, "NativeWindowHandle", 0) or 0),
+                    cancel_event=cancel_event,
+                )
+                if not fg_chk.allowed:
+                    return False, fg_chk.reason
                 ctrl.SetFocus()
                 try:
                     vp = ctrl.GetValuePattern()
@@ -230,16 +271,27 @@ class WindowsUIAController:
         except Exception as exc:
             return False, f"UIA type_text failed: {exc}"
 
-    def navigate_menu(self, window_query: str, menu_path: list[str]) -> tuple[bool, str]:
+    def navigate_menu(self, window_query: str, menu_path: list[str], *, cancel_event=None) -> tuple[bool, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "Blocked: emergency stop / cancellation active."
         if not menu_path:
             return False, "Menu path is required."
         for item in menu_path[:5]:
-            ok, msg = self.click_element(window_query, item)
+            ok, msg = self.click_element(window_query, item, cancel_event=cancel_event)
             if not ok:
                 return False, f"Menu step '{item}' failed: {msg}"
         return True, f"Navigated menu: {' -> '.join(menu_path[:5])}."
 
-    def scroll(self, window_query: str = "", direction: str = "down", amount: int = 3) -> tuple[bool, str]:
+    def scroll(
+        self,
+        window_query: str = "",
+        direction: str = "down",
+        amount: int = 3,
+        *,
+        cancel_event=None,
+    ) -> tuple[bool, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "Blocked: emergency stop / cancellation active."
         if not self.is_available():
             return False, "Windows UI Automation unavailable."
         import uiautomation as auto
@@ -257,6 +309,17 @@ class WindowsUIAController:
                     win.SetActive()
                 except Exception:
                     pass
+                from korusuke.agent.action_hierarchy import verify_foreground_unchanged
+
+                fg_now = auto.GetForegroundControl()
+                top_now = fg_now.GetTopLevelControl() if fg_now else None
+                fg_chk = verify_foreground_unchanged(
+                    int(getattr(win, "NativeWindowHandle", 0) or 0),
+                    int(getattr(top_now, "NativeWindowHandle", 0) or 0),
+                    cancel_event=cancel_event,
+                )
+                if not fg_chk.allowed:
+                    return False, fg_chk.reason
                 if dir_low == "down":
                     win.WheelDown(wheelTimes=steps)
                 else:

@@ -52,3 +52,33 @@ def validate_coordinate_click(
     if not (left <= x < right and top <= y < bottom):
         return ClickSafetyCheck(False, f"Blocked: coordinates ({x}, {y}) outside screen bounds {screen_bounds}.")
     return ClickSafetyCheck(True, "Coordinate click permitted on verified target.")
+
+
+def verify_foreground_unchanged(
+    expected_hwnd: int,
+    current_hwnd: int,
+    *,
+    cancel_event=None,
+) -> ClickSafetyCheck:
+    """Revalidate foreground window identity and emergency stop immediately before each UI action."""
+    if cancel_event is not None and cancel_event.is_set():
+        return ClickSafetyCheck(False, "Blocked: emergency stop / cancellation active.")
+    if not expected_hwnd or not current_hwnd:
+        return ClickSafetyCheck(False, "Blocked: foreground window handle unavailable.")
+    if int(expected_hwnd) != int(current_hwnd):
+        return ClickSafetyCheck(
+            False,
+            f"Blocked: unexpected foreground-window change (expected {expected_hwnd}, active {current_hwnd}).",
+        )
+    return ClickSafetyCheck(True, "Foreground window identity verified unchanged.")
+
+
+def dpi_scaled_bounds(
+    bounds: tuple[int, int, int, int],
+    *,
+    dpi_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
+    """Scale logical bounds cleanly for multi-monitor DPI awareness."""
+    s = max(0.5, float(dpi_scale))
+    l, t, r, b = bounds
+    return (int(round(l * s)), int(round(t * s)), int(round(r * s)), int(round(b * s)))

@@ -277,14 +277,9 @@ class RobotController:
 
         # --- Context & Perception ---
         self.dialogue = MultiTurnDialogueManager(ttl_seconds=120.0)
-        self.working_memory = WorkingMemory()
-        self.context_manager = ContextManager(
-            dialogue=self.dialogue,
-            comms=self.comms,
-            emotion=self.emotion,
-            event_bus=self.event_bus,
-            working_memory=self.working_memory,
-        )
+        _wm_p = Path(cfg.memory.db_path).resolve().parent / "session_state_owner.json" if cfg.memory.db_path and cfg.memory.db_path != ":memory:" else None
+        self.working_memory = WorkingMemory(state_path=_wm_p, session_id=str(getattr(getattr(self.memory_service, "users", None), "active_user_id", "owner") or "owner"))
+        self.context_manager = ContextManager(dialogue=self.dialogue, comms=self.comms, emotion=self.emotion, event_bus=self.event_bus, working_memory=self.working_memory)
         self.perception = PerceptionManager(
             config_manager=config_manager,
             emotion=self.emotion,
@@ -573,7 +568,7 @@ class RobotController:
                         route="timer",
                     )
                 )
-                self.perception.speak(done_study)
+                self.perception.speak(done_study, language=self.working_memory.preferred_language)
         if not self.is_busy and not self.voice_input.is_listening and not self.speech_output.is_speaking:
             self.voice_fsm.check_timeout()
             self.emotion.update()
@@ -602,7 +597,7 @@ class RobotController:
                     route="reminder",
                 )
             )
-            self.perception.speak(alert.message)
+            self.perception.speak(alert.message, language=self.working_memory.preferred_language)
         return messages
 
     def toggle_ptt(self) -> str:

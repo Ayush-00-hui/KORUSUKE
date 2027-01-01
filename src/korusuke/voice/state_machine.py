@@ -13,9 +13,12 @@ class VoiceState(str, Enum):
     SLEEPING = "sleeping"
     WAKE_DETECTED = "wake_detected"
     LISTENING = "listening"
+    TRANSCRIBING = "transcribing"
     PROCESSING = "processing"
     ACTING = "acting"
     SPEAKING = "speaking"
+    INTERRUPTED = "interrupted"
+    RECOVERING = "recovering"
     IDLE = "idle"
 
 
@@ -23,9 +26,12 @@ _STATE_TO_EMOTION: dict[VoiceState, Emotion] = {
     VoiceState.SLEEPING: Emotion.SLEEPING,
     VoiceState.WAKE_DETECTED: Emotion.HAPPY,
     VoiceState.LISTENING: Emotion.LISTENING,
+    VoiceState.TRANSCRIBING: Emotion.THINKING,
     VoiceState.PROCESSING: Emotion.THINKING,
     VoiceState.ACTING: Emotion.THINKING,
     VoiceState.SPEAKING: Emotion.SPEAKING,
+    VoiceState.INTERRUPTED: Emotion.CURIOUS,
+    VoiceState.RECOVERING: Emotion.CONCERNED,
     VoiceState.IDLE: Emotion.IDLE,
 }
 

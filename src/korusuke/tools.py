@@ -11,6 +11,7 @@ import time
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from korusuke.agent.app_manager import DesktopAppManager
@@ -118,13 +119,14 @@ class ToolRegistry:
         self._session_id = uuid.uuid4().hex[:10]
         self._pc_pending: dict[str, PendingPCToolConfirmation] = {}
         self._consumed_pc_ids: set[str] = set()
+        self._workspace_store: Any = None
         self._lock = threading.RLock()
 
     def list_specs(self) -> list[ToolSpec]:
         apps = ", ".join(self.tasks.approved_app_names) or "none"
         return [
             ToolSpec("get_datetime", "Get current date and time", "{}", PermissionLevel.READ_ONLY),
-            ToolSpec("system_status", "Read CPU, RAM, GPU, battery, storage stats", '{"metric":"all|cpu|ram|gpu|disk|battery"}', PermissionLevel.READ_ONLY),
+            ToolSpec("system_status", "Read CPU, RAM, GPU, battery, storage, uptime, network, active app stats", '{"metric":"all|cpu|ram|gpu|disk|battery|uptime|network|active_app"}', PermissionLevel.READ_ONLY),
             ToolSpec("web_search", "Search live web for current info", '{"query":"...","max_results":5}', PermissionLevel.READ_ONLY),
             ToolSpec("open_url", "Open public http/https URL in browser", '{"url":"https://..."}', PermissionLevel.LOW_RISK),
             ToolSpec("browser_action", "Open specific browser (brave/chrome/edge), search Google/YouTube, read_page, verify_dom, youtube_play, or click", '{"action":"search|youtube|open_site|read_page|dom_search|youtube_play|verify_dom|click","query":"...","url":"https://...","target":"...","browser":"brave|chrome|edge|default","same_tab":false}', PermissionLevel.LOW_RISK),
@@ -157,6 +159,13 @@ class ToolRegistry:
             ToolSpec("save_memory", "Remember a non-sensitive user fact or main project", '{"key":"...","value":"..."}', PermissionLevel.LOW_RISK),
             ToolSpec("recall_memory", "Retrieve saved facts, preferences, or projects", '{"query":"..."}', PermissionLevel.READ_ONLY),
             ToolSpec("set_expression", "Set robot facial expression", '{"emotion":"idle|happy|curious|excited|concerned|..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("clipboard_control", "Read (secret-redacted), write, or clear Windows clipboard", '{"action":"read|write|clear","text":"..."}', PermissionLevel.LOW_RISK),
+            ToolSpec("hotkey_action", "Send allowlisted safe Windows shortcut (ADVANCED): copy, paste, undo, save, new_tab, close_tab, next_tab, snap_left, snap_right, show_desktop, task_view, screenshot_snip", '{"hotkey":"snap_left"}', PermissionLevel.LOW_RISK),
+            ToolSpec("process_manager", "Inspect top CPU/RAM processes or request confirmation to terminate a non-protected user app (ADVANCED)", '{"action":"top|terminate","sort_by":"ram|cpu","limit":8,"target":"notepad.exe"}', PermissionLevel.LOW_RISK),
+            ToolSpec("workspace_control", "Save, list, or restore named workspaces of approved apps", '{"action":"save|list|restore","name":"coding","apps":["vscode","brave"]}', PermissionLevel.LOW_RISK),
+            ToolSpec("dev_inspect", "Run allowlisted non-shell read/verify developer commands in an approved project (ADVANCED)", '{"action":"git_status|git_diff_stat|pytest_collect","project":"..."}', PermissionLevel.READ_ONLY),
+            ToolSpec("find_duplicates", "Find duplicate files inside approved folders via size-grouped SHA-256", '{"max_files":500}', PermissionLevel.READ_ONLY),
+            ToolSpec("control_center_status", "Show active PC permission profile, disabled tools, e-stop, and pending confirmations", "{}", PermissionLevel.READ_ONLY),
         ] + self._mcp_specs()
 
     def _mcp_specs(self) -> list[ToolSpec]:
@@ -184,8 +193,50 @@ class ToolRegistry:
                 lines.append(f"- {s.name} {s.args_schema}: {s.description}")
         return "\n".join(lines)
 
+    @staticmethod
+    def normalize_browser_alias(name: str) -> str:
+        low = (name or "").strip().lower()
+        if low in {"edge", "microsoft edge", "msedge"}:
+            return "msedge"
+        if low in {"chrome", "google chrome"}:
+            return "chrome"
+        if low in {"brave", "brave browser"}:
+            return "brave"
+        if low in {"firefox", "mozilla firefox"}:
+            return "firefox"
+        return low or "brave"
+
+    def validate_tool_call_args(self, tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        """Authoritative runtime schema validator for tool names, argument types, and enums."""
+        spec_map = {s.name: s for s in self.list_specs()}
+        spec = spec_map.get(tool_name)
+        if spec is None:
+            return False, f"Unknown tool '{tool_name}'."
+        if not isinstance(args, dict):
+            return False, "Tool arguments must be a JSON object."
+        try:
+            schema_ex = json.loads(spec.args_schema)
+        except Exception:
+            schema_ex = {}
+        if isinstance(schema_ex, dict):
+            for k, v in args.items():
+                if k not in schema_ex:
+                    continue
+                ev = schema_ex[k]
+                if isinstance(ev, list) and not isinstance(v, list):
+                    return False, f"Argument '{k}' for '{tool_name}' must be a list."
+                if isinstance(ev, bool) and not isinstance(v, bool):
+                    return False, f"Argument '{k}' for '{tool_name}' must be a boolean."
+                if isinstance(ev, int) and not isinstance(ev, bool) and not isinstance(v, int):
+                    return False, f"Argument '{k}' for '{tool_name}' must be an integer."
+                if isinstance(ev, str) and "|" in ev and "..." not in ev:
+                    allowed = {tok.strip().lower() for tok in ev.split("|") if tok.strip()}
+                    if allowed and isinstance(v, str) and v.strip().lower() not in allowed:
+                        return False, f"Argument '{k}'='{v}' for '{tool_name}' not in allowed values {sorted(allowed)}."
+        return True, ""
+
     def ollama_tool_schemas(self) -> list[dict[str, Any]]:
-        """Generate OpenAI/Ollama-compatible JSON tool definitions for permitted tools."""
+        """Generate OpenAI/Ollama-compatible JSON tool definitions with accurate array/enum types."""
         schemas: list[dict[str, Any]] = []
         for s in self.list_specs():
             ok, _ = is_tool_permitted(s.name, self.permission_profile, self.disabled_tools)
@@ -202,6 +253,11 @@ class ToolRegistry:
                             properties[k] = {"type": "integer"}
                         elif isinstance(v, float):
                             properties[k] = {"type": "number"}
+                        elif isinstance(v, list):
+                            properties[k] = {"type": "array", "items": {"type": "string"}}
+                        elif isinstance(v, str) and "|" in v and "..." not in v:
+                            enum_vals = [tok.strip() for tok in v.split("|") if tok.strip()]
+                            properties[k] = {"type": "string", "enum": enum_vals}
                         else:
                             properties[k] = {"type": "string", "description": str(v)[:80]}
             except Exception:
@@ -370,6 +426,13 @@ class ToolRegistry:
             "save_memory": lambda a, s, c: self._exec_save_memory(a, s),
             "recall_memory": lambda a, s, c: self._exec_recall_memory(a, s),
             "forget_memory": lambda a, s, c: self._exec_forget_memory(a, s),
+            "clipboard_control": lambda a, s, c: self._exec_clipboard_control(a),
+            "hotkey_action": lambda a, s, c: self._exec_hotkey_action(a),
+            "process_manager": lambda a, s, c: self._exec_process_manager(a, s, user_confirmed=c),
+            "workspace_control": lambda a, s, c: self._exec_workspace_control(a, s),
+            "dev_inspect": lambda a, s, c: self._exec_dev_inspect(a),
+            "find_duplicates": lambda a, s, c: self._exec_find_duplicates(a),
+            "control_center_status": lambda a, s, c: self._exec_control_center_status(),
         }
         if tool.startswith("mcp."):
             res = self._exec_mcp_tool(tool, args, source, user_confirmed=user_confirmed)
@@ -472,7 +535,7 @@ class ToolRegistry:
                     if dom_res.get("ok")
                     else str(dom_res.get("error") or "YouTube DOM action failed.")
                 )
-                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status="executed" if dom_res.get("ok") else "failed", message=msg, data=dom_res)
             if act == "click":
                 dom_res = self._browser_dom.click_element(
                     url,
@@ -485,7 +548,7 @@ class ToolRegistry:
                     if dom_res.get("ok")
                     else str(dom_res.get("error") or "DOM click failed.")
                 )
-                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status="executed" if dom_res.get("ok") else "failed", message=msg, data=dom_res)
             if act == "dom_search":
                 search_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}" if query else "https://www.google.com"
                 dom_res = self._browser_dom.read_page(search_url, browser=browser or "auto", headless=headless)
@@ -494,7 +557,7 @@ class ToolRegistry:
                     if dom_res.get("ok")
                     else str(dom_res.get("error") or "DOM search failed.")
                 )
-                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status="executed" if dom_res.get("ok") else "failed", message=msg, data=dom_res)
             if act == "verify_dom":
                 dom_res = self._browser_dom.verify_dom(
                     url,
@@ -507,7 +570,7 @@ class ToolRegistry:
                     if dom_res.get("ok")
                     else str(dom_res.get("error") or "DOM verification failed.")
                 )
-                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+                return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status="executed" if dom_res.get("ok") else "failed", message=msg, data=dom_res)
             # read_page
             dom_res = self._browser_dom.read_page(url, browser=browser or "auto", headless=headless)
             msg = (
@@ -515,7 +578,7 @@ class ToolRegistry:
                 if dom_res.get("ok")
                 else str(dom_res.get("error") or "Page read failed.")
             )
-            return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status=str(dom_res.get("status") or "failed"), message=msg, data=dom_res)
+            return TaskResult(ok=bool(dom_res.get("ok")), task="browser_action", status="executed" if dom_res.get("ok") else "failed", message=msg, data=dom_res)
 
         if act == "youtube":
             target = (
@@ -567,12 +630,18 @@ class ToolRegistry:
                 message=f"{msg_b}. {note}",
                 data={
                     "app": resolved_browser or browser,
-                    "browser": resolved_browser or browser,
+                    "browser": self.normalize_browser_alias(resolved_browser or browser),
                     "url": clean_url,
                     "query": query,
                     "window_verified": bool(win),
                     "title_verified": bool(title_ok),
                     "window_title": wtitle,
+                    "outcome_kind": (
+                        "playback_unverified"
+                        if act == "youtube" and query
+                        else ("search_results_opened" if act == "search" else "url_navigated")
+                    ),
+                    "playback_verified": False,
                 },
             )
 
@@ -636,6 +705,22 @@ class ToolRegistry:
         app = str(args.get("app") or "").strip()
         if not app:
             return TaskResult(ok=False, task="open_discovered_app", status="rejected", message="Application name is required.")
+        # Phase R1: Reuse already-open window instead of needlessly relaunching the app.
+        if not args.get("force_relaunch") and self._local_apps is not None:
+            existing_win = self._local_apps.find_window(app)
+            if existing_win is not None:
+                return TaskResult(
+                    ok=True,
+                    task="open_discovered_app",
+                    status="executed",
+                    message=f"'{app}' is already open ('{existing_win.title}'); reusing existing window.",
+                    data={
+                        "app": existing_win.matched_app or app,
+                        "reused_window": True,
+                        "window_verified": True,
+                        "window_title": existing_win.title,
+                    },
+                )
         if self._agent_exec is not None:
             resp = self._agent_exec(AgentCommandName.LAUNCH_APP, {"app": app}, source)
             if resp.ok or resp.error != "AGENT_OFFLINE":
@@ -644,12 +729,18 @@ class ToolRegistry:
                 return TaskResult(ok=resp.ok, task="open_discovered_app", status="executed" if resp.ok else "failed", message=resp.message, data=d)
         ok, msg = self._local_apps.launch_app(app)
         data: dict[str, Any] = {"app": app}
-        if ok and args.get("wait_ready"):
-            win = self._local_apps.wait_for_window_ready(app, timeout_seconds=float(args.get("timeout_seconds", 5.0)))
+        # R16.6: Always verify launched window exists (unless caller explicitly opts out) so we never claim unverified success!
+        wait_opt = args.get("wait_ready", True)
+        should_wait = wait_opt if isinstance(wait_opt, bool) else str(wait_opt).strip().lower() not in {"false", "0", "no"}
+        if ok and should_wait:
+            win = self._local_apps.wait_for_window_ready(app, timeout_seconds=float(args.get("timeout_seconds", 4.5)))
             data["window_verified"] = bool(win)
+            data["verified"] = bool(win)
             if win:
                 data["window_title"] = win.title
-                msg = f"{msg} Window ready: '{win.title}'."
+                msg = f"Opened and verified '{app}' window: '{win.title}'."
+            else:
+                msg = f"Launch command sent for '{app}', but no visible window appeared yet (unverified)."
         return TaskResult(ok=ok, task="open_discovered_app", status="executed" if ok else "failed", message=msg, data=data)
 
     def _exec_list_discovered_apps(self, args: dict[str, Any]) -> TaskResult:
@@ -710,8 +801,31 @@ class ToolRegistry:
         return TaskResult(ok=False, task="window_control", status="rejected", message=f"Unknown window_control action '{action}'.")
 
     def _exec_recent_documents(self, args: dict[str, Any], source: str) -> TaskResult:
-        limit = max(1, min(20, int(args.get("limit", 10))))
-        docs = self._local_files.recent_documents(limit=limit)
+        raw_lim = args.get("limit") if isinstance(args, dict) else None
+        if raw_lim is None or (isinstance(raw_lim, str) and not raw_lim.strip()):
+            limit = 10
+        else:
+            try:
+                parsed_lim = int(raw_lim)
+            except (TypeError, ValueError):
+                return TaskResult(
+                    ok=False,
+                    task="recent_documents",
+                    status="rejected",
+                    permission=PermissionLevel.READ_ONLY,
+                    message=f"Invalid 'limit' value '{raw_lim}'; expected an integer between 1 and 20.",
+                )
+            limit = max(1, min(20, parsed_lim))
+        try:
+            docs = self._local_files.recent_documents(limit=limit)
+        except Exception as exc:
+            return TaskResult(
+                ok=False,
+                task="recent_documents",
+                status="failed",
+                permission=PermissionLevel.READ_ONLY,
+                message=f"Could not read recent documents: {exc}",
+            )
         if not docs:
             return TaskResult(ok=True, task="recent_documents", permission=PermissionLevel.READ_ONLY, message="No recent documents found inside approved folders.")
         lines = [f"Recent documents ({len(docs)}):"] + [f"  - {d['name']} ({d['folder']})" for d in docs]
@@ -980,10 +1094,19 @@ class ToolRegistry:
         return TaskResult(ok=ok, task="compose_whatsapp", status="executed" if ok else "failed", message=msg)
 
     def _exec_save_memory(self, args: dict[str, Any], source: str) -> TaskResult:
+        from korusuke.privacy import is_credential_memory
+
         key = str(args.get("key") or "").strip()
         val = str(args.get("value") or "").strip()
         if not key or not val:
             return TaskResult(ok=False, task="save_memory", status="rejected", message="Memory key and value are required.")
+        if is_credential_memory(key, val):
+            return TaskResult(
+                ok=False,
+                task="save_memory",
+                status="rejected",
+                message=f"Blocked storing credential/secret-like value for '{key}' in ordinary memory.",
+            )
         safe_val, was_secret = self.privacy.sanitize_text(val)
         if was_secret:
             return TaskResult(ok=False, task="save_memory", status="rejected", message=f"Blocked saving secret-like value for '{key}'.")
@@ -1011,3 +1134,148 @@ class ToolRegistry:
             return TaskResult(ok=False, task="forget_memory", status="rejected", message="Memory key is required.")
         removed = self.memory.delete_info(key) or self.memory.delete_preference(key) or self.memory.delete_project(key)
         return TaskResult(ok=removed, task="forget_memory", status="executed" if removed else "failed", message=f"Forgot '{key}'." if removed else f"No memory found for '{key}'.")
+
+    def _exec_clipboard_control(self, args: dict[str, Any]) -> TaskResult:
+        from korusuke.agent.laptop_power_tools import clipboard_action
+
+        ok, msg, data = clipboard_action(str(args.get("action") or "read"), str(args.get("text") or ""))
+        perm = PermissionLevel.READ_ONLY if str(args.get("action") or "read").lower() == "read" else PermissionLevel.LOW_RISK
+        return TaskResult(ok=ok, task="clipboard_control", status="executed" if ok else "failed", permission=perm, message=msg, data=data)
+
+    def _exec_hotkey_action(self, args: dict[str, Any]) -> TaskResult:
+        from korusuke.agent.laptop_power_tools import send_safe_hotkey
+
+        if self.permission_profile != PermissionProfile.ADVANCED:
+            return TaskResult(ok=False, task="hotkey_action", status="rejected", permission=PermissionLevel.PROHIBITED, message="Hotkey actions require ADVANCED permission profile.")
+        ok, msg, data = send_safe_hotkey(str(args.get("hotkey") or ""))
+        return TaskResult(ok=ok, task="hotkey_action", status="executed" if ok else "rejected", permission=PermissionLevel.LOW_RISK, message=msg, data=data)
+
+    def _exec_process_manager(self, args: dict[str, Any], source: str, *, user_confirmed: bool = False) -> TaskResult:
+        from korusuke.agent.laptop_power_tools import is_protected_process, list_top_processes, terminate_process_safe
+
+        act = str(args.get("action") or "top").strip().lower()
+        if act in {"top", "list", "inspect"}:
+            try:
+                limit = int(args.get("limit") or 8)
+            except (TypeError, ValueError):
+                limit = 8
+            ok, msg, data = list_top_processes(str(args.get("sort_by") or "ram"), limit)
+            return TaskResult(ok=ok, task="process_manager", status="executed" if ok else "failed", permission=PermissionLevel.READ_ONLY, message=msg, data=data)
+        if act == "terminate":
+            if self.permission_profile != PermissionProfile.ADVANCED:
+                return TaskResult(ok=False, task="process_manager", status="rejected", permission=PermissionLevel.PROHIBITED, message="Terminating processes requires ADVANCED profile.")
+            target = str(args.get("target") or "").strip()
+            if not target:
+                return TaskResult(ok=False, task="process_manager", status="rejected", message="Target process name or PID is required.")
+            check_name = target
+            check_pid = int(target) if target.isdigit() else -1
+            if check_pid >= 0:
+                try:
+                    import psutil
+
+                    check_name = psutil.Process(check_pid).name()
+                except Exception:
+                    check_name = target
+            if is_protected_process(check_name, check_pid):
+                return TaskResult(ok=False, task="process_manager", status="rejected", permission=PermissionLevel.PROHIBITED, message=f"Blocked: '{check_name}' is a protected system/companion process.")
+            if not user_confirmed:
+                pending = self._enqueue_pc_confirmation("process_manager", {"action": "terminate", "target": target}, f"Terminate process '{target}'")
+                return TaskResult(
+                    ok=False,
+                    task="process_manager",
+                    status="pending_confirmation",
+                    permission=PermissionLevel.CONFIRMATION_REQUIRED,
+                    confirmation_id=pending.id,
+                    message=f"Confirmation required [{pending.id}] to terminate '{target}'. Use '/confirm {pending.id}'.",
+                    data={"target": target},
+                )
+            ok, msg, data = terminate_process_safe(target)
+            return TaskResult(ok=ok, task="process_manager", status="executed" if ok else "failed", permission=PermissionLevel.CONFIRMATION_REQUIRED, message=msg, data=data)
+        return TaskResult(ok=False, task="process_manager", status="rejected", message="process_manager action must be 'top' or 'terminate'.")
+
+    def _exec_workspace_control(self, args: dict[str, Any], source: str) -> TaskResult:
+        from korusuke.agent.laptop_power_tools import WorkspaceStore
+
+        store = self._workspace_store if self._workspace_store is not None else WorkspaceStore()
+        act = str(args.get("action") or "list").strip().lower()
+        if act == "list":
+            ws = store.list_workspaces()
+            if not ws:
+                return TaskResult(ok=True, task="workspace_control", permission=PermissionLevel.READ_ONLY, message="No saved workspaces yet.", data={"workspaces": {}})
+            lines = ["Saved workspaces:"] + [f"  - {k}: {', '.join(v)}" for k, v in sorted(ws.items())]
+            return TaskResult(ok=True, task="workspace_control", permission=PermissionLevel.READ_ONLY, message="\n".join(lines), data={"workspaces": ws})
+        name = str(args.get("name") or "").strip()
+        if act == "save":
+            raw_apps = args.get("apps")
+            if isinstance(raw_apps, list) and raw_apps:
+                apps = [str(a) for a in raw_apps]
+            else:
+                wins = self._local_apps.list_all_active_windows() if self._local_apps is not None else []
+                apps = [w.matched_app or w.process_name.replace(".exe", "") for w in wins if (w.matched_app or w.process_name)]
+            ok, msg = store.save_workspace(name, apps)
+            return TaskResult(ok=ok, task="workspace_control", status="executed" if ok else "rejected", message=msg)
+        if act == "restore":
+            apps = store.get_workspace(name)
+            if not apps:
+                return TaskResult(ok=False, task="workspace_control", status="failed", message=f"Workspace '{name}' not found.")
+            opened, skipped = [], []
+            for a in apps:
+                r = self._exec_open_discovered_app({"app": a}, source)
+                (opened if r.ok else skipped).append(a)
+            msg = f"Workspace '{name}': opened {opened or 'none'}" + (f"; skipped {skipped}" if skipped else ".")
+            return TaskResult(ok=bool(opened), task="workspace_control", status="executed" if opened else "failed", message=msg, data={"opened": opened, "skipped": skipped})
+        return TaskResult(ok=False, task="workspace_control", status="rejected", message="workspace_control action must be 'save', 'list', or 'restore'.")
+
+    def _exec_dev_inspect(self, args: dict[str, Any]) -> TaskResult:
+        from korusuke.agent.dev_adapter import run_allowlisted_dev_action
+
+        if self.permission_profile != PermissionProfile.ADVANCED:
+            return TaskResult(ok=False, task="dev_inspect", status="rejected", permission=PermissionLevel.PROHIBITED, message="dev_inspect requires ADVANCED profile.")
+        act = str(args.get("action") or "git_status").strip().lower()
+        proj_q = str(args.get("project") or "").strip().lower()
+        proj_map = {k.lower(): Path(v) for k, v in self._projects_getter().items()}
+        target_dir = proj_map.get(proj_q) if proj_q else (next(iter(proj_map.values()), None))
+        approved_roots = [Path(r) for r in (self._local_files.approved_roots if self._local_files is not None else [])] + list(proj_map.values())
+        if target_dir is None:
+            return TaskResult(ok=False, task="dev_inspect", status="rejected", message="No configured project matched. Specify a configured project name.")
+        res = run_allowlisted_dev_action(act, target_dir, approved_roots)
+        return TaskResult(ok=res.ok, task="dev_inspect", status="executed" if res.ok else "failed", permission=PermissionLevel.READ_ONLY, message=res.output or res.error, data={"exit_code": res.exit_code})
+
+    def _exec_find_duplicates(self, args: dict[str, Any]) -> TaskResult:
+        from korusuke.agent.file_assistant import find_duplicate_files_in_approved_roots
+
+        roots = [Path(r) for r in (self._local_files.approved_roots if self._local_files is not None else [])]
+        if not roots:
+            return TaskResult(ok=False, task="find_duplicates", status="rejected", message="No approved folders configured.")
+        try:
+            max_f = max(20, min(2000, int(args.get("max_files") or 500)))
+        except (TypeError, ValueError):
+            max_f = 500
+        dups = find_duplicate_files_in_approved_roots(roots, max_files=max_f)
+        if not dups:
+            return TaskResult(ok=True, task="find_duplicates", permission=PermissionLevel.READ_ONLY, message="No duplicate files found in approved folders.", data={"groups": []})
+        lines = [f"Found {len(dups)} duplicate file group(s):"] + [f"  - {', '.join(Path(p).name for p in g[:4])}" for g in dups[:10]]
+        return TaskResult(ok=True, task="find_duplicates", permission=PermissionLevel.READ_ONLY, message="\n".join(lines), data={"groups": dups[:25]})
+
+    def _exec_control_center_status(self) -> TaskResult:
+        with self._lock:
+            pending_cnt = len(self._pc_pending)
+        e_stopped = bool(self._emergency_check())
+        msg = (
+            f"PC Control Center | Profile: {self.permission_profile.value.upper()} | "
+            f"Emergency Stop: {'ACTIVE' if e_stopped else 'OFF'} | "
+            f"Disabled tools: {sorted(self.disabled_tools) or 'none'} | "
+            f"Pending confirmations: {pending_cnt}"
+        )
+        return TaskResult(
+            ok=True,
+            task="control_center_status",
+            permission=PermissionLevel.READ_ONLY,
+            message=msg,
+            data={
+                "profile": self.permission_profile.value,
+                "emergency_stopped": e_stopped,
+                "disabled_tools": sorted(self.disabled_tools),
+                "pending_confirmations_count": pending_cnt,
+            },
+        )

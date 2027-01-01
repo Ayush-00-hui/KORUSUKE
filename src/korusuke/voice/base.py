@@ -26,6 +26,7 @@ class VoiceTranscript:
     confidence: float = 1.0
     duration_seconds: float = 0.0
     error: str | None = None
+    raw_text: str = ""
 
 
 @dataclass(frozen=True)

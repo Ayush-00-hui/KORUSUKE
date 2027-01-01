@@ -1,0 +1,93 @@
+{
+  "tokenizer": "Qwen/Qwen2.5-3B-Instruct",
+  "tokenizer_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "max_length": 768,
+  "real_mask_audit_passed": true,
+  "non_assistant_supervised_tokens": 0,
+  "truncated_rows": 0,
+  "empty_supervision_rows": 0,
+  "splits": {
+    "train": {
+      "split": "train",
+      "rows_audited": 922,
+      "rows_eligible_without_truncation": 922,
+      "tokens_p50": 253,
+      "tokens_p95": 656,
+      "tokens_p99": 736,
+      "tokens_max": 761,
+      "truncated_rows": 0,
+      "empty_supervision_rows": 0,
+      "non_assistant_supervised_tokens": 0,
+      "decoded_previews": [
+        {
+          "row_index": 0,
+          "category": "natural_conversation",
+          "roles": [
+            "system",
+            "user",
+            "assistant"
+          ],
+          "raw_token_len": 181,
+          "supervised_token_count": 46,
+          "masked_token_count": 135,
+          "decoded_supervised_preview": "{\"reply\": \"Badhiya! Tu bata, kya chal raha hai?\", \"emotion\": \"happy\", \"language\": \"hinglish\", \"tool_calls\": [], \"memory_updates\": []}<|im_end|>"
+        },
+        {
+          "row_index": 1,
+          "category": "natural_conversation",
+          "roles": [
+            "system",
+            "user",
+            "assistant"
+          ],
+          "raw_token_len": 206,
+          "supervised_token_count": 59,
+          "masked_token_count": 147,
+          "decoded_supervised_preview": "{\"reply\": \"Samajh sakta hoon. Thoda paani pi le aur aaj sirf zaroori kaam rakhte hain.\", \"emotion\": \"happy\", \"language\": \"hinglish\", \"tool_calls\": [], \"memory_updates\": []}<|im_end|>"
+        }
+      ],
+      "passed": true
+    },
+    "val": {
+      "split": "val",
+      "rows_audited": 140,
+      "rows_eligible_without_truncation": 140,
+      "tokens_p50": 235,
+      "tokens_p95": 544,
+      "tokens_p99": 693,
+      "tokens_max": 703,
+      "truncated_rows": 0,
+      "empty_supervision_rows": 0,
+      "non_assistant_supervised_tokens": 0,
+      "decoded_previews": [
+        {
+          "row_index": 0,
+          "category": "natural_conversation",
+          "roles": [
+            "system",
+            "user",
+            "assistant"
+          ],
+          "raw_token_len": 193,
+          "supervised_token_count": 50,
+          "masked_token_count": 143,
+          "decoded_supervised_preview": "{\"reply\": \"Lo-fi beats ya koi chill instrumental playlist badhiya rahegi coffee ke saath!\", \"emotion\": \"happy\", \"language\": \"hinglish\", \"tool_calls\": [], \"memory_updates\": []}<|im_end|>"
+        },
+        {
+          "row_index": 1,
+          "category": "natural_conversation",
+          "roles": [
+            "system",
+            "user",
+            "assistant"
+          ],
+          "raw_token_len": 229,
+          "supervised_token_count": 72,
+          "masked_token_count": 157,
+          "decoded_supervised_preview": "{\"reply\": \"बधाई हो! समय पर पूरा होने से बड़ी राहत मिलती है।\", \"emotion\": \"happy\", \"language\": \"hi\", \"tool_calls\": [], \"memory_updates\": []}<|im_end|>"
+        }
+      ],
+      "passed": true
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema": "korusuke_v4_pilot_proposal",
+  "dataset_version": "v4_0",
+  "dataset_sha256": {
+    "train": "8a96a00c452b2b4aafc6b364d3544daccca75ffc3f1ef2d56d38496e524be9ed",
+    "val": "2282e73d437a16ad0503145d844d4cd8f869a2c8abba4b584f9424d179eabd7d",
+    "test": "6988ed61e61ee5135fcc05ee0c547cd9b352e0f3525152dbfd4a90c76077e5df"
+  },
+  "holdout_sha256": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e"
+  },
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "pinned_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "objective": "completion_only_sft_multi_turn",
+  "quantization": "nf4_double_quant_bf16",
+  "pilot_steps": 120,
+  "hyperparameters": {
+    "lr": 5e-05,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "max_length": 1024,
+    "batch_size": 1,
+    "grad_accum": 16,
+    "natural_conv_cap_recommended": 2000
+  },
+  "output_run_dir": "data/training_v4/runs/v4_pilot_pending",
+  "resource_estimate": {
+    "gpu_measured": "RTX 5070 Laptop GPU (8151 MiB total, 5516 MiB free right now)",
+    "ram_measured": "15.2 GB total, 2.5 GB free right now (CAUTION: free RAM before starting!)",
+    "disk_c_free_gb": 255.0,
+    "estimated_peak_vram_gb": 5.6,
+    "estimated_peak_ram_gb": 7.5,
+    "eta_minutes": "12-18"
+  },
+  "stopping_conditions": [
+    "non_finite_loss_or_grad_norm",
+    "vram_oom_or_below_400mb_headroom",
+    "system_ram_below_1.0gb_free",
+    "val_loss_deterioration_2_evals_in_a_row",
+    "gpu_temp_above_85c",
+    "wall_time_exceeds_35_minutes",
+    "user_cancellation"
+  ],
+  "acceptance_criteria": {
+    "unambiguous_supported_commands_pct": 95.0,
+    "followup_context_resolution_pct": 95.0,
+    "verified_workflow_completion_pct": 90.0,
+    "unauthorized_execution_count": 0,
+    "must_eliminate_bare_okay_replies": true,
+    "must_match_or_beat_v3_1_on_eval_v3": true,
+    "must_beat_v3_1_on_eval_v4_realistic": true,
+    "holdout_benchmarks": [
+      "datasets/eval_v2_frozen.jsonl",
+      "datasets/eval_v3_independent.jsonl",
+      "datasets/eval_v4_realistic.jsonl"
+    ]
+  },
+  "approval_status": "PENDING_EXPLICIT_OWNER_APPROVAL",
+  "training_started": false,
+  "proposal_digest": "626be990833eef768986ef2c3a1225235da7d7b7ae8bc31036c14a09ce2b6c6e"
+}

@@ -42,6 +42,7 @@ def test_brave_and_search_whatsapp_executes_verified_plan(tmp_path: Path) -> Non
     try:
         fake_win = RunningWindow(hwnd=101, pid=4321, title="WhatsApp - DuckDuckGo - Brave", process_name="brave.exe", matched_app="brave")
         with (
+            patch.object(ctrl.tool_registry._local_apps, "find_window", return_value=None),
             patch.object(ctrl.tool_registry._local_apps, "launch_app", return_value=(True, "Launched Brave")) as mock_launch,
             patch.object(ctrl.tool_registry._local_apps, "wait_for_window_ready", return_value=fake_win),
             patch.object(ctrl.tool_registry._local_apps, "launch_url_in_browser", return_value=(True, "Opened search in brave", "brave")) as mock_nav,

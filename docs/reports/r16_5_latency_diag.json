@@ -1,0 +1,104 @@
+{
+  "timestamp": "2027-01-01T19:59:39",
+  "model": "korusuke-companion-v3_1:3b",
+  "seeded_db_messages": 24,
+  "findings": "Async summarization eliminates the synchronous summarize_messages() Ollama stall that previously ran on turn 1 when total_messages >= summarize_after_messages (16). Remaining cold/first-turn overhead comes from Ollama KV/model check or cold embedding worker warmup.",
+  "samples": [
+    {
+      "label": "cold_turn_1_hello",
+      "prompt": "hello",
+      "route": "llm",
+      "model_digest": "c219f496c94b",
+      "wall_ms": 2496.03,
+      "provider_latency_ms": 756.15,
+      "ttft_ms": 330.86,
+      "tokens_per_second": 87.0,
+      "stage_timings_ms": {
+        "history_load": 0.6,
+        "pref_lookup": 0.05,
+        "memory_retrieve": 0.28,
+        "summarize": 0.58,
+        "context_build": 0.1,
+        "provider_call": 756.27,
+        "total_turn": 759.67
+      },
+      "reply_preview": "Hey there! Still working on your project?"
+    },
+    {
+      "label": "warm_turn_2_hinglish",
+      "prompt": "Korusuke, kya kar rahe ho",
+      "route": "llm",
+      "model_digest": "c219f496c94b",
+      "wall_ms": 1037.5,
+      "provider_latency_ms": 889.35,
+      "ttft_ms": 67.53,
+      "tokens_per_second": 73.0,
+      "stage_timings_ms": {
+        "history_load": 0.23,
+        "pref_lookup": 0.02,
+        "memory_retrieve": 0.11,
+        "summarize": 0.09,
+        "context_build": 0.08,
+        "provider_call": 889.48,
+        "total_turn": 892.06
+      },
+      "reply_preview": "Abhi tak, ek file ko check karna hai yaar. Kya aapko toh koi bhi help chahiye?"
+    },
+    {
+      "label": "warm_turn_3_battery_det",
+      "prompt": "Mera laptop kitna charge hai?",
+      "route": "deterministic",
+      "model_digest": "",
+      "wall_ms": 1.57,
+      "provider_latency_ms": 0.0,
+      "ttft_ms": 0.0,
+      "tokens_per_second": 0.0,
+      "stage_timings_ms": {},
+      "reply_preview": "PC Status:\n  Battery : 80% (charging/AC)"
+    },
+    {
+      "label": "warm_turn_4_lang_det",
+      "prompt": "Mujhse Hinglish mein baat karo",
+      "route": "language_preference",
+      "model_digest": "",
+      "wall_ms": 2.75,
+      "provider_latency_ms": 0.0,
+      "ttft_ms": 0.0,
+      "tokens_per_second": 0.0,
+      "stage_timings_ms": {},
+      "reply_preview": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+    },
+    {
+      "label": "warm_turn_5_chat",
+      "prompt": "aaj sab badhiya hai",
+      "route": "llm",
+      "model_digest": "c219f496c94b",
+      "wall_ms": 1142.64,
+      "provider_latency_ms": 974.24,
+      "ttft_ms": 131.47,
+      "tokens_per_second": 59.3,
+      "stage_timings_ms": {
+        "history_load": 0.28,
+        "pref_lookup": 0.03,
+        "memory_retrieve": 1.54,
+        "summarize": 0.32,
+        "context_build": 0.1,
+        "provider_call": 974.34,
+        "total_turn": 978.2
+      },
+      "reply_preview": "Aise hi hain yaar, kuchh bhi jaldi ho jaaye."
+    },
+    {
+      "label": "warm_turn_6_reset_det",
+      "prompt": "Forget my language preference",
+      "route": "language_preference_reset",
+      "model_digest": "",
+      "wall_ms": 2.4,
+      "provider_latency_ms": 0.0,
+      "ttft_ms": 0.0,
+      "tokens_per_second": 0.0,
+      "stage_timings_ms": {},
+      "reply_preview": "Done! I've reset my conversation language preference to auto-detect."
+    }
+  ]
+}

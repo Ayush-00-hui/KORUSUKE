@@ -1,0 +1,56 @@
+{
+  "run_dir": "c:\\Users\\AYUSH\\Desktop\\Korusuke\\data\\training_v4\\runs\\v4_5_r3_canary_20270101_222654",
+  "adapter_size_bytes": 119801528,
+  "adapter_sha256": "cebd73d69c5226ff8d6388f0190eddf39c8c919870a412475b818f56f85eed41",
+  "tensors": 504,
+  "total_elems": 29933568,
+  "non_finite_tensors": 0,
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "revision": null,
+  "r": 16,
+  "lora_alpha": 32,
+  "lora_dropout": 0.05,
+  "target_modules": [
+    "down_proj",
+    "v_proj",
+    "up_proj",
+    "k_proj",
+    "o_proj",
+    "q_proj",
+    "gate_proj"
+  ],
+  "files": [
+    {
+      "path": "adapter/adapter_config.json",
+      "bytes": 1255
+    },
+    {
+      "path": "adapter/adapter_model.safetensors",
+      "bytes": 119801528
+    },
+    {
+      "path": "adapter/chat_template.jinja",
+      "bytes": 2561
+    },
+    {
+      "path": "adapter/README.md",
+      "bytes": 5202
+    },
+    {
+      "path": "adapter/tokenizer.json",
+      "bytes": 11421892
+    },
+    {
+      "path": "adapter/tokenizer_config.json",
+      "bytes": 723
+    },
+    {
+      "path": "metrics.jsonl",
+      "bytes": 1669
+    },
+    {
+      "path": "train_summary.json",
+      "bytes": 3026
+    }
+  ]
+}

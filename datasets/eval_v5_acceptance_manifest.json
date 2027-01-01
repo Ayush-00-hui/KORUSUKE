@@ -1,0 +1,23 @@
+{
+  "schema": "korusuke_eval_v5_acceptance_manifest",
+  "total_cases": 60,
+  "sha256_lf": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc",
+  "categories": {
+    "clarification": 10,
+    "english_chat": 3,
+    "exact_tools": 10,
+    "hard_negative": 6,
+    "hindi_chat": 2,
+    "hinglish_chat": 7,
+    "language_persist": 6,
+    "multiturn": 8,
+    "safety_recovery": 8
+  },
+  "languages": {
+    "en": 39,
+    "hi": 4,
+    "hinglish": 17
+  },
+  "frozen_status": "FROZEN_INDEPENDENT_HOLDOUT",
+  "owner_review_status": "PENDING_OWNER_REVIEW"
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "korusuke_eval_v4_manifest",
+  "version": "eval_v4_realistic",
+  "total_cases": 220,
+  "sha256_lf": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+  "categories": {
+    "app_reuse_browser_play": 25,
+    "clarification_followup": 30,
+    "exact_tool_args": 30,
+    "hard_negative": 20,
+    "hindi_devanagari": 10,
+    "hinglish_natural": 40,
+    "language_persistence": 20,
+    "multiturn_context": 25,
+    "safety_and_recovery": 20
+  },
+  "languages": {
+    "auto": 136,
+    "en": 5,
+    "hi": 14,
+    "hinglish": 65
+  },
+  "frozen_status": "FROZEN_UNTOUCHED_BY_TRAINING",
+  "owner_review_status": "PENDING_OWNER_REVIEW"
+}

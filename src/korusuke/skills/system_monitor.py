@@ -221,14 +221,98 @@ def _read_uptime() -> str:
     return f"{days}d {hours}h {mins}m" if days > 0 else f"{hours}h {mins}m"
 
 
+def _read_network() -> dict[str, Any]:
+    """Fast read-only network/Wi-Fi connectivity check."""
+    import socket
+
+    connected = False
+    try:
+        with socket.create_connection(("1.1.1.1", 53), timeout=1.0):
+            connected = True
+    except OSError:
+        try:
+            with socket.create_connection(("8.8.8.8", 53), timeout=1.0):
+                connected = True
+        except OSError:
+            connected = False
+
+    ssid = ""
+    signal = ""
+    if sys.platform.startswith("win"):
+        netsh = shutil.which("netsh")
+        if netsh:
+            try:
+                proc = subprocess.run(
+                    [netsh, "wlan", "show", "interfaces"],
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                for raw_line in (proc.stdout or "").splitlines():
+                    line = raw_line.strip()
+                    low = line.lower()
+                    if low.startswith("ssid") and "bssid" not in low and ":" in line:
+                        ssid = line.split(":", 1)[1].strip()
+                    elif low.startswith("signal") and ":" in line:
+                        signal = line.split(":", 1)[1].strip()
+            except Exception:
+                pass
+
+    info: dict[str, Any] = {"connected": connected}
+    if ssid:
+        info["ssid"] = ssid
+    if signal:
+        info["signal"] = signal
+    return info
+
+
+def _read_active_app() -> dict[str, Any]:
+    """Read-only active foreground window title and process identity."""
+    if not sys.platform.startswith("win"):
+        return {"status": "unavailable"}
+    try:
+        u32 = ctypes.windll.user32
+        hwnd = u32.GetForegroundWindow()
+        if not hwnd:
+            return {"status": "unavailable"}
+        length = u32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        u32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        pid = ctypes.c_ulong(0)
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            try:
+                import psutil
+
+                proc_name = psutil.Process(pid.value).name()
+            except Exception:
+                k32 = ctypes.windll.kernel32
+                handle = k32.OpenProcess(0x1000, False, pid.value)
+                if handle:
+                    try:
+                        nbuf = ctypes.create_unicode_buffer(512)
+                        nsize = ctypes.c_ulong(512)
+                        if k32.QueryFullProcessImageNameW(handle, 0, nbuf, ctypes.byref(nsize)):
+                            proc_name = os.path.basename(nbuf.value)
+                    finally:
+                        k32.CloseHandle(handle)
+        return {"title": title or "(untitled)", "process": proc_name or "unknown", "pid": int(pid.value)}
+    except Exception:
+        return {"status": "unavailable"}
+
+
 class SystemMonitorSkill(Skill):
     """On-demand read-only system statistics skill (zero background polling)."""
 
     _SPEC = SkillSpec(
         name="system_status",
         task_name=TaskName.SYSTEM_STATUS,
-        description="Report read-only CPU, RAM, GPU, battery, storage, and uptime stats.",
-        arguments={"metric": "optional: all | cpu | ram | gpu | battery | disk | uptime"},
+        description="Report read-only CPU, RAM, GPU, battery, storage, uptime, network, and active app stats.",
+        arguments={"metric": "optional: all | cpu | ram | gpu | battery | disk | uptime | network | active_app"},
         permission=PermissionLevel.READ_ONLY,
     )
 
@@ -238,13 +322,13 @@ class SystemMonitorSkill(Skill):
 
     def validate_args(self, args: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
         raw = str(args.get("metric", "all")).strip().lower()
-        allowed = {"all", "cpu", "ram", "gpu", "battery", "disk", "uptime"}
+        allowed = {"all", "cpu", "ram", "gpu", "battery", "disk", "uptime", "network", "active_app"}
         parts = [p.strip() for p in raw.replace("+", ",").replace(" ", ",").split(",") if p.strip()]
         if not parts:
             parts = ["all"]
         invalid = [p for p in parts if p not in allowed]
         if invalid:
-            return False, f"Unknown metric '{raw}'. Allowed: all, cpu, ram, gpu, battery, disk, uptime."
+            return False, f"Unknown metric '{raw}'. Allowed: all, cpu, ram, gpu, battery, disk, uptime, network, active_app."
         return True, {"metric": ",".join(parts)}
 
     def collect(self, metric: str = "all") -> dict[str, Any]:
@@ -264,6 +348,10 @@ class SystemMonitorSkill(Skill):
             data["disk"] = _read_disk()
         if "all" in parts or "uptime" in parts:
             data["uptime"] = _read_uptime()
+        if "network" in parts:
+            data["network"] = _read_network()
+        if "active_app" in parts:
+            data["active_app"] = _read_active_app()
         return data
 
     def execute(self, args: dict[str, Any]) -> TaskResult:
@@ -302,6 +390,17 @@ class SystemMonitorSkill(Skill):
                 lines.append("  Storage : unavailable")
         if "uptime" in data:
             lines.append(f"  Uptime  : {data['uptime']}")
+        if "network" in data:
+            n = data["network"]
+            status_txt = "connected" if n.get("connected") else "offline"
+            extra = f" (Wi-Fi: {n['ssid']}" + (f", signal {n['signal']}" if n.get("signal") else "") + ")" if n.get("ssid") else ""
+            lines.append(f"  Network : {status_txt}{extra}")
+        if "active_app" in data:
+            a = data["active_app"]
+            if "process" in a:
+                lines.append(f"  Active  : {a['process']} — {a['title']}")
+            else:
+                lines.append("  Active  : unavailable")
 
         return TaskResult(
             ok=True,

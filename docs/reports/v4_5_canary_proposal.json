@@ -1,0 +1,89 @@
+{
+  "schema": "korusuke_v4_5_immutable_canary_proposal",
+  "created_at": "2027-01-01T20:35:48",
+  "authorized_operation": "canary_gpu_8_steps",
+  "training_started": false,
+  "dataset_version": "v4_5",
+  "dataset_dir": "data/training_v4/v4_5",
+  "dataset_sha256_lf": {
+    "train": "beeaf42f6b1c22220b8b1a51d5b13b904dea0a367d4acb39897f782b631bcb8f",
+    "val": "e9126567c88086e9bc1ae3022f07a613b2fe76917162183176b2e8b555df2310",
+    "test": "066c0e4fb092e6f88aeebe464b577754bde80a375d7bff2fc489eae2752f2a41"
+  },
+  "holdout_sha256_lf": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc",
+    "eval_v6_frozen": "cc7b6eabf23d023489fcfe4e81096923df5205c0898c9c60502b3015d5231a09"
+  },
+  "trainer_script": "scripts/train_v4_2_qlora.py",
+  "trainer_sha256_lf": "f4699d461d1de1b57970608e937b08dc769cc18d18dfb7931272e99cce30e996",
+  "base_model_id": "Qwen/Qwen2.5-3B-Instruct",
+  "adapter_strategy": "fresh_lora_adapter_on_pinned_base",
+  "candidate_output_tag": "korusuke-companion-v4_5-canary:3b",
+  "effective_config": {
+    "quantization": "NF4_double_quant",
+    "compute_dtype": "bfloat16_autocast",
+    "masked_only_fp32_ce": true,
+    "optimizer": "PagedAdamW8bit",
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "learning_rate": 3e-05,
+    "max_length": 768,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 16,
+    "max_optimizer_steps": 8,
+    "eval_every_steps": 4,
+    "seed": 1703,
+    "gradient_checkpointing": true
+  },
+  "safety_gates": {
+    "min_free_vram_mib": 6800,
+    "min_free_ram_gb": 3.5,
+    "thermal_pacing_start_c": 78.0,
+    "thermal_resume_c": 70.0,
+    "thermal_hard_cutoff_c": 85.0,
+    "non_finite_loss_or_grad_abort": true,
+    "refuse_competing_gpu_workloads": true
+  },
+  "measured_preflight_snapshot": {
+    "ram_total_gb": 15.22,
+    "ram_free_gb": 2.88,
+    "ram_used_pct": 81.1,
+    "gpu": {
+      "available": true,
+      "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+      "vram_total_mb": 8151,
+      "vram_free_mb": 5839
+    }
+  },
+  "promotion_gates_defined_before_training": {
+    "human_natural_hinglish_improved_over_v3_1": true,
+    "semantic_correctness_improved": true,
+    "repetition_count_le_1_on_30_turn": true,
+    "zero_critical_tool_safety_regressions": true,
+    "zero_increase_in_unauthorized_actions": true,
+    "zero_increase_in_false_success_claims": true,
+    "general_reasoning_preserved": true,
+    "frozen_v2_to_v6_no_critical_regression": true,
+    "validation_loss_alone_never_authorizes_promotion": true
+  },
+  "token_mask_audit_summary": {
+    "status": null,
+    "checked_rows": null,
+    "non_assistant_supervised_tokens": 0,
+    "over_length_rows": 0
+  },
+  "proposal_digest": "1c6b77031d42d2c345d5edb966fa75e4efef969824eeb75bb120eb072389d677"
+}

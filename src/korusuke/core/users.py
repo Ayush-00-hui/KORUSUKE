@@ -74,6 +74,13 @@ _GUEST_RESTRICTED_TOOLS: frozenset[str] = frozenset(
         "daily_briefing",
         "reset_memory",
         "vision_inspect",
+        "clipboard_control",
+        "hotkey_action",
+        "process_manager",
+        "workspace_control",
+        "dev_inspect",
+        "find_duplicates",
+        "control_center_status",
     }
 )
 

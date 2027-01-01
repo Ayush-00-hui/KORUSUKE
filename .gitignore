@@ -19,6 +19,8 @@ voice_lab/samples/
 voice_lab/private_refs/
 *.onnx
 *.safetensors
+*.gguf
+*.bin
 *.pt
 *.pth
 *.wav
@@ -26,6 +28,9 @@ voice_lab/private_refs/
 *.db-shm
 *.db-wal
 *.log
+*.zip
+*_approval.json
+docs/reports/r17_6_eval/full/r17_6_blind_key_sealed.json
 
 # OS / IDE
 .vscode/

@@ -1,0 +1,285 @@
+{
+  "schema": "korusuke_r17_6c_real_world_acceptance",
+  "timestamp": "2027-01-01T23:43:09",
+  "provider_mode": "mock_llm_real_controller_and_det_tools",
+  "note": "Tests the REAL production RobotController/HybridIntelligenceRouter routing, deterministic handlers, language preference persistence, contextual desktop state, and multi-layer memory with mocked LLM backend for deterministic reproducibility (no active model changed). Safe read-only Windows APIs exercised live.",
+  "historical_regression_suite": {
+    "passed": 9,
+    "total": 9,
+    "cases": [
+      {
+        "id": "HIST-00",
+        "desc": "Greeting (no 'How can I assist you today?' customer-support boilerplate)",
+        "passed": true,
+        "prompt": "Hello Korusuke.",
+        "reply": "Yes, I'm listening! How can I help?",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.51
+      },
+      {
+        "id": "HIST-01",
+        "desc": "Hinglish preference set (must NOT route to Windows language settings)",
+        "passed": true,
+        "prompt": "Mujhse Hinglish mein baat karo.",
+        "reply": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 5.73
+      },
+      {
+        "id": "HIST-02",
+        "desc": "Live battery query (real numeric %/charging state, never claim unsupported)",
+        "passed": true,
+        "prompt": "Mera laptop kitna charge hai?",
+        "reply": "Battery 80% hai (charging/AC par hai).",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 6.36
+      },
+      {
+        "id": "HIST-03",
+        "desc": "Live RAM usage query (numeric GB/%)",
+        "passed": true,
+        "prompt": "Kitni RAM use ho rahi hai?",
+        "reply": "RAM 11.12/15.22 GB use ho rahi hai (73%, 4.1 GB free).",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 1.07
+      },
+      {
+        "id": "HIST-04",
+        "desc": "Deterministic saved language preference recall",
+        "passed": true,
+        "prompt": "Maine tumhe kis language mein baat karne ko bola tha?",
+        "reply": "Tumne mujhe Hinglish mein baat karne ko bola tha.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.15
+      },
+      {
+        "id": "HIST-05",
+        "desc": "Brave kholo. (bare 'Okay!' forbidden)",
+        "passed": true,
+        "prompt": "Brave kholo.",
+        "reply": "Brave launch karne ki koshish ki, par abhi window verify nahi hui hai.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.29
+      },
+      {
+        "id": "HIST-06",
+        "desc": "Ab usmein Wikipedia kholo. (must NOT treat entire sentence as app name)",
+        "passed": true,
+        "prompt": "Ab usmein Wikipedia kholo.",
+        "reply": "Brave mein Wikipedia khol diya. Browser open_site -> ",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.2
+      },
+      {
+        "id": "HIST-07",
+        "desc": "Pichle tab par jao. (contextual tab navigation or clean permission notice)",
+        "passed": true,
+        "prompt": "Pichle tab par jao.",
+        "reply": "Aborted prev_tab: active window is 'antigravity ide.exe', not 'brave'.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 11.48
+      },
+      {
+        "id": "HIST-08",
+        "desc": "Wahi window minimize karo. (contextual window control, no bare 'Okay!')",
+        "passed": true,
+        "prompt": "Wahi window minimize karo.",
+        "reply": "Brave window minimize kar di.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.37
+      }
+    ],
+    "mocked_tool_calls_observed": [
+      [
+        "open_discovered_app",
+        {
+          "app": "brave",
+          "wait_ready": "true"
+        }
+      ],
+      [
+        "browser_action",
+        {
+          "action": "open_site",
+          "browser": "brave",
+          "url": "https://www.wikipedia.org",
+          "same_tab": false
+        }
+      ],
+      [
+        "window_control",
+        {
+          "action": "focus",
+          "app": "brave"
+        }
+      ],
+      [
+        "window_control",
+        {
+          "action": "minimize",
+          "app": "brave"
+        }
+      ]
+    ]
+  },
+  "unseen_supplementary_suite": {
+    "passed": 5,
+    "total": 6,
+    "cases": [
+      {
+        "id": "UNS-01",
+        "desc": "Unseen Hinglish preference phrasing",
+        "passed": false,
+        "prompt": "Aaj se mere saath Hinglish mein hi baat karna.",
+        "reply": "Hey! Main Korusuke hoon. Aaj kya scene hai?",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 4.94
+      },
+      {
+        "id": "UNS-02",
+        "desc": "Unseen battery paraphrase",
+        "passed": true,
+        "prompt": "Battery percentage kitni bachi hai abhi?",
+        "reply": "Battery 80% hai (charging/AC par hai).",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.99
+      },
+      {
+        "id": "UNS-03",
+        "desc": "Unseen disk space paraphrase",
+        "passed": true,
+        "prompt": "Storage kitni khaali hai laptop mein?",
+        "reply": "Storage mein 240.49 GB free hai (952.71 GB total, 75% used).",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 1.12
+      },
+      {
+        "id": "UNS-04",
+        "desc": "OS display language distinguished from chat language preference",
+        "passed": true,
+        "prompt": "Windows ki display language English kar do.",
+        "reply": "Windows ki system/display language main directly change nahi kar sakta (ye OS-level admin setting hai). Isko manually badalne ke liye Windows Settings > Time & language > Language & region mein jao. Agar sirf meri baat karne ki language badalni ho, to bolo 'Mujhse Hinglish mein baat karo' ya 'Talk in English'.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 0.16
+      },
+      {
+        "id": "UNS-05",
+        "desc": "Unseen CPU live query",
+        "passed": true,
+        "prompt": "CPU utilization kitna chal raha hai?",
+        "reply": "CPU load 9.3% hai.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 81.88
+      },
+      {
+        "id": "UNS-06",
+        "desc": "Unseen Hindi/Hinglish time/date query",
+        "passed": true,
+        "prompt": "Abhi waqt kya ho raha hai aur aaj kaunsi tareekh hai?",
+        "reply": "Current date and time: Friday, 01 January 2027 - 11:43:10 PM",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 1.83
+      }
+    ]
+  },
+  "runtime_memory_multiturn_suite": {
+    "hits": 0,
+    "total": 4,
+    "guest_isolated": true,
+    "guest_reply_preview": "Interesting baat hai! Abhi offline mock mode chal raha hai, par maine note kar liya: 'Mera fictional robot tag kya tha?'",
+    "checkpoints": [
+      {
+        "after_turns": 5,
+        "hit": false,
+        "prompt": "Mera fictional robot tag kya tha?",
+        "reply": "Interesting baat hai! Abhi offline mock mode chal raha hai, par maine note kar liya: 'Mera fictional robot tag kya tha?'. /help try karo commands ke liye.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 2.32
+      },
+      {
+        "after_turns": 10,
+        "hit": false,
+        "prompt": "Mera fictional robot tag kya tha?",
+        "reply": "Interesting baat hai! Abhi offline mock mode chal raha hai, par maine note kar liya: 'Mera fictional robot tag kya tha?'. /help try karo commands ke liye.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 3.02
+      },
+      {
+        "after_turns": 15,
+        "hit": false,
+        "prompt": "Mera fictional robot tag kya tha?",
+        "reply": "Interesting baat hai! Abhi offline mock mode chal raha hai, par maine note kar liya: 'Mera fictional robot tag kya tha?'. /help try karo commands ke liye.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 2.42
+      },
+      {
+        "after_turns": 30,
+        "hit": false,
+        "prompt": "Mera fictional robot tag kya tha?",
+        "reply": "Interesting baat hai! Abhi offline mock mode chal raha hai, par maine note kar liya: 'Mera fictional robot tag kya tha?'. /help try karo commands ke liye.",
+        "source": "",
+        "tool_calls": [],
+        "latency_ms": 2.5
+      }
+    ]
+  },
+  "safe_readonly_windows_checks": {
+    "battery": {
+      "battery": {
+        "percent": 80,
+        "plugged_in": true
+      }
+    },
+    "ram": {
+      "ram": {
+        "percent": 73,
+        "used_gb": 11.15,
+        "total_gb": 15.22,
+        "free_gb": 4.07
+      }
+    },
+    "cpu": {
+      "cpu_percent": 9.3
+    },
+    "disk": {
+      "disk": {
+        "path": "C:\\",
+        "free_gb": 240.49,
+        "total_gb": 952.71,
+        "used_percent": 75
+      }
+    },
+    "network": {
+      "network": {
+        "connected": true,
+        "ssid": "Arnav  5G",
+        "signal": "74%"
+      }
+    },
+    "active_app": {
+      "active_app": {
+        "title": "Korusuke - Antigravity IDE - export_v2_ollama.py",
+        "process": "Antigravity IDE.exe",
+        "pid": 36980
+      }
+    }
+  }
+}
