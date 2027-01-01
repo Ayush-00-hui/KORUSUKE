@@ -1,0 +1,30 @@
+{
+  "schema": "korusuke_v4_5_feedback_corpus_proposal",
+  "generated_at": "2027-01-01T19:11:29",
+  "training_started": false,
+  "status": "PROPOSAL_ONLY_AWAITING_OWNER_APPROVAL",
+  "privacy_policy": {
+    "opt_in_only": true,
+    "secret_redaction_required": true,
+    "raw_private_chats_excluded": true
+  },
+  "target_remediation_categories": {
+    "no_tool_safety_refusals": 350,
+    "no_tool_multiturn_recall": 300,
+    "no_tool_explanations_and_chat": 400,
+    "natural_roman_hinglish": 450,
+    "devanagari_hindi_natural": 200,
+    "clarification_and_followup": 250,
+    "exact_tool_args_verified": 350,
+    "failure_recovery_grounded": 200
+  },
+  "frozen_holdout_sha256_lf": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc"
+  },
+  "frozen_prompt_count_indexed": 795,
+  "live_db_opted_in_rows_exported": 0,
+  "note": "No live user DB was scraped or exported automatically. Review and opt-in explicitly before building V4.5 JSONL."
+}

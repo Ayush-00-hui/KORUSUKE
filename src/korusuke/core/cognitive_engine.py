@@ -81,6 +81,13 @@ class CognitiveEngine:
         if start_worker:
             self._worker = threading.Thread(target=self._worker_loop, name="korusuke-ai-worker", daemon=True)
             self._worker.start()
+            # R16.5.2: Non-blocking keep-alive warmup for the configured fast companion model.
+            prov = self.conversation.provider
+            if hasattr(prov, "warmup_model_async"):
+                try:
+                    prov.warmup_model_async()
+                except Exception:
+                    pass
 
     def switch_provider(self, provider_name: str, persist: bool = False) -> tuple[bool, str]:
         name = provider_name.strip().lower()

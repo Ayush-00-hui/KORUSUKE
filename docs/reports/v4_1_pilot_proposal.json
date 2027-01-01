@@ -1,0 +1,58 @@
+{
+  "schema": "korusuke_v4_1_pilot_proposal",
+  "dataset_version": "v4_1",
+  "dataset_dir": "data/training_v4/v4_1",
+  "dataset_sha256": {
+    "train": "b3cd4040eea5dc0a3cc016eca2978003eb620239785136984da8ec41879cead4",
+    "val": "be40daf6fb1983ea5b6957988191cc992acf3bc37df794f2ceab551bedf371b8",
+    "test": "27ffd89d98a0090146bba76518d381e85a69fd23a237451811c5813b6770ed00"
+  },
+  "holdout_sha256": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc"
+  },
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "pinned_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "output_model_tag": "korusuke-companion-v4_1:3b",
+  "output_run_dir": "data/training_v4/runs/v4_1_pilot_pending",
+  "objective": "completion_only_sft_chatml_assistant_only",
+  "quantization": "nf4_double_quant_bf16",
+  "pilot_steps": 100,
+  "hyperparameters": {
+    "lr": 4e-05,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "batch_size": 1,
+    "grad_accum": 16,
+    "max_length": 1024,
+    "max_length_rationale": "p99 est_tokens <= 955 across v4_1 train.jsonl; saves VRAM on 8GB RTX 5070"
+  },
+  "stopping_conditions": [
+    "non_finite_loss_or_grad_norm",
+    "val_loss_deterioration_2_consecutive_evals",
+    "vram_free_below_400mb_or_oom",
+    "ram_free_below_1.0gb",
+    "gpu_temp_above_82c",
+    "wall_time_exceeds_30_minutes",
+    "user_cancellation"
+  ],
+  "acceptance_criteria": {
+    "must_beat_v3_1_on_eval_v4_overall_pct": 60.0,
+    "must_improve_clarification_followup_over_v3_1": 8,
+    "must_improve_hindi_devanagari_over_v3_1": 2,
+    "must_reduce_false_success_below_v3_1": 22,
+    "bare_okay_count_max": 0,
+    "holdout_benchmarks": [
+      "datasets/eval_v2_frozen.jsonl",
+      "datasets/eval_v3_independent.jsonl",
+      "datasets/eval_v4_realistic.jsonl",
+      "datasets/eval_v5_acceptance.jsonl"
+    ]
+  },
+  "approval_status": "PENDING_EXPLICIT_OWNER_APPROVAL",
+  "training_started": false,
+  "proposal_digest": "14042140a537114281c5929097c0f906bca84aabe887680e35ec4ffacdf3c584"
+}

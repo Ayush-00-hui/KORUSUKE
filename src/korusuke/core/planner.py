@@ -470,7 +470,10 @@ class GoalPlanner:
         return f"https://www.google.com/search?q={low.replace(' ', '+')}"
 
     def _is_vague_song(self, query: str) -> bool:
-        return query.strip().lower() in {"something", "a song", "some song", "music", "any song", "koi gaana", "gana"}
+        return query.strip().lower() in {
+            "something", "a song", "some song", "song", "music", "any song",
+            "koi gaana", "gaana", "gana", "ek gaana", "koi song", "kuch bhi",
+        }
 
     def _parse_single_clause_steps(
         self,
@@ -720,6 +723,49 @@ class GoalPlanner:
             plan.is_compound = True
             return plan
 
+        # 2.5 "<Browser> is open, play <song/a song> over there" or "play <song> in <browser>/on youtube"
+        m_br_play = re.match(
+            r"^(?:(brave|chrome|edge|firefox)\s+(?:is\s+)?(?:already\s+)?open\s*[,;:\-]?\s*(?:and\s+)?)?"
+            r"(?:play|bajao|chalao)\s+(.+?)"
+            r"(?:\s+(?:over\s+there|there|on\s+it|in\s+it|on\s+youtube|in\s+(brave|chrome|edge|firefox)|on\s+(brave|chrome|edge|firefox)))*$",
+            cleaned_match,
+            re.IGNORECASE,
+        )
+        if m_br_play and (
+            m_br_play.group(1)
+            or m_br_play.group(3)
+            or m_br_play.group(4)
+            or re.search(r"\b(?:youtube|over\s+there|brave|chrome|edge|firefox)\b", cleaned_match, re.IGNORECASE)
+        ):
+            raw_browser = m_br_play.group(1) or m_br_play.group(3) or m_br_play.group(4) or "browser"
+            browser = self._normalize_browser_name(raw_browser, working_memory)
+            song = re.sub(
+                r"\s+(?:over\s+there|there|on\s+it|in\s+it|on\s+youtube|in\s+(?:brave|chrome|edge|firefox)|on\s+(?:brave|chrome|edge|firefox))\s*$",
+                "",
+                m_br_play.group(2).strip(" .!?"),
+                flags=re.IGNORECASE,
+            ).strip()
+            if self._is_vague_song(song):
+                plan = self.create_plan(cleaned, [])
+                plan.is_compound = True
+                b_label = browser.title() if browser else "your browser"
+                plan.clarification_prompt = f"Which song or artist would you like me to play on YouTube in {b_label}?"
+                plan.clarification_kind = f"play_song:youtube:{browser}"
+                return plan
+            steps = [
+                PlanStep(
+                    id="play_yt",
+                    name=f"Play '{song}' on YouTube in {browser}",
+                    tool="browser_action",
+                    args={"action": "youtube", "browser": browser, "query": song, "same_tab": True},
+                    expected_outcome=f"YouTube opened for {song} in {browser}",
+                    verification_condition="Browser window ready",
+                ),
+            ]
+            plan = self.create_plan(cleaned, steps)
+            plan.is_compound = True
+            return plan
+
         # 3. "Open Spotify and play <Song>" / "Open Spotify and resume" / "Spotify kholo aur <Song> bajao"
         m_sp = _SPOTIFY_PLAY_PLAN_RE.match(cleaned_match) or _SPOTIFY_PLAY_HI_RE.match(cleaned_match)
         if m_sp:
@@ -794,7 +840,20 @@ class GoalPlanner:
                     plan = self.create_plan(cleaned, c_steps)
                     plan.is_compound = True
                     plan.clarification_prompt = clar
-                    plan.clarification_kind = "safety_or_slot"
+                    # Preserve YouTube/browser context when compound request like "open youtube and play a song" needs a song name.
+                    has_yt = bool(re.search(r"\byoutube\b", cleaned, re.IGNORECASE)) or any(
+                        s.tool == "browser_action" and str(s.args.get("action", "")).startswith("youtube")
+                        for s in all_steps
+                    )
+                    if "which song or artist" in clar.lower():
+                        if has_yt:
+                            b_ctx = active_b or self._normalize_browser_name("browser", working_memory)
+                            plan.clarification_prompt = f"Which song or artist would you like me to play on YouTube in {b_ctx.title()}?"
+                            plan.clarification_kind = f"play_song:youtube:{b_ctx}"
+                        else:
+                            plan.clarification_kind = "play_song:spotify:"
+                    else:
+                        plan.clarification_kind = "safety_or_slot"
                     return plan
                 if not c_steps:
                     # Unknown clause in compound prompt -> allow LLM planner fallback if available
@@ -806,11 +865,14 @@ class GoalPlanner:
                 plan.is_compound = True
                 return plan
         # 7. Single-clause slot/safety clarification (e.g. reminder without time, email without recipient)
-        sc_steps, _, sc_clar = self._parse_single_clause_steps(cleaned_match, 1, working_memory=working_memory)
+        sc_steps, sc_b, sc_clar = self._parse_single_clause_steps(cleaned_match, 1, working_memory=working_memory)
         if sc_clar:
             plan = self.create_plan(cleaned, sc_steps)
             plan.clarification_prompt = sc_clar
-            plan.clarification_kind = "safety_or_slot"
+            if "which song or artist" in sc_clar.lower():
+                plan.clarification_kind = f"play_song:spotify:{sc_b or ''}"
+            else:
+                plan.clarification_kind = "safety_or_slot"
             return plan
         if sc_steps and sc_steps[0].tool == "add_reminder":
             return self.create_plan(cleaned, sc_steps)

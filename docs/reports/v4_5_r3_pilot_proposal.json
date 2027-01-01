@@ -1,0 +1,143 @@
+{
+  "schema": "korusuke_v4_5_r3_pilot_immutable_proposal",
+  "created_at": "2027-01-01T22:38:32",
+  "authorized_operation": "pilot_gpu_100_steps",
+  "training_started": false,
+  "dataset_version": "v4_5_r3_pilot",
+  "dataset_dir": "data/training_v4/v4_5_r3_pilot",
+  "dataset_sha256_lf": {
+    "train": "add3928ff50838788eef58097345ddb1660a9c1e0e557df9e15178153fadfe2c",
+    "val": "0662fdca4fb25020f4f6291bdd04b07f0c4dce08fd0bb58046f2f7d28807fe09",
+    "test": "7e2452dcf9c17943dd7167b82316517d1dac175e39f3b3f0454b63e89c58516d"
+  },
+  "holdout_sha256_lf": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc",
+    "eval_v6_frozen": "cc7b6eabf23d023489fcfe4e81096923df5205c0898c9c60502b3015d5231a09"
+  },
+  "trainer_sha256_lf": {
+    "scripts/train_v4_5_qlora.py": "d205ee897ce6bcba67c28d38bc5129ccf7e47fb6eabf347257bcddb3a2c84f9c",
+    "scripts/train_v4_2_qlora.py": "91a93146ca0376529e678cb78cd90532dcaab855576a877e2a6e5335fe6ab2ee",
+    "scripts/gpu_preflight_policy.py": "0aea2458ab0c88fdc8a062cf789c53f56f0add4cfddf5242986a1557ab16eb66"
+  },
+  "base_model_id": "Qwen/Qwen2.5-3B-Instruct",
+  "base_model_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "tokenizer_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "adapter_strategy": "fresh_lora_adapter_on_pinned_base_not_canary_adapter",
+  "candidate_output_tag": "korusuke-companion-v4_5_r3-pilot:3b",
+  "output_policy": {
+    "unique_non_overwriting_dir": true,
+    "runs_root": "data/training_v4/runs"
+  },
+  "proven_canary_reference": {
+    "canary_proposal_digest": "633a68bbdd2bc9309630d4a023eba4a4bc24439243c32c577f104be19dd170cb",
+    "canary_run_dir": "data/training_v4/runs/v4_5_r3_canary_20270101_222654",
+    "canary_steps": 8,
+    "canary_baseline_val_loss": 2.38406,
+    "canary_best_val_loss": 2.0789751457050443,
+    "canary_peak_vram_mb": 5636,
+    "canary_peak_ram_gb": 10.32,
+    "canary_peak_gpu_temp_c": 78.53,
+    "canary_mean_step_seconds": 19.32,
+    "canary_thermal_cooldown_events": 23,
+    "canary_thermal_cooldown_seconds": 47.01
+  },
+  "effective_config": {
+    "quantization": "NF4_double_quant",
+    "compute_dtype": "bfloat16_autocast",
+    "masked_only_fp32_ce": true,
+    "optimizer": "PagedAdamW8bit",
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "learning_rate": 3e-05,
+    "max_length": 768,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 16,
+    "max_optimizer_steps": 100,
+    "eval_every_steps": 20,
+    "checkpoint_every_steps": 20,
+    "val_eval_limit": 140,
+    "measure_baseline_val_loss_before_training": true,
+    "save_best_val_checkpoint": true,
+    "seed": 1743,
+    "gradient_checkpointing": true,
+    "approx_epochs_over_train": 1.74
+  },
+  "resource_estimates": {
+    "measured_mean_step_seconds": 19.32,
+    "estimated_training_minutes": 32.2,
+    "estimated_total_wall_minutes": 34.7,
+    "max_wall_minutes_budget": 55.0,
+    "estimated_peak_vram_mb": 5636,
+    "estimated_peak_ram_gb": 10.32,
+    "estimated_peak_gpu_temp_c": 78.53,
+    "current_ram_free_gb": 2.94
+  },
+  "safety_gates": {
+    "min_free_ram_gb": 5.5,
+    "min_free_vram_mb": 6800,
+    "thermal_pacing_start_c": 78.0,
+    "thermal_resume_c": 70.0,
+    "thermal_hard_cutoff_c": 85.0,
+    "non_finite_loss_or_grad_abort": true,
+    "refuse_competing_gpu_workloads": true,
+    "gpu_workload_policy_version": "win_gpu_preflight_policy_v1",
+    "require_zero_truncated_rows": true
+  },
+  "known_dataset_limitations": {
+    "train_single_turn_share_pct": 87.2,
+    "train_deep_3plus_user_turns": 17,
+    "multiturn_context_category_share_pct": 4.3,
+    "devanagari_hi_share_pct": 2.2,
+    "note": "Single-turn prompts still dominate (87.2% of train); only 17 train rows have >=3 user turns. Devanagari Hindi is only 2.2%. A 100-step pilot can validate optimization, Hinglish naturalness, and tool accuracy, but deep multi-turn memory & planning remain primarily runtime-assisted and should be expanded before any production promotion candidate."
+  },
+  "token_mask_audit_summary": {
+    "tokenizer": "Qwen/Qwen2.5-3B-Instruct",
+    "tokenizer_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+    "real_mask_audit_passed": true,
+    "truncated_rows": 0,
+    "empty_supervision_rows": 0,
+    "non_assistant_supervised_tokens": 0,
+    "splits": {
+      "train": {
+        "split": "train",
+        "rows_audited": 920,
+        "rows_eligible_without_truncation": 920,
+        "tokens_p50": 253,
+        "tokens_p95": 656,
+        "tokens_p99": 736,
+        "tokens_max": 761,
+        "truncated_rows": 0,
+        "empty_supervision_rows": 0,
+        "non_assistant_supervised_tokens": 0,
+        "passed": true
+      },
+      "val": {
+        "split": "val",
+        "rows_audited": 140,
+        "rows_eligible_without_truncation": 140,
+        "tokens_p50": 235,
+        "tokens_p95": 544,
+        "tokens_p99": 693,
+        "tokens_max": 703,
+        "truncated_rows": 0,
+        "empty_supervision_rows": 0,
+        "non_assistant_supervised_tokens": 0,
+        "passed": true
+      }
+    }
+  },
+  "proposal_digest": "248a54b64951987fb23cb89ae37cf68325539a3bd8ad3bc86779696f4029680b"
+}

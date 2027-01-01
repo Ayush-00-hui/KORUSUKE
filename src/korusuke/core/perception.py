@@ -12,11 +12,16 @@ from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.emotion import EmotionEngine
 from korusuke.models import Emotion, TurnResult
 from korusuke.voice.aec import AcousticEchoCanceller
-from korusuke.voice.base import SpeechOutputInterface, VoiceInputInterface
+from korusuke.voice.base import SpeechOutputInterface, SpeechRequest, VoiceInputInterface
 from korusuke.voice.listener import ContinuousVoiceListener
-from korusuke.voice.state_machine import VoiceInteractionFSM
-from korusuke.voice.stt import PushToTalkVoiceInput, create_stt_backend
-from korusuke.voice.tts import create_tts_backend
+from korusuke.voice.state_machine import VoiceInteractionFSM, VoiceState
+from korusuke.voice.stt import (
+    PushToTalkVoiceInput,
+    create_stt_backend,
+    needs_clarification_for_consequential,
+    normalize_hinglish_transcript,
+)
+from korusuke.voice.tts import create_tts_backend, get_voice_preset, sanitize_for_speech
 from korusuke.voice.vad import SemanticTurnDetector, VoiceActivityDetector
 from korusuke.voice.wakeword import (
     NullWakeWordBackend,
@@ -200,16 +205,34 @@ class PerceptionManager:
             self._on_transcript_cb(text)
 
     def interrupt_speech(self) -> bool:
+        t0 = time.perf_counter()
         was_speaking = self.speech_output.is_speaking
         self.speech_output.stop()
+        stop_ms = (time.perf_counter() - t0) * 1000.0
         if was_speaking:
-            self.voice_fsm.interrupt()
+            self.voice_fsm.transition(VoiceState.INTERRUPTED)
+        resume_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_interrupt_metrics = {
+            "was_speaking": bool(was_speaking),
+            "stop_return_ms": round(stop_ms, 2),
+            "fsm_transition_ms": round(resume_ms, 2),
+            "silent_confirmed": not self.speech_output.is_speaking,
+        }
         return was_speaking
 
-    def speak(self, text: str) -> bool:
+    def speak(self, text: str, language: str | None = None, emotion: str = "idle") -> bool:
         if not text or not self.speech_output.is_available() or self.speech_output.is_muted or self._shutdown_event.is_set():
             return False
-        return self.speech_output.speak(text, language=self._cfg_mgr.config.voice.tts_language)
+        safe_text = sanitize_for_speech(text)
+        if not safe_text:
+            return False
+        cfg_lang = str(self._cfg_mgr.config.voice.tts_language or "auto")
+        eff_lang = language if (language and language != "auto" and cfg_lang == "auto") else cfg_lang
+        # Apply emotion preset metadata via SpeechRequest when supported by backend!
+        _ = get_voice_preset(emotion)
+        if hasattr(self.speech_output, "speak_request"):
+            return self.speech_output.speak_request(SpeechRequest(text=safe_text, language=eff_lang, emotion=emotion))
+        return self.speech_output.speak(safe_text, language=eff_lang)
 
     def reload_stt_backend(self) -> None:
         was_running = self.voice_listener is not None and self.voice_listener.is_running
@@ -255,18 +278,45 @@ class PerceptionManager:
 
     def _finish_ptt_worker(self) -> None:
         try:
+            self.voice_fsm.transition(VoiceState.TRANSCRIBING)
             transcript = self.voice_input.stop_and_transcribe()
             if transcript is None:
+                self.voice_fsm.transition(VoiceState.IDLE)
                 return
             if transcript.text.strip():
-                cleaned = transcript.text.strip()
+                raw_orig = getattr(transcript, "raw_text", "") or transcript.text.strip()
+                _, norm_tx, _ = normalize_hinglish_transcript(transcript.text.strip())
+                need_clar, clar_msg = needs_clarification_for_consequential(norm_tx, float(getattr(transcript, "confidence", 1.0)))
+                if need_clar:
+                    self.voice_fsm.transition(VoiceState.RECOVERING)
+                    self._on_result(
+                        TurnResult(
+                            user_text=raw_orig,
+                            reply=clar_msg,
+                            emotion=Emotion.CONFUSED,
+                            provider="stt_guard",
+                            route="stt_clarification",
+                            error=clar_msg,
+                        )
+                    )
+                    return
                 self._on_result(
-                    TurnResult(user_text="[voice]", reply=f"Heard: {cleaned}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+                    TurnResult(user_text=raw_orig, reply=f"Heard: {norm_tx}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
                 )
                 if self._bus:
-                    self._bus.publish(EventTopics.TRANSCRIPT_RECEIVED, {"text": cleaned}, source="ptt")
-                self._on_transcript_cb(cleaned)
+                    self._bus.publish(
+                        EventTopics.TRANSCRIPT_RECEIVED,
+                        {
+                            "text": norm_tx,
+                            "raw_text": raw_orig,
+                            "confidence": float(getattr(transcript, "confidence", 1.0)),
+                            "language": str(getattr(transcript, "language", "auto")),
+                        },
+                        source="ptt",
+                    )
+                self._on_transcript_cb(norm_tx)
             elif transcript.error:
+                self.voice_fsm.transition(VoiceState.RECOVERING)
                 self._on_result(
                     TurnResult(
                         user_text="/mic ptt",
@@ -279,6 +329,7 @@ class PerceptionManager:
                 )
         except Exception as exc:
             logger.exception("PTT transcription failed")
+            self.voice_fsm.transition(VoiceState.RECOVERING)
             self._on_result(
                 TurnResult(
                     user_text="/mic ptt",

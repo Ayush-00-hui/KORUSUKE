@@ -210,6 +210,10 @@ class TieredModelRouter:
         "llama3.1:8b",
         "mistral:7b",
     )
+    # Phase R13.3 Layer D: Experimental shadow-only candidates (NEVER routed for live side effects).
+    SHADOW_CANDIDATES: tuple[str, ...] = (
+        "korusuke-companion-v4_4:3b",
+    )
     VISION_CANDIDATES: tuple[str, ...] = (
         "qwen2.5vl",
         "qwen2-vl",
@@ -239,6 +243,18 @@ class TieredModelRouter:
                     return orig
         return None
 
+    @classmethod
+    def is_shadow_only(cls, model_name: str) -> bool:
+        low = (model_name or "").strip().lower()
+        return any(low == s.lower() for s in cls.SHADOW_CANDIDATES)
+
+    def _safe_production_fallback(self, default_model: str, installed: list[str]) -> str:
+        """Never allow a shadow-only candidate (e.g. V4.4) to leak via default_model fallback."""
+        if default_model and not self.is_shadow_only(default_model):
+            return default_model
+        prod = self._match_installed(self.FAST_CANDIDATES, installed) or self._match_installed(self.DEEP_CANDIDATES, installed)
+        return prod or ""
+
     def select_model(
         self,
         cognitive_mode: str,
@@ -248,14 +264,15 @@ class TieredModelRouter:
         has_tools: bool = False,
         requires_vision: bool = False,
     ) -> TierSelection:
-        installed = [m.strip() for m in installed_models if m and m.strip()]
+        installed = [m.strip() for m in installed_models if m and m.strip() and not self.is_shadow_only(m)]
         mode = (cognitive_mode or "").strip().lower()
+        safe_default = self._safe_production_fallback(default_model, installed)
 
         if requires_vision:
             vlm = self._match_installed(self.VISION_CANDIDATES, installed)
             if vlm:
                 return TierSelection(model=vlm, tier=ModelTier.VISION, reason="vision model matched", switched=(vlm != default_model))
-            return TierSelection(model=default_model, tier=ModelTier.DEEP, reason="no local VLM pulled; baseline retained")
+            return TierSelection(model=safe_default, tier=ModelTier.DEEP, reason="no local VLM pulled; safe production baseline retained", switched=(safe_default != default_model))
 
         if mode in {"fast", "conversation"} and not has_tools:
             fast = self._match_installed(self.FAST_CANDIDATES, installed)
@@ -267,13 +284,13 @@ class TieredModelRouter:
                     switched=(fast != default_model),
                 )
             return TierSelection(
-                model=default_model,
+                model=safe_default,
                 tier=ModelTier.BALANCED,
-                reason="fast-tier model not pulled locally; using baseline",
-                switched=False,
+                reason="fast-tier model not pulled locally; safe production baseline retained",
+                switched=(safe_default != default_model),
             )
 
-        deep = self._match_installed(self.DEEP_CANDIDATES, installed) or default_model
+        deep = self._match_installed(self.DEEP_CANDIDATES, installed) or safe_default
         return TierSelection(
             model=deep,
             tier=ModelTier.DEEP,

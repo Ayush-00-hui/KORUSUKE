@@ -142,6 +142,52 @@ class ProceduralSkillStore:
             created_at=created_at,
         )
 
+    def save_discovered_skill(
+        self,
+        name: str,
+        steps: list[dict[str, Any]],
+        *,
+        trigger_phrases: list[str] | None = None,
+    ) -> ProceduralSkill:
+        """Cache a newly verified workflow in REVIEWABLE state (approved=False — never auto-grants permissions)."""
+        return self.save_skill(name, steps, trigger_phrases=trigger_phrases, approved=False)
+
+    def list_pending_skills(self) -> list[dict[str, Any]]:
+        """Return reviewable candidate skills awaiting owner approval."""
+        with self.memory._lock:
+            rows = self.memory._conn.execute(
+                "SELECT skill_id, name, trigger_phrases_json, steps_json, approved, created_at FROM procedural_skills WHERE approved = 0 ORDER BY created_at DESC"
+            ).fetchall()
+        return [
+            {
+                "skill_id": str(r["skill_id"]),
+                "name": str(r["name"]),
+                "triggers": json.loads(r["trigger_phrases_json"] or "[]"),
+                "steps": json.loads(r["steps_json"] or "[]"),
+                "approved": False,
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    def set_skill_approval(self, name: str, *, approved: bool) -> bool:
+        """Owner-controlled approve/disable toggle — learned skills NEVER self-approve."""
+        clean_name = " ".join((name or "").strip().lower().split())
+        with self.memory._lock:
+            cur = self.memory._conn.execute(
+                "UPDATE procedural_skills SET approved = ? WHERE name = ?",
+                (1 if approved else 0, clean_name),
+            )
+            self.memory._conn.commit()
+            return cur.rowcount > 0
+
+    def delete_skill(self, name: str) -> bool:
+        clean_name = " ".join((name or "").strip().lower().split())
+        with self.memory._lock:
+            cur = self.memory._conn.execute("DELETE FROM procedural_skills WHERE name = ?", (clean_name,))
+            self.memory._conn.commit()
+            return cur.rowcount > 0
+
     def save_plan_as_skill(self, name: str, plan: ExecutionPlan, *, trigger_phrases: list[str] | None = None) -> ProceduralSkill:
         steps = [
             {

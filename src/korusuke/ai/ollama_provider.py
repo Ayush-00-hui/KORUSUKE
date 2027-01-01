@@ -79,9 +79,52 @@ class OllamaProvider(AIProvider):
         try:
             resp = self._client.get(f"{self.base_url}/api/tags")
             resp.raise_for_status()
-            return [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+            models = list(resp.json().get("models", []))
+            with self._lock:
+                if not hasattr(self, "_digest_cache"):
+                    self._digest_cache: dict[str, str] = {}
+                for m in models:
+                    nm = str(m.get("name") or "")
+                    dg = str(m.get("digest") or "")[:12]
+                    if nm and dg:
+                        self._digest_cache[nm] = dg
+            return [m.get("name", "") for m in models if m.get("name")]
         except httpx.HTTPError:
             return []
+
+    def get_model_digest(self, model_name: str = "") -> str:
+        target = (model_name or self.model).strip()
+        with self._lock:
+            dmap = getattr(self, "_digest_cache", {})
+            if target in dmap:
+                return dmap[target]
+        self.list_models()
+        with self._lock:
+            return getattr(self, "_digest_cache", {}).get(target, "")
+
+    def warmup_model_async(self, model_name: str = "") -> None:
+        """Non-blocking keep-alive warmup for the selected fast companion model."""
+        target = (model_name or self.model).strip()
+        if not target:
+            return
+
+        def _warm() -> None:
+            try:
+                self._client.post(
+                    f"{self.base_url}/api/chat",
+                    json={
+                        "model": target,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": False,
+                        "keep_alive": self.keep_alive,
+                        "options": {"num_predict": 1, "num_ctx": max(512, self.num_ctx)},
+                    },
+                    timeout=30.0,
+                )
+            except Exception:
+                logger.debug("Async Ollama warmup skipped for '%s'", target)
+
+        threading.Thread(target=_warm, daemon=True, name=f"ollama-warm-{target[:16]}").start()
 
     def list_running_models(self) -> list[dict[str, Any]]:
         try:
@@ -269,6 +312,17 @@ class OllamaProvider(AIProvider):
         data = resp.json()
         msg = data.get("message", {}) or {}
         raw_content = str(msg.get("content") or "")
+        # Retry once without JSON grammar constraint if a 3B model returned an empty string in chat mode.
+        if not use_native_tools and not raw_content.strip() and (context.cancel_event is None or not context.cancel_event.is_set()):
+            retry_payload = {k: v for k, v in payload.items() if k != "format"}
+            with self._concurrency_sem:
+                retry_resp = self._post_with_retry(retry_payload, context.cancel_event)
+            rdata = retry_resp.json()
+            rmsg = rdata.get("message", {}) or {}
+            raw_content = str(rmsg.get("content") or "")
+            if raw_content.strip():
+                data = rdata
+                msg = rmsg
         native_calls = ResponseValidator._validate_tool_calls(msg.get("tool_calls"))
         if native_calls and not raw_content.strip():
             raw_content = json.dumps({"reply": "", "emotion": "thinking"})
@@ -399,6 +453,29 @@ class OllamaProvider(AIProvider):
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         raw_content = "".join(chunks)
+        # Retry once without JSON grammar constraint if a 3B model returned empty content in chat mode.
+        if (
+            not cancelled
+            and not use_native_tools
+            and not raw_native_calls
+            and not raw_content.strip()
+            and not ev.is_set()
+        ):
+            retry_payload = {k: v for k, v in payload.items() if k != "format"}
+            retry_payload["stream"] = False
+            try:
+                with self._concurrency_sem:
+                    rresp = self._post_with_retry(retry_payload, ev)
+                rdata = rresp.json()
+                rmsg = rdata.get("message", {}) or {}
+                rc = str(rmsg.get("content") or "")
+                if rc.strip():
+                    raw_content = rc
+                    eval_count = int(rdata.get("eval_count") or eval_count)
+                    eval_dur_ns = int(rdata.get("eval_duration") or eval_dur_ns)
+                    latency_ms = (time.perf_counter() - t0) * 1000.0
+            except Exception:
+                pass
         native_calls = ResponseValidator._validate_tool_calls(raw_native_calls)
         if native_calls and not raw_content.strip():
             raw_content = json.dumps({"reply": "", "emotion": "thinking"})

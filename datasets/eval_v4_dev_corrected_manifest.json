@@ -1,0 +1,12 @@
+{
+  "schema": "korusuke_eval_v4_dev_corrected_manifest",
+  "total_cases": 220,
+  "sha256_lf": "a84bce6a1675520585417b0aa53129a997641363bb8052e853426116803258ad",
+  "source_preserved": "datasets/eval_v4_realistic.jsonl",
+  "benchmark_role": "DEVELOPMENT_BENCHMARK_NOT_INDEPENDENT_HOLDOUT",
+  "fixes_applied": [
+    "EV4-062: arjit -> arijit",
+    "EV4-121: beliver -> believer",
+    "EV4-166: daily_briefing -> daily_agenda"
+  ]
+}

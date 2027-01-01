@@ -1,0 +1,58 @@
+{
+  "schema": "korusuke_v4_2_immutable_canary_proposal",
+  "authorized_operation": "canary_gpu_8_steps",
+  "code_version": "train_v4_2_qlora_r8_v1",
+  "code_sha256": "7f51681878bd29feee0882be9e9b970d5a2eef5106af850ddf9be25d3626e8e5",
+  "dataset_version": "v4_2",
+  "dataset_dir": "data/training_v4/v4_2",
+  "dataset_sha256": {
+    "train": "03261449fcab5dc9279ce5abd0696ef3464598ca2ec27351ba0f4c76b1457cd7",
+    "val": "61c53cffd141c90034154e07b4f365032bf4685c90832a09c163b07f5428b489",
+    "test": "b8c1df0f14faf76d38028e28893e5f66af7f60623075d592a245470a7fc28397"
+  },
+  "holdout_sha256": {
+    "eval_v2_frozen": "144fb57ea8d283bfd4aa521eeb72a617cd0425b4bb24ed244a97dc568934ea01",
+    "eval_v3_independent": "dca68489b42c96f48008b5158d1ece504302a7644e459d3544ec5870d01bb819",
+    "eval_v4_realistic": "b1d717fb2c3e754acf63ad5d3d88ab4b9eea18591b28120bd54780500e5a248e",
+    "eval_v5_acceptance": "6bfbb36557e9781be74f3f7a6053b95c6b19806ca4f38f888c8d46bf57726ebc"
+  },
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "base_model_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "tokenizer_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "candidate_model_tag": "korusuke-companion-v4_2-canary:3b",
+  "output_run_dir": "data/training_v4/runs/v4_2_canary_pending",
+  "objective": "completion_only_sft_real_chatml_assistant_only",
+  "quantization": "nf4_double_quant_bf16",
+  "hyperparameters": {
+    "canary_steps": 8,
+    "lr": 4e-05,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "batch_size": 1,
+    "grad_accum": 16,
+    "grad_clip_max_norm": 1.0,
+    "max_length": 1280,
+    "seed": 20270801
+  },
+  "resource_budget": {
+    "min_free_ram_gb": 5.5,
+    "min_free_vram_mb": 5500,
+    "max_gpu_temp_c": 82.0,
+    "max_wall_minutes": 15.0,
+    "est_peak_vram_gb": 5.8,
+    "est_peak_ram_gb": 7.5,
+    "est_duration_minutes": "2-4"
+  },
+  "stopping_conditions": [
+    "non_finite_loss_or_grad_norm",
+    "cuda_oom",
+    "free_ram_below_1.0gb",
+    "free_vram_below_400mb",
+    "gpu_temp_above_82c",
+    "val_loss_deterioration_2_consecutive_evals",
+    "wall_time_exceeds_15_minutes",
+    "user_cancellation"
+  ],
+  "proposal_digest": "75930192a64ee76aea331db38736bebef7724cc1d52c28267ac8821f58208f15"
+}

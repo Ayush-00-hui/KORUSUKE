@@ -70,6 +70,11 @@ STANDARD_TOOLS: frozenset[str] = BASIC_TOOLS | frozenset(
         "delete_reminder",
         "reset_memory",
         "vision_inspect",
+        "clipboard_control",
+        "process_manager",
+        "workspace_control",
+        "find_duplicates",
+        "control_center_status",
     }
 )
 
@@ -82,6 +87,8 @@ ADVANCED_TOOLS: frozenset[str] = STANDARD_TOOLS | frozenset(
         "uia_action",
         "uia_screenshot",
         "power_control",
+        "hotkey_action",
+        "dev_inspect",
     }
 )
 

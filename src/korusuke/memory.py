@@ -420,9 +420,166 @@ class MemoryManager:
             return int(row[0]) if row else 0
 
     def close(self) -> None:
+        self._stop_embed_worker()
         with self._lock:
             self._closed = True
             self._conn.close()
+        emb = self._embedder
+        if emb is not None and hasattr(emb, "close"):
+            try:
+                emb.close()
+            except Exception:
+                pass
+
+    def _ensure_embed_queue(self) -> None:
+        import queue
+
+        if hasattr(self, "_embed_queue"):
+            return
+        self._embed_queue: queue.Queue[tuple[str, str] | None] = queue.Queue(maxsize=256)
+        self._embed_thread: threading.Thread | None = threading.Thread(
+            target=self._embed_worker_loop,
+            name="korusuke-mem-embed-idx",
+            daemon=True,
+        )
+        self._embed_thread.start()
+
+    def _stop_embed_worker(self) -> None:
+        q = getattr(self, "_embed_queue", None)
+        t = getattr(self, "_embed_thread", None)
+        if q is not None:
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
+        if t is not None and t.is_alive():
+            t.join(timeout=1.0)
+
+    def _embed_worker_loop(self) -> None:
+        """Background embedding indexer — NEVER holds self._lock during inference, skips stale/forgotten rows."""
+        import queue
+
+        while True:
+            try:
+                item = self._embed_queue.get(timeout=0.5)
+            except queue.Empty:
+                if getattr(self, "_closed", False):
+                    break
+                continue
+            if item is None:
+                break
+            mem_id, text = item
+            if getattr(self, "_closed", False) or self._embedder is None:
+                continue
+            try:
+                from korusuke.core.embeddings import pack_vector, vector_tag
+
+                # Compute vector OUTSIDE self._lock so SQLite stays instant (<1ms)!
+                vec = self._embedder.encode_one(text)
+                if not vec:
+                    continue
+                vtag = vector_tag(str(self._embedder.backend_name), len(vec))
+                with self._lock:
+                    if getattr(self, "_closed", False):
+                        break
+                    # Never reinsert vectors for forgotten or superseded memories!
+                    row = self._conn.execute(
+                        "SELECT is_active FROM long_term_memories WHERE id = ?",
+                        (mem_id,),
+                    ).fetchone()
+                    if not row or not int(row["is_active"] or 0):
+                        continue
+                    self._conn.execute(
+                        """
+                        INSERT INTO memory_vectors (mem_id, backend, vector_blob, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(mem_id) DO UPDATE SET backend=excluded.backend, vector_blob=excluded.vector_blob, updated_at=excluded.updated_at
+                        """,
+                        (mem_id, vtag, pack_vector(vec), _now_iso()),
+                    )
+                    self._conn.commit()
+            except Exception:
+                continue
+
+    def start_background_warmup(self) -> None:
+        """Optionally warm up the isolated embedding worker asynchronously without blocking startup."""
+        emb = self._embedder
+        if emb is not None and hasattr(emb, "warmup_async"):
+            emb.warmup_async()
+
+    def _enqueue_vector_upsert(self, mem_id: str, text: str) -> None:
+        if self._embedder is None:
+            return
+        try:
+            self._ensure_embed_queue()
+            self._embed_queue.put_nowait((mem_id, text))
+        except Exception:
+            pass  # Queue full — lexical FTS5 + exact key recall remain authoritative!
+
+    def flush_embedding_queue(self, timeout_s: float = 5.0) -> bool:
+        """Wait briefly for queued background embedding writes (used by tests & diagnostics)."""
+        import time
+
+        q = getattr(self, "_embed_queue", None)
+        if q is None:
+            return True
+        deadline = time.monotonic() + max(0.1, float(timeout_s))
+        while not q.empty() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return q.empty()
+
+    def memory_health(self) -> dict[str, Any]:
+        """Structured diagnostics across memory layers and embedding backend (never triggers ML imports)."""
+        with self._lock:
+            msgs = int(self._conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0])
+            ltm = int(self._conn.execute("SELECT COUNT(*) FROM long_term_memories WHERE is_active = 1").fetchone()[0])
+            prefs = int(self._conn.execute("SELECT COUNT(*) FROM preferences").fetchone()[0])
+            routines = int(self._conn.execute("SELECT COUNT(*) FROM routines").fetchone()[0])
+            skills = int(self._conn.execute("SELECT COUNT(*) FROM procedural_skills").fetchone()[0])
+            kg_edges = int(self._conn.execute("SELECT COUNT(*) FROM kg_edges WHERE is_current = 1").fetchone()[0])
+        emb_health = (
+            self._embedder.health_status()
+            if self._embedder is not None and hasattr(self._embedder, "health_status")
+            else {"backend": "none", "is_neural": False, "fallback_active": True, "worker_status": "disabled"}
+        )
+        return {
+            "episodic_messages": msgs,
+            "active_long_term_memories": ltm,
+            "preferences": prefs,
+            "procedural_routines": routines,
+            "procedural_skills": skills,
+            "active_kg_edges": kg_edges,
+            "embedder": emb_health,
+        }
+
+    def consolidate_memories(self) -> dict[str, Any]:
+        """Bounded, transparent consolidation audit (never promotes unverified LLM guesses)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, category, mem_key, mem_value, verified, is_active, updated_at FROM long_term_memories ORDER BY updated_at DESC LIMIT 500"
+            ).fetchall()
+        seen_active: dict[tuple[str, str], str] = {}
+        duplicates = 0
+        superseded = 0
+        unverified = 0
+        for r in rows:
+            if not int(r["is_active"] or 0):
+                superseded += 1
+                continue
+            if not int(r["verified"] or 0):
+                unverified += 1
+            sig = (str(r["category"]), str(r["mem_key"]).strip().lower())
+            if sig in seen_active:
+                duplicates += 1
+            else:
+                seen_active[sig] = str(r["id"])
+        return {
+            "scanned": len(rows),
+            "active_unique_keys": len(seen_active),
+            "duplicates_found": duplicates,
+            "superseded_inactive": superseded,
+            "unverified_kept_unpromoted": unverified,
+        }
 
     # --- Conversation history & summaries ---
 
@@ -635,7 +792,10 @@ class MemoryManager:
             ),
         )
         self._fts_upsert_locked(new_id, cat, ckey, cval)
-        self._vector_upsert_locked(new_id, f"{ckey} {cval}")
+        # Phase R14.1: Immediate SQLite persistence (<1ms). Preferences skip embeddings;
+        # semantic memories index asynchronously without holding self._lock!
+        if cat != "preference":
+            self._enqueue_vector_upsert(new_id, f"{ckey} {cval}")
         return new_id
 
     def _vector_upsert_locked(self, mem_id: str, text: str) -> None:
@@ -1020,31 +1180,24 @@ class MemoryManager:
         sem_scores: dict[str, float] = {}
         if self._embedder is not None and query.strip() and ltm_items:
             try:
-                from korusuke.core.embeddings import cosine_similarity, pack_vector, unpack_vector
+                from korusuke.core.embeddings import cosine_similarity, vector_tag, unpack_vector
 
-                q_vec = self._embedder.encode_one(query)
-                b_name = str(self._embedder.backend_name)
-                with self._lock:
-                    vrows = self._conn.execute(
-                        "SELECT mem_id, backend, vector_blob FROM memory_vectors WHERE backend = ?",
-                        (b_name,),
-                    ).fetchall()
-                vec_map = {str(vr["mem_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
-                missing_items = [it for it in ltm_items if it["id"] not in vec_map]
-                if missing_items:
-                    new_vecs = self._embedder.encode([f"{m['mem_key']} {m['mem_value']}" for m in missing_items])
-                    with self._lock:
-                        for m, nv in zip(missing_items, new_vecs):
-                            vec_map[m["id"]] = nv
-                            self._conn.execute(
-                                "INSERT OR REPLACE INTO memory_vectors (mem_id, backend, vector_blob, updated_at) VALUES (?, ?, ?, ?)",
-                                (m["id"], b_name, pack_vector(nv), _now_iso()),
-                            )
-                        self._conn.commit()
-                for it in ltm_items:
-                    v = vec_map.get(it["id"], [])
-                    if v:
-                        sem_scores[it["id"]] = max(0.0, cosine_similarity(q_vec, v))
+                # Only use semantic vectors synchronously when worker is ALREADY healthy (never block!).
+                hs = self._embedder.health_status() if hasattr(self._embedder, "health_status") else {}
+                if hs.get("worker_status") == "healthy" or hs.get("fallback_active"):
+                    q_vec = self._embedder.encode_one(query)
+                    if q_vec:
+                        b_tag = vector_tag(str(self._embedder.backend_name), len(q_vec))
+                        with self._lock:
+                            vrows = self._conn.execute(
+                                "SELECT mem_id, backend, vector_blob FROM memory_vectors WHERE backend = ?",
+                                (b_tag,),
+                            ).fetchall()
+                        vec_map = {str(vr["mem_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
+                        for it in ltm_items:
+                            v = vec_map.get(it["id"], [])
+                            if v and len(v) == len(q_vec):
+                                sem_scores[it["id"]] = max(0.0, cosine_similarity(q_vec, v))
             except Exception:
                 pass
 
@@ -1054,6 +1207,9 @@ class MemoryManager:
             text = f"{item['mem_key']} {item['mem_value']}"
             tokens = _tokenize(text)
             overlap = len(q_tokens & tokens)
+            key_tokens = _tokenize(item["mem_key"].replace("_", " "))
+            exact_key_bonus = 2.6 if (key_tokens and key_tokens <= q_tokens) else (1.4 if (key_tokens & q_tokens) else 0.0)
+            id_bonus = 2.8 if any(tok in item["mem_value"].lower() and ("-" in tok or any(ch.isdigit() for ch in tok)) for tok in q_tokens if len(tok) >= 3) else 0.0
             trigram = _trigram_cosine(query, text)
             fts_bonus = fts_map.get(item["id"], 0.0)
             sem_sim = sem_scores.get(item["id"], 0.0)
@@ -1061,10 +1217,12 @@ class MemoryManager:
             base_weight = 0.4 if item["mem_key"] in {"user_name", "main_project"} else 0.05
             score = (
                 overlap * 1.8
+                + exact_key_bonus
+                + id_bonus
                 + trigram * 2.0
                 + fts_bonus
                 + (sem_sim * 3.2 if sem_sim >= 0.28 else 0.0)
-                + (recency_bonus if (overlap or trigram > 0.12 or sem_sim >= 0.32 or not q_tokens) else 0.0)
+                + (recency_bonus if (overlap or exact_key_bonus > 0 or trigram > 0.12 or sem_sim >= 0.32 or not q_tokens) else 0.0)
                 + (base_weight if item["verified"] else 0.0)
             )
             if score >= min_score or (not q_tokens and item["verified"]):

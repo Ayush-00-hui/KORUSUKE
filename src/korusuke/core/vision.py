@@ -10,14 +10,29 @@ Rules:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from korusuke.agent.file_assistant import ScopedFileAssistant
+from korusuke.privacy import redact_secrets
 from korusuke.skills.web_search import sanitize_untrusted_web_text
 
 logger = logging.getLogger(__name__)
+
+_OTP_CODE_RE = re.compile(r"(?i)\b(otp|verification\s+code|auth(?:entication)?\s+code|passcode|pin)\s*[:=-]?\s*(\d{4,8})\b")
+_CARD_LIKE_RE = re.compile(r"\b(?:\d[ -]?){13,16}\b")
+
+
+def redact_sensitive_ocr_text(text: str) -> str:
+    """Redact API keys, tokens, OTP/verification codes, PINs, and card-like digits from OCR output."""
+    if not text:
+        return ""
+    cleaned, _ = redact_secrets(text)
+    cleaned = _OTP_CODE_RE.sub(lambda m: f"{m.group(1)}: [REDACTED]", cleaned)
+    cleaned = _CARD_LIKE_RE.sub("[REDACTED_NUMBER]", cleaned)
+    return cleaned
 
 
 @dataclass
@@ -207,7 +222,7 @@ class VisionService:
         if self.policy.allow_ocr:
             ocr_obs = self.ocr_authorized_image(target_path)
             if ocr_obs.ok:
-                ocr_text = ocr_obs.ocr_text
+                ocr_text = redact_sensitive_ocr_text(ocr_obs.ocr_text)
 
         vlm_model = None
         if ollama_provider is not None and hasattr(ollama_provider, "list_models"):

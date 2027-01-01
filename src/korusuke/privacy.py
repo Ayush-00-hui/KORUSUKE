@@ -16,13 +16,20 @@ logger = logging.getLogger(__name__)
 # Patterns catching common accidentally pasted secrets/credentials.
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("openai_key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
     ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     ("bearer_token", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")),
     (
         "kv_secret",
-        re.compile(r"(?i)\b(password|passwd|pwd|api[_-]?key|secret|token|pin)\s*[:=]\s*([^\s,;'\"]{4,})"),
+        re.compile(
+            r"(?i)\b(password|passwd|pwd|passcode|api[_-]?key|secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|"
+            r"session[_-]?token|token|pin|otp|verification[_-]?code|recovery[_-]?code|backup[_-]?code|2fa[_-]?code|mfa[_-]?code)"
+            r"\s*(?:[:=]|\bis\b)\s*([^\s,;'\"]{4,})"
+        ),
     ),
     # 13-19 digit card-like sequences (with optional spaces/hyphens)
     ("card_number", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
@@ -30,8 +37,13 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 # Keys or content that constitute sensitive personal memory requiring explicit consent.
 _SENSITIVE_KEY_RE = re.compile(
-    r"(?i)(phone|mobile|email|mail|address|home|location|pin|pass|secret|token|key|"
-    r"bank|card|aadhaar|pan|ssn|passport|dob|birth|medical|health|salary|income|account)"
+    r"(?i)(phone|mobile|email|mail|address|home|location|pin|pass|passcode|secret|token|key|"
+    r"recovery|backup|otp|verification|2fa|mfa|credential|auth|jwt|bearer|refresh|access_token|"
+    r"bank|card|aadhaar|pan|ssn|passport|dob|birth|medical|health|salary|income|account|wifi|ssid)"
+)
+_CREDENTIAL_KEY_RE = re.compile(
+    r"(?i)(password|passwd|pwd|passcode|api[_-]?key|secret|token|recovery[_-]?code|backup[_-]?code|"
+    r"otp|verification[_-]?code|2fa|mfa|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|credential|jwt|pin)"
 )
 _SENSITIVE_VALUE_RE = re.compile(
     r"(?i)("
@@ -55,6 +67,27 @@ def redact_secrets(text: str) -> tuple[str, bool]:
             redacted = True
             out = new_out
     return out, redacted
+
+
+def is_credential_memory(key: str, value: str) -> bool:
+    """Return True if key/value represents a credential/OTP/recovery code that must NEVER be stored."""
+    if _CREDENTIAL_KEY_RE.search(key or ""):
+        return True
+    _, has_secret = redact_secrets(f"{key}={value}" if value else (key or ""))
+    return has_secret
+
+
+def redact_report_text(text: str) -> str:
+    """Redact user paths, emails, secrets, and Wi-Fi SSIDs from exported diagnostic reports."""
+    if not text:
+        return ""
+    out, _ = redact_secrets(text)
+    out = re.sub(r"[A-Za-z]:\\Users\\[^\\\s\"']+", r"C:\\Users\\<USER>", out)
+    out = re.sub(r"/home/[^/\s\"']+", "/home/<USER>", out)
+    out = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<REDACTED_EMAIL>", out)
+    out = re.sub(r"(?i)(Wi-Fi:\s*)[^,\)\n]+", r"\1<REDACTED_SSID>", out)
+    out = re.sub(r"(?i)(SSID\s*:\s*)[^\n]+", r"\1<REDACTED_SSID>", out)
+    return out
 
 
 def is_sensitive_memory(key: str, value: str) -> bool:

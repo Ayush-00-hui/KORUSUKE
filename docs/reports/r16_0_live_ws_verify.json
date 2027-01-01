@@ -1,0 +1,53 @@
+{
+  "url": "ws://127.0.0.1:53612/ws/ui",
+  "results": [
+    {
+      "prompt": "hello",
+      "reply": "Hello there, Ayush! How can I assist you today?",
+      "emotion": "happy",
+      "route": "llm",
+      "reported_latency_ms": 735.2,
+      "ws_roundtrip_ms": 19564.0
+    },
+    {
+      "prompt": "Korusuke, kya kar rahe ho",
+      "reply": "Bas yahin hoon yaar, chill kar raha hoon. Bata, aaj kya plan hai?",
+      "emotion": "happy",
+      "route": "llm",
+      "reported_latency_ms": 837.0,
+      "ws_roundtrip_ms": 1201.7
+    },
+    {
+      "prompt": "Mera laptop kitna charge hai?",
+      "reply": "PC Status:\n  Battery : 80% (charging/AC)",
+      "emotion": "task_complete",
+      "route": "deterministic",
+      "reported_latency_ms": 0.0,
+      "ws_roundtrip_ms": 43.8
+    },
+    {
+      "prompt": "Mujhse Hinglish mein baat karo",
+      "reply": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
+      "emotion": "happy",
+      "route": "language_preference",
+      "reported_latency_ms": 0.0,
+      "ws_roundtrip_ms": 46.5
+    },
+    {
+      "prompt": "Windows ki display language change karo",
+      "reply": "Windows ki system/display language main directly change nahi kar sakta (ye OS-level admin setting hai). Isko manually badalne ke liye Windows Settings > Time & language > Language & region mein jao. Agar sirf meri baat karne ki language badalni ho, to bolo 'Mujhse Hinglish mein baat karo' ya 'Talk in English'.",
+      "emotion": "idle",
+      "route": "os_language_manual",
+      "reported_latency_ms": 0.0,
+      "ws_roundtrip_ms": 47.2
+    },
+    {
+      "prompt": "Forget my language preference",
+      "reply": "Done! I've reset my conversation language preference to auto-detect.",
+      "emotion": "happy",
+      "route": "language_preference_reset",
+      "reported_latency_ms": 0.0,
+      "ws_roundtrip_ms": 48.3
+    }
+  ]
+}

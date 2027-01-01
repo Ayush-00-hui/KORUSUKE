@@ -180,6 +180,53 @@ def smooth_text_for_speech(text: str, apply_pronunciation: bool = True) -> str:
     return out[:1800]
 
 
+# Phase R15.2: Subtle, natural, original KORUSUKE prosody presets (zero harsh pitch shifting).
+VOICE_EMOTION_PRESETS: dict[str, dict[str, float]] = {
+    "neutral": {"speed": 1.00, "pause_s": 0.18},
+    "happy": {"speed": 1.05, "pause_s": 0.15},
+    "curious": {"speed": 1.02, "pause_s": 0.20},
+    "concerned": {"speed": 0.94, "pause_s": 0.26},
+    "thoughtful": {"speed": 0.93, "pause_s": 0.28},
+    "calm": {"speed": 0.92, "pause_s": 0.24},
+    "playful": {"speed": 1.08, "pause_s": 0.13},
+    "sleepy": {"speed": 0.88, "pause_s": 0.32},
+}
+
+_RAW_JSON_SPEECH_RE = re.compile(r'^\s*\{.*"reply"\s*:.*\}\s*$', re.DOTALL)
+_SPECIAL_TOK_RE = re.compile(r"<\|(?:im_start|im_end|endoftext|tool_call)\|?>|</?tool_call>")
+_INTERNAL_SPEECH_LEAK_RE = re.compile(
+    r"(?:traceback\s*\(most recent call last\)|simulated tool failure|system prompt:|\[untrusted)",
+    re.IGNORECASE,
+)
+
+
+def get_voice_preset(emotion_name: str) -> dict[str, float]:
+    """Return subtle speed/pause preset for an emotion name without artificial pitch shifting."""
+    key = (emotion_name or "neutral").strip().lower()
+    aliases = {"idle": "neutral", "thinking": "thoughtful", "listening": "calm", "task_complete": "happy", "error": "concerned", "sleeping": "sleepy"}
+    return dict(VOICE_EMOTION_PRESETS.get(aliases.get(key, key), VOICE_EMOTION_PRESETS["neutral"]))
+
+
+def sanitize_for_speech(text: str) -> str:
+    """Prevent TTS from ever speaking raw JSON envelopes, special tokens, hidden prompts, or debug traces."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if _RAW_JSON_SPEECH_RE.match(raw):
+        try:
+            import json as _json
+
+            obj = _json.loads(raw)
+            if isinstance(obj, dict) and isinstance(obj.get("reply"), str):
+                raw = obj["reply"].strip()
+        except Exception:
+            return ""
+    raw = _SPECIAL_TOK_RE.sub("", raw).strip()
+    if _INTERNAL_SPEECH_LEAK_RE.search(raw):
+        return ""
+    return raw
+
+
 def split_sentences(text: str, max_chunk_chars: int = 220) -> list[str]:
     """Split normalized speech text into natural sentence chunks for low-latency streaming."""
     cleaned = smooth_text_for_speech(text)
@@ -585,9 +632,11 @@ class KokoroTTS(SpeechOutputInterface):
             return False
         if request.cancel_event is not None and request.cancel_event.is_set():
             return False
-        sentences = split_sentences(request.text)
+        safe_text = sanitize_for_speech(request.text)
+        sentences = split_sentences(safe_text)
         if not sentences:
             return False
+        preset = get_voice_preset(request.emotion)
         with self._lock:
             if self._muted:
                 return False
@@ -601,20 +650,21 @@ class KokoroTTS(SpeechOutputInterface):
                 self._last_turn_id = request.turn_id
             on_start = self._on_start
             eff_lang = request.language if request.language != "auto" else self._language
-            voice, k_lang = self._resolve_voice_and_lang(request.text, language=eff_lang)
+            voice, k_lang = self._resolve_voice_and_lang(safe_text, language=eff_lang)
             if request.voice:
                 voice = request.voice
                 if voice.startswith(("hf_", "hm_")):
                     k_lang = "hi"
                 elif voice.startswith(("bf_", "bm_")):
                     k_lang = "en-gb"
-            speed = self._compute_speed_locked(request.rate_delta)
+            base_speed = self._compute_speed_locked(request.rate_delta)
+            speed = round(max(0.75, min(1.30, base_speed * float(preset["speed"]))), 2)
             vol_pct = self._volume if request.volume is None else max(0, min(100, int(request.volume)))
             vol = vol_pct / 100.0
             self._stream_voice = voice
             self._stream_lang = k_lang
             for idx, s in enumerate(sentences):
-                pause = 0.15 if (idx + 1 < len(sentences) and s.endswith("?")) else (0.10 if idx + 1 < len(sentences) else 0.0)
+                pause = float(preset["pause_s"]) if (idx + 1 < len(sentences) and s.endswith("?")) else (round(float(preset["pause_s"]) * 0.65, 2) if idx + 1 < len(sentences) else 0.0)
                 self._text_queue.put(
                     _QueuedUtterance(
                         text=s,
@@ -1064,9 +1114,11 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             return False
         if request.cancel_event is not None and request.cancel_event.is_set():
             return False
-        sentences = split_sentences(request.text)
+        safe_text = sanitize_for_speech(request.text)
+        sentences = split_sentences(safe_text)
         if not sentences:
             return False
+        preset = get_voice_preset(request.emotion)
         with self._lock:
             if self._muted:
                 return False
@@ -1081,7 +1133,7 @@ class WindowsOneCoreTTS(SpeechOutputInterface):
             voice = request.voice if request.voice is not None else self._voice
             delta = max(-2, min(2, int(request.rate_delta)))
             eff_rate = max(-10, min(10, self._rate + delta))
-            speaking_rate = round(max(0.6, min(1.6, 1.0 + eff_rate * 0.055)), 2)
+            speaking_rate = round(max(0.6, min(1.6, (1.0 + eff_rate * 0.055) * float(preset["speed"]))), 2)
             vol_pct = self._volume if request.volume is None else max(0, min(100, int(request.volume)))
             vol = round(vol_pct / 100.0, 2)
             for s in sentences:
@@ -1497,7 +1549,8 @@ class WindowsSapiTTS(SpeechOutputInterface):
         with self._lock:
             if self._muted:
                 return False
-            spoken = smooth_text_for_speech(request.text)
+            safe_text = sanitize_for_speech(request.text)
+            spoken = smooth_text_for_speech(safe_text)
             if not spoken:
                 return False
             self._stop_locked()

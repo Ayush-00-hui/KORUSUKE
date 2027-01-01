@@ -191,6 +191,50 @@ class NullRecognitionBackend(RecognitionBackend):
         )
 
 
+_STT_TERM_CORRECTIONS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:korosuke|kurusuke|korsuke|corusuke|koru\s*suke)\b", "Korusuke"),
+    (r"\b(?:u\s*tube|you\s+tube)\b", "YouTube"),
+    (r"\bspoti\s+fy\b", "Spotify"),
+    (r"\bpie\s*thon\b", "Python"),
+    (r"\bgit\s+hub\b", "GitHub"),
+    (r"\b(?:r\s*t\s*x|are\s+t\s+x)\s*(\d{4})\b", r"RTX \1"),
+    (r"\b(?:see\s+u\s+d\s+a|koo\s*da)\b", "CUDA"),
+)
+_CONSEQUENTIAL_STT_RE = __import__("re").compile(
+    r"\b(?:delete|remove|erase|wipe|format|shutdown|shut\s+down|restart|reboot|kill|terminate|send|email|mail|message|hata|bhej|band\s+kar)\b",
+    __import__("re").IGNORECASE,
+)
+
+
+def normalize_hinglish_transcript(raw_text: str) -> tuple[str, str, bool]:
+    """Normalize common Indian Whisper mishearings while preserving raw_text separately."""
+    import re
+
+    orig = (raw_text or "").strip()
+    norm = orig
+    for pat, repl in _STT_TERM_CORRECTIONS:
+        norm = re.sub(pat, repl, norm, flags=re.IGNORECASE)
+    norm = re.sub(r"[ \t]+", " ", norm).strip()
+    return orig, norm, (norm != orig)
+
+
+def needs_clarification_for_consequential(
+    text: str,
+    confidence: float,
+    *,
+    min_confidence: float = 0.55,
+) -> tuple[bool, str]:
+    """Require clarification instead of guessing when low-confidence STT proposes a consequential action."""
+    if not text or not _CONSEQUENTIAL_STT_RE.search(text):
+        return False, ""
+    if float(confidence) < float(min_confidence):
+        return (
+            True,
+            f"Low transcription confidence ({confidence:.2f} < {min_confidence:.2f}) for a consequential action; please confirm or repeat clearly.",
+        )
+    return False, ""
+
+
 class FasterWhisperRecognitionBackend(RecognitionBackend):
     """Multilingual offline STT via faster-whisper (English, Hindi, Hinglish, auto-detect, VAD)."""
 
@@ -410,6 +454,35 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
         unique_ratio = len(set(tokens)) / float(len(tokens))
         return len(tokens) >= 4 and unique_ratio <= 0.30
 
+    _AUTO_ALLOWED_LANGUAGES = frozenset({"en", "hi"})
+
+    @staticmethod
+    def _has_unexpected_script(text: str) -> bool:
+        """Detect foreign non-Latin / non-Devanagari scripts (Cyrillic, Arabic, CJK, Hangul, Greek, Hebrew, Thai)."""
+        import re
+
+        return bool(
+            re.search(
+                r"[\u0370-\u03FF\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]",
+                text or "",
+            )
+        )
+
+    @staticmethod
+    def _pick_retry_language(info) -> str:
+        """Pick between 'en' and 'hi' using Whisper's language probabilities when auto-detect drifts."""
+        probs = getattr(info, "all_language_probs", None)
+        if probs:
+            try:
+                p_map = {str(lang).lower(): float(p) for lang, p in probs}
+                p_en = p_map.get("en", 0.0)
+                p_hi = p_map.get("hi", 0.0)
+                if p_hi > p_en * 1.25 and p_hi >= 0.15:
+                    return "hi"
+            except Exception:
+                pass
+        return "en"
+
     def _run_decode(
         self,
         audio_f32,
@@ -418,6 +491,8 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
         on_partial: PartialTranscriptCallback | None,
         cancel_event: threading.Event | None,
         t0: float,
+        _allow_retry: bool = True,
+        _min_conf_override: float | None = None,
     ) -> VoiceTranscript:
         model = self._ensure_model()
         segments, info = model.transcribe(
@@ -471,19 +546,54 @@ class FasterWhisperRecognitionBackend(RecognitionBackend):
                 duration_seconds=duration,
                 error="Ignored noisy/repeated speech artifact — please repeat clearly.",
             )
-        if avg_conf < self._min_confidence:
+
+        unexpected_lang = lang_arg is None and str(detected_lang).lower() not in self._AUTO_ALLOWED_LANGUAGES
+        unexpected_script = self._has_unexpected_script(full_text)
+        if unexpected_lang or unexpected_script:
+            if lang_arg is None and _allow_retry:
+                retry_lang = self._pick_retry_language(info)
+                logger.warning(
+                    "faster-whisper drifted to language='%s' (unexpected_script=%s); retrying constrained to '%s'.",
+                    detected_lang,
+                    unexpected_script,
+                    retry_lang,
+                )
+                return self._run_decode(
+                    audio_f32,
+                    duration,
+                    retry_lang,
+                    on_partial,
+                    cancel_event,
+                    t0,
+                    _allow_retry=False,
+                    _min_conf_override=max(self._min_confidence, 0.30),
+                )
+            return VoiceTranscript(
+                text="",
+                language=str(detected_lang),
+                confidence=0.0,
+                duration_seconds=duration,
+                error="Ignored non-English/Hindi noise artifact — please speak clearly.",
+            )
+
+        eff_min_conf = _min_conf_override if _min_conf_override is not None else self._min_confidence
+        if avg_conf < eff_min_conf:
             return VoiceTranscript(
                 text="",
                 language=str(detected_lang),
                 confidence=avg_conf,
                 duration_seconds=duration,
                 error=f"Low speech confidence ({avg_conf:.2f}) for '{full_text}'. Please repeat clearly.",
+                raw_text=full_text,
             )
+        # Phase R16.1: Invoke normalize_hinglish_transcript() in production decode while preserving raw_text!
+        raw_tx, norm_tx, _changed = normalize_hinglish_transcript(full_text)
         return VoiceTranscript(
-            text=full_text,
+            text=norm_tx,
             language=str(detected_lang),
             confidence=avg_conf,
             duration_seconds=duration,
+            raw_text=raw_tx,
         )
 
 

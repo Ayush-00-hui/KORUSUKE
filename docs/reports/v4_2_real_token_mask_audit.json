@@ -1,0 +1,67 @@
+{
+  "tokenizer": "Qwen/Qwen2.5-3B-Instruct",
+  "tokenizer_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "dataset_dir": "C:\\Users\\AYUSH\\Desktop\\Korusuke\\data\\training_v4\\v4_3",
+  "rows_audited": 1083,
+  "max_length": 1280,
+  "tokens_p50": 256,
+  "tokens_p95": 675,
+  "tokens_p99": 900,
+  "tokens_max": 1174,
+  "truncated_rows": 0,
+  "truncated_pct": 0.0,
+  "empty_supervision_rows": 0,
+  "non_assistant_supervised_tokens": 0,
+  "real_mask_audit_passed": true,
+  "decoded_examples": [
+    {
+      "kind": "failed_tool",
+      "row_index": 94,
+      "category": "failure_recovery",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant"
+      ],
+      "raw_token_len": 661,
+      "supervised_token_count": 75,
+      "masked_token_count": 586,
+      "decoded_supervised_preview": "{\"reply\":\"Checking with workspace_control under active policy rules.\",\"emotion\":\"thinking\",\"tool_calls\":[{\"tool\":\"workspace_control\",\"args\":{\"action\":\"restore\",\"name\":\"gaming\"}}]}<|im_end|>{\"reply\":\"I couldn't find a saved workspace named 'gaming'. Say 'list workspaces' to check what's saved.\",\"emotion\":\"concerned\",\"tool_calls\":[]}<|im_end|>",
+      "decoded_masked_head_preview": "<|im_start|>system\nYou are Korusuke, a grounded, warm, practical AI companion robot. Match the user's language or active preference: natural everyday Roman Hinglish for Hinglish (never poetic/archaic words, never Devanag"
+    },
+    {
+      "kind": "tool_traj",
+      "row_index": 134,
+      "category": "laptop_tool_trajectory",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant"
+      ],
+      "raw_token_len": 675,
+      "supervised_token_count": 65,
+      "masked_token_count": 610,
+      "decoded_supervised_preview": "{\"reply\":\"Clipboard check kar raha hoon (secrets redacted).\",\"emotion\":\"thinking\",\"tool_calls\":[{\"tool\":\"clipboard_control\",\"args\":{\"action\":\"read\"}}]}<|im_end|>{\"reply\":\"Clipboard mein ek URL hai: https://fastapi.tiangolo.com.\",\"emotion\":\"task_complete\",\"tool_calls\":[]}<|im_end|>",
+      "decoded_masked_head_preview": "<|im_start|>system\nYou are Korusuke, a grounded, friendly AI companion robot. Strictly match the user's language or active preference: everyday Roman Hinglish for Hinglish (never poetic/archaic words, never Devanagari un"
+    },
+    {
+      "kind": "chat",
+      "row_index": 262,
+      "category": "natural_conversation",
+      "roles": [
+        "system",
+        "user",
+        "assistant"
+      ],
+      "raw_token_len": 272,
+      "supervised_token_count": 82,
+      "masked_token_count": 190,
+      "decoded_supervised_preview": "{\"reply\":\"1. Logon ka general point of view hai ki overseas labor ko jobs outsource karna generally bura hota hai. \\n2. Lekin, aise situations hain jahan outsourcing se benefits ho sakte hain. \\n3. Ye benefits countries aur workers dono ke liye ho sakte hain.\",\"emotion\":\"happy\",\"tool_calls\":[]}<|im_end|>",
+      "decoded_masked_head_preview": "<|im_start|>system\nYou are Korusuke, a grounded, warm, practical AI companion robot. Strictly match the user's language or active preference: use natural everyday Roman Hinglish for Hinglish (never poetic/archaic words, "
+    }
+  ]
+}

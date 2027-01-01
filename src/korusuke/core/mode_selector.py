@@ -54,18 +54,85 @@ _ALLOWED_INFO_FAST_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Phase 34: Conservative casual conversation matcher so greetings/thanks/small-talk
-# route directly to Tier 1 fast chat with allow_tools=False (zero 7B/tool-schema overhead).
+# Live Windows system status queries phrasing in Hindi/Hinglish ("RAM usage kya hai?", "battery percentage kya hai?")
+# must NOT be swallowed as conceptual informational questions.
+_LIVE_STATUS_EXCEPTION_RE = re.compile(
+    r"\b(?:battery|charge|charging|ram|cpu|gpu|vram|storage|disk|uptime|network|internet|wifi|wi-fi|active\s+app|foreground\s+app|running\s+apps|time|date|tarikh|tareekh)\b.*\b(?:kya\s+hai|kitn[ai]|status|usage|percent|percentage|khali|bachi|connected|chal\s+raha)\b"
+    r"|\b(?:kitn[ai]|current|check|show|batao)\b.*\b(?:battery|charge|charging|ram|cpu|gpu|vram|storage|disk|uptime|network|internet|wifi|wi-fi|active\s+app|foreground\s+app|running\s+apps)\b",
+    re.IGNORECASE,
+)
+_CONCEPTUAL_GUARD_RE = re.compile(
+    r"\b(?:why\s+|how\s+(?:does|do|to|can\s+i)|tips?\b|explain\b|define\b|difference\b|farak\b|saving\b|drain\b|health\b|what\s+is\s+(?:a|an)\s+|what\s+is\s+(?:ram|cpu|gpu|vram|storage|battery)\s*\??$)",
+    re.IGNORECASE,
+)
+
+# Phase 34 / R16.0: Conservative casual conversation matcher so greetings/thanks/small-talk
+# (with optional wake word prefix like "Korusuke, ") route directly to Tier 1 fast chat with allow_tools=False.
 _CASUAL_CONVERSATION_RE = re.compile(
-    r"^\s*(?:"
-    r"(?:hi|hello|hey|yo|namaste|namaskar|sup|hii+)(?:\s+(?:there|buddy|dost|korusuke|yaar))?(?:\s*[,!]\s*(?:how\s+are\s+you|how'?s\s+it\s+going|kya\s+haal(?:\s+chaal)?|kaise\s+ho|kaisa\s+hai|sab\s+theek))?"
-    r"|good\s+(?:morning|afternoon|evening|night)(?:\s+(?:buddy|dost|korusuke))?"
-    r"|(?:how\s+are\s+you|how'?s\s+it\s+going|kya\s+haal(?:\s+chaal)?|kaise\s+ho|kaisa\s+hai|sab\s+theek)"
-    r"|(?:thanks?(?:\s+a\s+lot|\s+buddy|\s+dost|\s+yaar)?|thank\s+you(?:\s+so\s+much)?|shukriya|dhanyawad|nice|cool|awesome|great)"
-    r"|(?:bye|goodbye|see\s+you|good\s*bye|alvida|kal\s+milte\s+hain)"
+    r"^\s*(?:(?:hey|hi|yo|oy|ok|okay|bhai|yaar|bro|buddy|dost)[,\s]+)*(?:korusuke[,!:\s]+)?(?:"
+    r"(?:hi+|he+l+o+|hey+|yo+|namaste|namaskar|sup|wassup|what'?s\s*up|gm|gn)(?:\s+(?:there|buddy|dost|korusuke|yaar|bro))?(?:\s*[,!]\s*(?:how\s+are\s+you|how'?s\s+it\s+going|kya\s+haal(?:\s+chaal)?|kaise\s+ho|kaisa\s+hai|sab\s+theek|kya\s+scene(?:\s+hai)?))?"
+    r"|good\s+(?:morning|afternoon|evening|night)(?:\s+(?:buddy|dost|korusuke|yaar))?"
+    r"|(?:how\s+are\s+you|how'?s\s+it\s+going|how\s+is\s+it\s+going|what'?s\s+up|what\s+are\s+you\s+(?:up\s+to|doing)|kya\s+haal(?:\s+chaal)?(?:\s+hai)?(?:\s+(?:dost|bhai|yaar|bro))?|haal\s+chaal\s+(?:kaisa|kaise)(?:\s+hai)?|kaise\s+ho(?:\s+(?:dost|bhai|yaar|bro))?|kaisa\s+hai(?:\s+(?:dost|bhai|yaar|bro))?|sab\s+(?:theek|badhiya|badiya)(?:\s+hai)?(?:\s+(?:dost|bhai|yaar|bro))?|tu\s+kya\s+kr\s+rh[ae](?:\s+h|\s+ho|\s+hai)?(?:\s+abhi)?|kya\s+kr\s+rh[ae](?:\s+h|\s+ho|\s+hai)?(?:\s+abhi)?|kya\s+kar\s+rahe\s+ho|kya\s+kar\s+rha\s+hai|kya\s+chal\s+raha\s+hai|kya\s+chal\s+rha\s+hai|kya\s+scene\s+hai|aur\s+(?:batao|sunao)(?:\s+sab\s+(?:badhiya|badiya|theek))?|batao\s+kya\s+chal\s+raha\s+hai|mast\s+lag\s+raha\s+hai(?:\s+aaj)?(?:\s+sab)?|chalo\s+(?:thodi\s+)?baat\s+karte\s+hain)"
+    r"|(?:(?:aaj\s+)?(?:bahut\s+|thoda\s+)?(?:bore\s+ho\s+r[ae]?h?a\s+(?:hoon|hu)|thak\s+gaya\s+(?:hoon|hu)(?:\s+aaj)?|feeling\s+(?:kinda\s+|really\s+|so\s+)?(?:bored|tired)(?:\s+today)?))"
+    r"|(?:talk\s+(?:to\s+me\s+)?in\s+(?:hinglish|hindi|english)|speak\s+in\s+(?:hinglish|hindi|english)|(?:hinglish|hindi|english)\s+(?:mein|me)\s+(?:baat|bol)\s*(?:karo|kro|kar)?)"
+    r"|(?:thanks?(?:\s+a\s+lot|\s+buddy|\s+dost|\s+yaar)?|thank\s+you(?:\s+so\s+much)?|thx|ty|shukriya(?:\s+(?:bhai|yaar|dost))?|dhanyawad|nice|cool|awesome|great|mast|badhiya)"
+    r"|(?:bye+|goodbye|see\s+you|good\s*bye|alvida|kal\s+milte\s+hain|alright\s+catch\s+you\s+later|catch\s+you\s+later)"
     r")\s*[!?.]*\s*$",
     re.IGNORECASE,
 )
+
+# Conservative action-intent detector: only expose 35 native tool schemas + Tier 2 model
+# when the user actually expresses an action, desktop/file/media/system/web/memory request.
+_QUOTED_SPAN_RE = re.compile(r"['\"`][^'\"`]{1,120}['\"`]")
+_NEGATED_CMD_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:don'?t|do\s+not|never|mat|nahi)\s+(?:open|launch|close|delete|remove|run|start|stop|send|play|change|restart|shutdown|create|modify|touch|execute)\b"
+    r"|\bmat\s+(?:kholo|khol|band|banao|bhej|bhejo|delete|remove|open|close|chalao|bajao|karo|kro)\b"
+    r"|\b(?:open|close|delete|remove|run|start|stop|send|play|change|restart|shutdown|banao|kholo|band)\s+mat\s+(?:karo|kro|karna|dena)\b",
+    re.IGNORECASE,
+)
+_META_MENTION_RE = re.compile(
+    r"\b(?:what\s+does|meaning\s+of|matlab\s+kya|how\s+does|explain|example\s+of|define|difference\s+between|talking\s+about|wrote\s+in|said\s+)\b",
+    re.IGNORECASE,
+)
+_TOOL_INTENT_RE = re.compile(
+    r"\b(?:open|launch|start|close|kill|terminate|minimize|maximize|tile|snap|focus|switch|"
+    r"search|find|locate|google|youtube|browse|visit|navigate|click|type|scroll|read|write|fetch|look|"
+    r"play|pause|resume|stop|skip|next|prev|previous|volume|mute|unmute|brightness|wifi|wi-fi|bluetooth|"
+    r"remind|reminder|todo|task|note|agenda|briefing|timer|alarm|study|calendar|schedule|email|mail|whatsapp|draft|send|"
+    r"folder|document|docs?|pdf|copy|move|rename|delete|remove|duplicate|clipboard|hotkey|shortcut|"
+    r"process|workspace|project|vscode|vs\s*code|git|pytest|browser|chrome|brave|edge|firefox|spotify|notepad|calc|"
+    r"music|song|track|video|tab|window|website|url|link|weather|news|clock|sound|audio|mic|speaker|camera|"
+    r"battery|charge|charging|ram|cpu|gpu|vram|disk|storage|uptime|network|internet|status|stats|time|date|"
+    r"sleep|restart|reboot|shutdown|lock|screen|screenshot|vision|remember|recall|forget|memory|expression|personality|"
+    r"kholo|khol|band|bhej|bhejo|bajao|chalao|roko|laga|dhundo|khojo|banao|likho|hatao|dikhao|settings|set|check|list|show|create|add|save|run|update|change|turn\s+(?:on|off|up|down|volume|brightness|bluetooth|wifi|it)|put|get|give)\b"
+    r"|https?://|www\.",
+    re.IGNORECASE,
+)
+
+
+def needs_tools_for_turn(text: str) -> bool:
+    """Return True ONLY when the prompt plausibly requires a tool or live Windows/web lookup.
+
+    Strips quoted spans and rejects negated commands and meta-explanations so phrases like
+    'don't open chrome' or 'what does \"delete all files\" mean?' never trigger tools.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if is_informational_question(cleaned):
+        return False
+    if _NEGATED_CMD_RE.search(cleaned):
+        return False
+    unquoted = _QUOTED_SPAN_RE.sub(" ", cleaned).strip()
+    if not unquoted:
+        return False
+    if _META_MENTION_RE.search(unquoted) and not re.search(
+        r"\b(?:open|launch|close|search|find|play|remind|create|delete|check|show|list|set|turn|switch|run|look\s+at)\b",
+        unquoted,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(_TOOL_INTENT_RE.search(unquoted))
 
 _ACTION_GUARD_RE = re.compile(
     r"\b(?:open|launch|start|close|search|find|play|pause|stop|resume|next|prev|volume|mute|"
@@ -105,6 +172,8 @@ def is_informational_question(text: str) -> bool:
     if not cleaned:
         return False
     if _ALLOWED_INFO_FAST_RE.search(cleaned):
+        return False
+    if _LIVE_STATUS_EXCEPTION_RE.search(cleaned) and not _CONCEPTUAL_GUARD_RE.search(cleaned):
         return False
     return bool(_INFO_QUESTION_RE.search(cleaned))
 
