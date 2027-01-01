@@ -223,6 +223,7 @@ def test_pilot_cli_dispatches_exact_config_to_mock_engine(tmp_path: Path, monkey
     assert rb["max_gpu_temp_c"] == 85.0 and rb["min_free_ram_gb"] == 5.5 and rb["min_free_vram_mb"] == 6800
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_5_r3_pilot" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_5_r3_pilot not present in CI")
 def test_real_pilot_dataset_hashes_and_zero_migrations() -> None:
     ds = ROOT / "data" / "training_v4" / "v4_5_r3_pilot"
     man = json.loads((ds / "manifest.json").read_text(encoding="utf-8"))

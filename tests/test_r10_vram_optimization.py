@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-import bitsandbytes as bnb
-import torch
-import torch.nn as nn
+import pytest
+bnb = pytest.importorskip("bitsandbytes")
+torch = pytest.importorskip("torch")
+nn = torch.nn
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "scripts")
@@ -37,6 +38,7 @@ def test_paged_adamw_8bit_optimizes_only_trainable_adapter_params():
     assert id(m.adapter.weight) in opt_params
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_4" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_4 not present in CI")
 def test_new_canary_proposal_uses_768_masked_ce_and_paged_adamw_and_invalidates_old_approval():
     prop = r8.build_immutable_canary_proposal()
     assert prop["hyperparameters"]["max_length"] == 768

@@ -9,8 +9,8 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-import torch
-import torch.nn as nn
+torch = pytest.importorskip("torch")
+nn = torch.nn
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "scripts")
@@ -45,6 +45,7 @@ def _ok_tel():
     return {"used_ram_gb": 8.0, "free_ram_gb": 7.0, "used_vram_mb": 2000, "free_vram_mb": 6000, "gpu_temp_c": 58.0}
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_3" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_3 not present in CI")
 def test_r10_1_v4_3_removed_ungrounded_teacher_rows_and_preserved_v4_2():
     v42 = ROOT / "data" / "training_v4" / "v4_2"
     v43 = ROOT / "data" / "training_v4" / "v4_3"

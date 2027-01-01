@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import threading
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "scripts")
 if SCRIPTS not in sys.path:
@@ -17,6 +19,7 @@ import eval_v4_2_scorer as r9
 import train_v4_2_qlora as r8
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_2" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_2 not present in CI")
 def test_r7_v4_2_dataset_splits_are_globally_independent_and_clean():
     ds_dir = ROOT / "data" / "training_v4" / "v4_2"
     man = json.loads((ds_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -41,7 +44,11 @@ def test_r7_v4_2_dataset_splits_are_globally_independent_and_clean():
 
 
 def test_r8_real_qwen_tokenizer_masks_system_user_tool_and_padding():
-    tok = r8.load_pinned_tokenizer(local_files_only=True)
+    pytest.importorskip("transformers")
+    try:
+        tok = r8.load_pinned_tokenizer(local_files_only=True)
+    except Exception as exc:
+        pytest.skip(f"cached pinned Qwen tokenizer unavailable in CI: {exc}")
     msgs = [
         {"role": "system", "content": "SECRET_SYS_MARKER"},
         {"role": "user", "content": "USER_QUERY_MARKER"},
@@ -67,6 +74,7 @@ def test_r8_real_qwen_tokenizer_masks_system_user_tool_and_padding():
     assert (batch["labels"][1, -pad_len:] == -100).all().item()
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_2" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_2 not present in CI")
 def test_r8_unauthorized_tampered_stale_and_protected_proposals_are_blocked(tmp_path: Path):
     ds = ROOT / "data" / "training_v4" / "v4_2"
     prop = r8.build_immutable_canary_proposal(ds_dir=ds)

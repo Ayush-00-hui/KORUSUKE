@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+import pytest
+torch = pytest.importorskip("torch")
+nn = torch.nn
+F = torch.nn.functional
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "scripts")

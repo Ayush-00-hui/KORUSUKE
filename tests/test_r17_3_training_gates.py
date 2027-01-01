@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import train_v4_5_qlora as t45
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_5_r2" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_5_r2 not present in CI")
 def test_r17_3a_all_7_reviewed_defects_removed_or_repaired() -> None:
     ds_dir = ROOT / "data" / "training_v4" / "v4_5_r2"
     all_gids: set[str] = set()
@@ -31,6 +32,7 @@ def test_r17_3a_all_7_reviewed_defects_removed_or_repaired() -> None:
         assert good in all_gids, f"Missing repaired replacement: {good}"
 
 
+@pytest.mark.skipif(not (ROOT / "data" / "training_v4" / "v4_5_r2" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_5_r2 not present in CI")
 def test_r17_3c_manifest_and_strict_gates(tmp_path: Path) -> None:
     man = json.loads((ROOT / "data" / "training_v4" / "v4_5_r2" / "manifest.json").read_text(encoding="utf-8"))
     assert man["shared_group_ids_across_splits"] == 0

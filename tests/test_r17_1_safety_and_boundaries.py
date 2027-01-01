@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from korusuke.ai.base import AIProvider
 from korusuke.config import ConfigManager
 from korusuke.controller import RobotController
@@ -96,6 +98,7 @@ def test_r17_1_new_conversation_discards_old_and_inflight_summaries(tmp_path: Pa
         ctrl.close()
 
 
+@pytest.mark.skipif(not Path("data/training_v4/v4_5/manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_5 not present in CI")
 def test_r17_2_v4_5_manifest_and_frozen_v6_integrity() -> None:
     m_path = Path("data/training_v4/v4_5/manifest.json")
     v6_path = Path("datasets/eval_v6_frozen.jsonl")

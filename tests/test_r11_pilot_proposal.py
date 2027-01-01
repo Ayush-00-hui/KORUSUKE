@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 import pytest
-import torch
-import torch.nn as nn
+torch = pytest.importorskip("torch")
+nn = torch.nn
 
 import scripts.train_v4_2_qlora as r8
 
@@ -38,6 +38,7 @@ def _ok_tel() -> dict:
     return {"used_ram_gb": 9.5, "free_ram_gb": 5.7, "used_vram_mb": 5200, "free_vram_mb": 2950, "gpu_temp_c": 71.0}
 
 
+@pytest.mark.skipif(not (Path(__file__).resolve().parents[1] / "data" / "training_v4" / "v4_4" / "manifest.json").is_file(), reason="local git-ignored data/training_v4/v4_4 not present in CI")
 def test_r11_pilot_proposal_contract_and_strict_canary_isolation():
     prop = r8.build_immutable_pilot_proposal()
     assert prop["authorized_operation"] == "pilot_gpu_100_steps"
