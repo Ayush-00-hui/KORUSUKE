@@ -110,7 +110,7 @@ class TaskExecutor:
             lines = ["Active windows:"] + [f"  - [{w.matched_app}] {w.title}" for w in wins[:15]]
             return AgentResponse(ok=True, command=cmd.value, message="\n".join(lines))
         if cmd == AgentCommandName.SWITCH_WINDOW:
-            ok, msg = self.local_app_manager.switch_to_app(str(args.get("app") or ""))
+            ok, msg = self.local_app_manager.switch_window(str(args.get("app") or ""))
             return AgentResponse(ok=ok, command=cmd.value, status="executed" if ok else "failed", message=msg)
         if cmd in {AgentCommandName.OPEN_VSCODE, AgentCommandName.OPEN_PROJECT}:
             proj = str(args.get("project") or "").strip()

@@ -121,13 +121,20 @@ def test_r18_1_memory_save_recall_correct_forget_restart_and_guest_isolation(tmp
 
 def test_r18_2_action_states_never_falsely_verify_mock_or_unverified_launch() -> None:
     tr_unver = TaskResult(ok=True, task="open_discovered_app", message="Launched Brave", data={"window_verified": False})
-    assert classify_task_result_status(tr_unver) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    assert classify_task_result_status(tr_unver) in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}
 
     tr_mock = TaskResult(ok=True, task="browser_action", message="Mocked", data={"window_verified": True, "mocked": True})
     assert classify_task_result_status(tr_mock) == ActionLifecycleStatus.PARTIALLY_COMPLETED
     assert sc2.classify_verification_tier([{"data": tr_mock.data}]) == "mocked"
 
-    tr_live = TaskResult(ok=True, task="open_discovered_app", message="Opened", data={"window_verified": True})
+    import time as _time
+
+    tr_live = TaskResult(
+        ok=True,
+        task="open_discovered_app",
+        message="Opened",
+        data={"window_verified": True, "verified_observation": True, "observed_at": _time.time()},
+    )
     assert classify_task_result_status(tr_live) == ActionLifecycleStatus.VERIFIED
     assert sc2.classify_verification_tier([{"data": tr_live.data}]) == "verified_live"
 

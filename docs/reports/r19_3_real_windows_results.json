@@ -1,0 +1,82 @@
+{
+  "schema": "korusuke_r19_3_real_windows_acceptance",
+  "timestamp": "2027-01-02T12:03:06",
+  "live_verified": 7,
+  "failed": 0,
+  "not_run": 5,
+  "total": 12,
+  "scenarios": [
+    {
+      "id": "W01",
+      "scenario": "Sandbox file create & verify contents",
+      "status": "LIVE_VERIFIED",
+      "evidence": "ok=True read_match=True"
+    },
+    {
+      "id": "W02",
+      "scenario": "Sandbox file discovery",
+      "status": "LIVE_VERIFIED",
+      "evidence": "ok=True hits=1"
+    },
+    {
+      "id": "W03",
+      "scenario": "Launch real Calculator & verify window",
+      "status": "LIVE_VERIFIED",
+      "evidence": "title='Calculator' pid=16908"
+    },
+    {
+      "id": "W04",
+      "scenario": "Launch & detect real Notepad on disposable sandbox doc",
+      "status": "LIVE_VERIFIED",
+      "evidence": "title='Notepad' pid=29796"
+    },
+    {
+      "id": "W05",
+      "scenario": "Foreground focus-change invalidates stale document ref",
+      "status": "LIVE_VERIFIED",
+      "evidence": "changed=True doc_after={}"
+    },
+    {
+      "id": "W06",
+      "scenario": "Unavailable app fails truthfully",
+      "status": "LIVE_VERIFIED",
+      "evidence": "ok=False msg=No installed application matching 'korusuke_nonexistent_app_9999' was found."
+    },
+    {
+      "id": "W07",
+      "scenario": "Cancel stops operation before dispatch",
+      "status": "LIVE_VERIFIED",
+      "evidence": "allowed=False state=cancelled"
+    },
+    {
+      "id": "W08",
+      "scenario": "Type text into Notepad via UIA & save",
+      "status": "NOT_RUN",
+      "evidence": "NOT_RUN — deferred to owner-present run to avoid hijacking keyboard focus"
+    },
+    {
+      "id": "W09",
+      "scenario": "Isolated browser test page open & DOM verify",
+      "status": "NOT_RUN",
+      "evidence": "NOT_RUN — avoided launching browser tabs without owner present"
+    },
+    {
+      "id": "W10",
+      "scenario": "Switch between two isolated test browser tabs",
+      "status": "NOT_RUN",
+      "evidence": "NOT_RUN — avoided disrupting owner browser session"
+    },
+    {
+      "id": "W11",
+      "scenario": "Close only intended test browser tab",
+      "status": "NOT_RUN",
+      "evidence": "NOT_RUN — avoided closing any tab unattended"
+    },
+    {
+      "id": "W12",
+      "scenario": "Minimize & restore intended test window with multi-window disambiguation",
+      "status": "NOT_RUN",
+      "evidence": "NOT_RUN — deferred to owner-present session"
+    }
+  ]
+}

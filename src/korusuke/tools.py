@@ -739,6 +739,8 @@ class ToolRegistry:
                     "query": query,
                     "window_verified": bool(win),
                     "title_verified": bool(title_ok),
+                    "verified_observation": bool(win),
+                    "observed_at": round(time.time(), 3),
                     "window_title": wtitle,
                     "outcome_kind": (
                         "playback_unverified"
@@ -775,7 +777,7 @@ class ToolRegistry:
             permission=PermissionLevel.READ_ONLY,
             status="executed",
             message=f"Confirmed '{app}' window is ready: '{win.title}'.",
-            data={"app": app, "window_verified": True, "window_title": win.title, "pid": win.pid},
+            data={"app": app, "window_verified": True, "verified_observation": True, "observed_at": round(time.time(), 3), "window_title": win.title, "pid": win.pid},
         )
 
     def _exec_verify_window(self, args: dict[str, Any]) -> TaskResult:
@@ -802,7 +804,7 @@ class ToolRegistry:
             permission=PermissionLevel.READ_ONLY,
             status="executed",
             message=f"Verified window '{win.title}'" + (f" matches '{expected}'." if expected else "."),
-            data={"app": app, "window_verified": True, "title_verified": True, "window_title": win.title},
+            data={"app": app, "window_verified": True, "title_verified": True, "verified_observation": True, "observed_at": round(time.time(), 3), "window_title": win.title},
         )
 
     def _exec_open_discovered_app(self, args: dict[str, Any], source: str) -> TaskResult:
@@ -822,6 +824,8 @@ class ToolRegistry:
                         "app": existing_win.matched_app or app,
                         "reused_window": True,
                         "window_verified": True,
+                        "verified_observation": True,
+                        "observed_at": round(time.time(), 3),
                         "window_title": existing_win.title,
                     },
                 )
@@ -840,6 +844,8 @@ class ToolRegistry:
             win = self._local_apps.wait_for_window_ready(app, timeout_seconds=float(args.get("timeout_seconds", 4.5)))
             data["window_verified"] = bool(win)
             data["verified"] = bool(win)
+            data["verified_observation"] = bool(win)
+            data["observed_at"] = round(time.time(), 3)
             if win:
                 data["window_title"] = win.title
                 msg = f"Opened and verified '{app}' window: '{win.title}'."
