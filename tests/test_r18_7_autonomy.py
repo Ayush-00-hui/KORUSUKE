@@ -85,29 +85,30 @@ def test_r18_7_window_verified_does_not_prove_tab_click_min_or_save():
     assert classify_task_result_status(
         TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "window_verified": True})
     ) in unv_states
-    # Proper task-specific proofs WITH fresh trusted observation DO verify
+    # Proper task-specific proofs WITH fresh trusted observation + proof_source DO verify
     assert classify_task_result_status(
-        TaskResult(ok=True, task="window_control", message="ok", data={"action": "minimize", "state_verified": True, "verified_observation": True, "observed_at": now})
+        TaskResult(ok=True, task="window_control", message="ok", data={"action": "minimize", "state_verified": True, "verified_observation": True, "proof_source": "os_api", "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="hotkey_action", message="ok", data={"hotkey": "close_tab", "tab_changed": True, "verified_observation": True, "observed_at": now})
+        TaskResult(ok=True, task="hotkey_action", message="ok", data={"hotkey": "close_tab", "tab_changed": True, "verified_observation": True, "proof_source": "os_api", "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="uia_action", message="ok", data={"action": "click", "control_verified": True, "verified_observation": True, "observed_at": now})
+        TaskResult(ok=True, task="uia_action", message="ok", data={"action": "click", "control_verified": True, "verified_observation": True, "proof_source": "uia", "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "file_verified": True, "verified_observation": True, "observed_at": now})
+        TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "file_verified": True, "verified_observation": True, "proof_source": "filesystem_stat", "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
 
 
 def test_r18_7_fresh_trusted_observation_rejects_stale_nan_and_mock():
     now = time.time()
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now}) is True
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now - 120.0}) is False
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": math.nan}) is False
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now + 60.0}) is False
-    assert is_fresh_trusted_observation({"observed_at": now}) is False  # missing verified_observation=True!
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now, "mocked": True}) is False
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": now}) is True
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": now - 120.0}) is False
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": math.nan}) is False
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": now + 60.0}) is False
+    assert is_fresh_trusted_observation({"observed_at": now, "proof_source": "os_api"}) is False  # missing verified_observation=True!
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": now, "mocked": True}) is False
+    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now}) is False  # missing proof_source!
 
 
 def test_r18_7_multilingual_consequential_stt_guard_and_raw_json_polish():

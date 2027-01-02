@@ -270,13 +270,14 @@ def is_fresh_trusted_observation(
     now: float | None = None,
     max_age_seconds: float = 30.0,
 ) -> bool:
-    """Strict R19.1 / R19.4 check: finite `observed_at`, `verified_observation is True`, non-untrusted producer."""
+    """Strict R19.1 / R19.7 pre-flight check: REQUIRE trusted `proof_source`, finite `observed_at`, and `verified_observation is True`."""
     if not isinstance(data, dict):
         return False
     if data.get("simulated") or data.get("mocked") or data.get("untrusted_claim"):
         return False
     ps = str(data.get("proof_source") or "").strip().lower()
-    if ps and ps not in _TRUSTED_PROOF_PRODUCERS:
+    # Pre-flight Fix A1: missing/empty proof_source is NO LONGER accepted as trusted!
+    if ps not in _TRUSTED_PROOF_PRODUCERS:
         return False
     if data.get("verified_observation") is not True:
         return False
@@ -325,7 +326,13 @@ def classify_task_result_status(result: TaskResult, *, cancelled: bool = False) 
     task_name = str(result.task or "").strip().lower()
 
     if task_name in {"open_discovered_app", "open_app"}:
-        return ActionLifecycleStatus.VERIFIED if (d.get("window_verified") is True and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+        # Pre-flight Fix A1/A2: require explicit target identity alongside window_verified & trusted fresh observation!
+        has_target = bool(str(d.get("app") or "").strip() or str(d.get("window_title") or "").strip())
+        return (
+            ActionLifecycleStatus.VERIFIED
+            if (d.get("window_verified") is True and has_target and fresh)
+            else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+        )
 
     if task_name == "browser_action":
         if str(d.get("outcome_kind") or "") == "playback_unverified" and not d.get("playback_verified"):
@@ -400,6 +407,7 @@ class TrackedAction:
     transitions: list[str] = field(default_factory=list)
     message: str = ""
     timestamp: float = field(default_factory=time.monotonic)
+    dispatched_at: float = field(default_factory=time.time)
 
 
 class TurnActionTracker:
@@ -496,19 +504,37 @@ class TurnActionTracker:
         reason: str = "",
         evidence_proof: TrustedObservationProof | None = None,
     ) -> bool:
-        """Independently reconcile an uncertain/partial action before permitting any retry.
+        """Independently reconcile an uncertain/partial/cancelled-after-dispatch action.
 
-        When `evidence_proof` is supplied, validates it via `verify_trusted_proof()`!
+        Pre-flight Fixes A3/A4:
+          - `evidence_proof` is MANDATORY (`None` is rejected).
+          - `evidence_proof` must pass `verify_trusted_proof()` AND be strictly bound to
+            `action_id`, `task_id` (`self.turn_id`), resolved `target`, `dispatched_at`,
+            and matching outcome (`not_executed` vs `executed`).
         """
-        if evidence_proof is not None:
-            ok_p, p_err = verify_trusted_proof(evidence_proof)
-            if not ok_p:
-                return False
+        if evidence_proof is None:
+            return False
+        ok_p, _ = verify_trusted_proof(evidence_proof)
+        if not ok_p:
+            return False
         with self._lock:
             ta = self._by_id.get(action_id)
             if ta is None or ta.fingerprint not in self._unreconciled_fps:
                 return False
+            # Bind proof strictly to this exact action, task, target, and dispatch epoch
+            if evidence_proof.action_id != ta.action_id:
+                return False
+            if evidence_proof.task_id != self.turn_id:
+                return False
+            expected_tgt = _extract_target(ta.args).split(":", 1)[-1]
+            if expected_tgt and not verify_exact_target_identity(expected_tgt, evidence_proof.expected_target):
+                return False
+            if evidence_proof.dispatched_at + 1.0 < ta.dispatched_at:
+                return False
+            act_state = (evidence_proof.actual_state or "").strip().lower()
             if verified_not_executed:
+                if act_state not in {"not_executed", "absent", "missing", "unchanged", "rolled_back", "none"}:
+                    return False
                 self._unreconciled_fps.discard(ta.fingerprint)
                 ta.status = ActionLifecycleStatus.VERIFIED_FAILURE_NO_SIDE_EFFECT
                 ta.transitions.append("reconciled_not_executed")
@@ -637,7 +663,11 @@ class TurnActionTracker:
                 return ta.status
             self._in_flight_fps.discard(ta.fingerprint)
             if is_side_effect_action(ta.tool, ta.args):
-                if status == ActionLifecycleStatus.VERIFIED:
+                if cancelled:
+                    # Pre-flight Fix A5: cancelling a dispatched side effect MUST block duplicate replay until reconciled!
+                    status = ActionLifecycleStatus.CANCELLED_AFTER_DISPATCH
+                    self._unreconciled_fps.add(ta.fingerprint)
+                elif status == ActionLifecycleStatus.VERIFIED:
                     self._seen_fps.add(ta.fingerprint)
                 elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED, ActionLifecycleStatus.OUTCOME_UNCERTAIN}:
                     self._unreconciled_fps.add(ta.fingerprint)

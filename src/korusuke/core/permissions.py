@@ -162,8 +162,10 @@ class PermissionManager:
         return self.can_run_tool(command.name.value)
 
     def invalidate_all_pending(self, reason: str = "session_change") -> None:
-        """Clear ALL pending confirmations/consents and rotate session IDs."""
+        """Clear ALL pending confirmations/consents, cancel bound tickets, and rotate session IDs."""
         new_sid = uuid.uuid4().hex[:10]
+        if hasattr(self.tool_registry, "invalidate_all_confirmations"):
+            self.tool_registry.invalidate_all_confirmations(reason=reason)
         with self.tool_registry._lock:
             self.tool_registry._pc_pending.clear()
             self.tool_registry._session_id = new_sid

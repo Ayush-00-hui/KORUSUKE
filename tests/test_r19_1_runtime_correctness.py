@@ -65,7 +65,21 @@ def test_r19_1_single_use_confirmation_ticket_and_no_replay():
     tr.finish(aid_p, TaskResult(ok=True, task="file_manage", message="partial", data={"mocked": False}))
     ok_retry_unrec, _, _, _ = tr.begin("file_manage", {"action": "create_document", "path": "p.txt"}, allow_confirmed_retry=True)
     assert not ok_retry_unrec
-    assert tr.reconcile_action(aid_p, verified_not_executed=True) is True
+    from korusuke.core.action_state import TrustedObservationProof
+    _tnow = time.time()
+    _rec_proof = TrustedObservationProof(
+        action_id=aid_p,
+        task_id="t19",
+        producer="filesystem_stat",
+        expected_target="p.txt",
+        observed_target="p.txt",
+        observed_at=_tnow + 0.1,
+        dispatched_at=_tnow - 0.1,
+        postcondition="not_executed",
+        actual_state="not_executed",
+    )
+    assert tr.reconcile_action(aid_p, verified_not_executed=True) is False
+    assert tr.reconcile_action(aid_p, verified_not_executed=True, evidence_proof=_rec_proof) is True
     ok_retry_after, _, _, _ = tr.begin("file_manage", {"action": "create_document", "path": "p.txt"})
     assert ok_retry_after
 
@@ -76,7 +90,8 @@ def test_r19_1_strict_fresh_observation_and_target_match():
     assert is_fresh_trusted_observation({"verified_observation": True}) is False
     assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": math.inf}) is False
     assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now - 60}) is False
-    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now}) is True
+    assert is_fresh_trusted_observation({"verified_observation": True, "proof_source": "os_api", "observed_at": now}) is True
+    assert is_fresh_trusted_observation({"verified_observation": True, "observed_at": now}) is False
 
     # Bare boolean proof without observed_at -> DISPATCHED_UNVERIFIED (NOT VERIFIED!)
     assert classify_task_result_status(
@@ -88,7 +103,7 @@ def test_r19_1_strict_fresh_observation_and_target_match():
     ) == ActionLifecycleStatus.FAILED
     # Fresh trusted observation + matching target -> VERIFIED!
     assert classify_task_result_status(
-        TaskResult(ok=True, task="open_discovered_app", message="ok", data={"window_verified": True, "verified_observation": True, "observed_at": now, "expected_app": "notepad", "app": "notepad"})
+        TaskResult(ok=True, task="open_discovered_app", message="ok", data={"window_verified": True, "verified_observation": True, "proof_source": "os_api", "observed_at": now, "expected_app": "notepad", "app": "notepad"})
     ) == ActionLifecycleStatus.VERIFIED
 
 

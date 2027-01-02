@@ -1194,22 +1194,41 @@ class MemoryManager:
                         low_mem = psutil.virtual_memory().available < (2.0 * 1024**3)
                     except Exception:
                         low_mem = False
-                # R19.6 fix: NEVER spawn a cold 895 MB neural worker subprocess synchronously inside ordinary chat!
-                # Fast pure-Python hash_ngram fallback OR already-warm worker only (with >= 2 GB free RAM)!
-                if (hs.get("fallback_active") or (worker_warm and not low_mem)) and ((time.perf_counter() - _t_ret0) * 1000.0 < 80.0):
+                # Pre-flight D: HARD bounded deadline (60 ms) for already-warm neural queries!
+                # An elapsed-time check before encode_one() is NOT a deadline if the worker stalls mid-call.
+                q_vec: list[float] | None = None
+                if hs.get("fallback_active"):
                     q_vec = self._embedder.encode_one(query)
-                    if q_vec:
-                        b_tag = vector_tag(str(self._embedder.backend_name), len(q_vec))
-                        with self._lock:
-                            vrows = self._conn.execute(
-                                "SELECT mem_id, backend, vector_blob FROM memory_vectors WHERE backend = ?",
-                                (b_tag,),
-                            ).fetchall()
-                        vec_map = {str(vr["mem_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
-                        for it in ltm_items:
-                            v = vec_map.get(it["id"], [])
-                            if v and len(v) == len(q_vec):
-                                sem_scores[it["id"]] = max(0.0, cosine_similarity(q_vec, v))
+                elif worker_warm and not low_mem and not getattr(self, "_warm_query_inflight", False):
+                    self._warm_query_inflight = True
+                    _box: dict[str, Any] = {}
+                    _done = threading.Event()
+                    _emb_ref = self._embedder
+
+                    def _bounded_enc() -> None:
+                        try:
+                            _box["vec"] = _emb_ref.encode_one(query)
+                        except Exception:
+                            _box["vec"] = None
+                        finally:
+                            self._warm_query_inflight = False
+                            _done.set()
+
+                    threading.Thread(target=_bounded_enc, name="korusuke-mem-qvec", daemon=True).start()
+                    if _done.wait(timeout=0.06):
+                        q_vec = _box.get("vec")
+                if q_vec:
+                    b_tag = vector_tag(str(self._embedder.backend_name), len(q_vec))
+                    with self._lock:
+                        vrows = self._conn.execute(
+                            "SELECT mem_id, backend, vector_blob FROM memory_vectors WHERE backend = ?",
+                            (b_tag,),
+                        ).fetchall()
+                    vec_map = {str(vr["mem_id"]): unpack_vector(bytes(vr["vector_blob"])) for vr in vrows}
+                    for it in ltm_items:
+                        v = vec_map.get(it["id"], [])
+                        if v and len(v) == len(q_vec):
+                            sem_scores[it["id"]] = max(0.0, cosine_similarity(q_vec, v))
             except Exception:
                 pass
 

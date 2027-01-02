@@ -448,6 +448,7 @@ class ExperienceStore:
         *,
         user_intent: str = "",
         turn_id: str = "",
+        context: dict[str, Any] | None = None,
         turn_context: TurnContext | None = None,
         session_owner: str = "owner",
     ) -> ExperienceRecord:
@@ -457,6 +458,7 @@ class ExperienceStore:
         return self.record_experience(
             user_intent=user_intent or cat,
             session_owner=session_owner,
+            context=context,
             verified_outcome="user_reported_issue",
             failure_reason=detail,
             user_correction=detail,

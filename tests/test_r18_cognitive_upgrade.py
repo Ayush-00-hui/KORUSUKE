@@ -133,7 +133,7 @@ def test_r18_2_action_states_never_falsely_verify_mock_or_unverified_launch() ->
         ok=True,
         task="open_discovered_app",
         message="Opened",
-        data={"window_verified": True, "verified_observation": True, "observed_at": _time.time()},
+        data={"app": "notepad", "window_verified": True, "verified_observation": True, "proof_source": "os_api", "observed_at": _time.time()},
     )
     assert classify_task_result_status(tr_live) == ActionLifecycleStatus.VERIFIED
     assert sc2.classify_verification_tier([{"data": tr_live.data}]) == "verified_live"

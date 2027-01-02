@@ -665,14 +665,16 @@ function _ownerHeaders() {
   return h;
 }
 
-async function submitFeedback(category, replySnippet) {
+async function submitFeedback(category, replySnippet, turnId = '') {
   const detail = window.prompt(`Report ${category.replace('_', ' ')} (optional note):`, '');
   if (detail === null) return;
   try {
+    const payload = { category, detail: detail || `${category} reported`, turn_id: turnId || '' };
+    if (!turnId && replySnippet) payload.user_intent = '';
     const r = await fetch('/api/feedback', {
       method: 'POST',
       headers: _ownerHeaders(),
-      body: JSON.stringify({ category, detail: detail || replySnippet.slice(0, 120), user_intent: replySnippet.slice(0, 80) }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json().catch(() => ({}));
     if (settingsOutput) {
@@ -744,14 +746,14 @@ async function loadExperiences() {
   }
 }
 
-function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0) {
+function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0, turnId = '') {
   const card = document.createElement('div');
   card.className = `msg-card ${role === 'user' ? 'user' : 'assistant'}`;
   const body = document.createElement('div');
   body.textContent = text;
   card.appendChild(body);
 
-  if (role !== 'user' && (route || latencyMs > 0)) {
+  if (role !== 'user' && (route || latencyMs > 0 || turnId)) {
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
     const info = document.createElement('span');
@@ -759,13 +761,13 @@ function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0) {
     info.textContent = `${route || 'assistant'}${latPart}`;
     const fb = document.createElement('span');
     fb.className = 'msg-fb-row';
-    for (const [lbl, cat] of [['Wrong', 'wrong_answer'], ['Action', 'wrong_action'], ['Mem', 'incorrect_memory']]) {
+    for (const [lbl, cat] of [['Wrong', 'wrong_answer'], ['Action', 'wrong_action'], ['Mem', 'incorrect_memory'], ['Voice', 'poor_voice']]) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'fb-mini';
       btn.textContent = lbl;
       btn.title = `Report ${cat.replace('_', ' ')}`;
-      btn.onclick = () => submitFeedback(cat, text);
+      btn.onclick = () => submitFeedback(cat, text, turnId);
       fb.appendChild(btn);
     }
     meta.append(info, fb);
@@ -890,7 +892,7 @@ function connectWs() {
       if (typeof msg.latency_ms === 'number' && msg.latency_ms > 0) {
         document.getElementById('tel-latency-val').textContent = `${Math.round(msg.latency_ms)} ms`;
       }
-      addMessage('assistant', msg.reply, msg.pending_confirmations || [], msg.route || '', msg.latency_ms || 0);
+      addMessage('assistant', msg.reply, msg.pending_confirmations || [], msg.route || '', msg.latency_ms || 0, msg.turn_id || '');
     } else if (msg.type === 'slash_output') {
       settingsOutput.textContent = msg.reply;
       if (wsConsoleOutput) wsConsoleOutput.textContent = msg.reply;

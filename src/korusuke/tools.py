@@ -61,6 +61,7 @@ class PendingPCToolConfirmation:
     summary: str
     session_id: str = ""
     action_hash: str = ""
+    ticket_id: str = ""
     created_at: float = field(default_factory=time.monotonic)
     expires_at: float = field(default_factory=lambda: time.monotonic() + 180.0)
 
@@ -123,6 +124,8 @@ class ToolRegistry:
         self._workspace_store: Any = None
         self._lock = threading.RLock()
         # R18.7 / R19.1: ContextVar propagates tracker + user_intent safely across async/worker contexts
+        # Pre-flight B: track all active trackers across threads so e-stop/session-switch cancels ALL tickets!
+        self._active_trackers: list[Any] = []
         self._tracker_var: contextvars.ContextVar[Any] = contextvars.ContextVar(f"korusuke_tracker_{id(self)}", default=None)
         self._cancel_var: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(f"korusuke_cancel_{id(self)}", default=None)
         self._intent_var: contextvars.ContextVar[str] = contextvars.ContextVar(f"korusuke_intent_{id(self)}", default="")
@@ -135,9 +138,15 @@ class ToolRegistry:
         user_intent: str = "",
     ) -> None:
         """Bind a per-turn `TurnActionTracker`, cancel event, and original user intent to the dispatch boundary."""
+        prev = self._tracker_var.get()
         self._tracker_var.set(tracker)
         self._cancel_var.set(cancel_event)
         self._intent_var.set(user_intent or "")
+        with self._lock:
+            if tracker is not None and tracker not in self._active_trackers:
+                self._active_trackers.append(tracker)
+            elif tracker is None and prev is not None and prev in self._active_trackers:
+                self._active_trackers.remove(prev)
 
     def get_turn_action_tracker(self) -> Any | None:
         return self._tracker_var.get()
@@ -325,6 +334,14 @@ class ToolRegistry:
         raw = json.dumps({"tool": tool, "args": clean_args, "session_id": session_id}, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
+    def set_session_id(self, session_id: str) -> None:
+        """Rotate session identity and invalidate all confirmations bound to the previous session."""
+        new_sid = (session_id or "").strip() or uuid.uuid4().hex[:10]
+        if new_sid != self._session_id:
+            self.invalidate_all_confirmations(reason="session_switch")
+            with self._lock:
+                self._session_id = new_sid
+
     def _enqueue_pc_confirmation(self, tool: str, args: dict[str, Any], summary: str) -> PendingPCToolConfirmation:
         with self._lock:
             now = time.monotonic()
@@ -332,6 +349,11 @@ class ToolRegistry:
                 del self._pc_pending[k]
             cid = uuid.uuid4().hex[:6]
             clean_args = {k: v for k, v in args.items() if k not in {"confirmed", "approved", "bypass_policy"}}
+            ticket_id = ""
+            tr = self._tracker_var.get()
+            if tr is not None and hasattr(tr, "issue_confirmation_ticket"):
+                tkt = tr.issue_confirmation_ticket(cid, tool, clean_args, ttl_seconds=180.0)
+                ticket_id = tkt.ticket_id
             entry = PendingPCToolConfirmation(
                 id=cid,
                 tool=tool,
@@ -339,6 +361,7 @@ class ToolRegistry:
                 summary=summary,
                 session_id=self._session_id,
                 action_hash=self._pc_hash(tool, clean_args, self._session_id),
+                ticket_id=ticket_id,
                 created_at=now,
                 expires_at=now + 180.0,
             )
@@ -353,13 +376,22 @@ class ToolRegistry:
             return list(self._pc_pending.values())
 
     def invalidate_all_confirmations(self, reason: str = "Emergency stop / cancelled") -> int:
-        """Atomically invalidate all pending confirmations across emergency stop or session switch."""
+        """Atomically invalidate all pending confirmations & bound ConfirmationTickets across all threads."""
         with self._lock:
-            n = len(self._pc_pending)
+            items = list(self._pc_pending.values())
+            n = len(items)
             self._pc_pending.clear()
-        tr = self._tracker_var.get()
-        if tr is not None and hasattr(tr, "bump_plan_version"):
-            tr.bump_plan_version()
+            trackers = list(self._active_trackers)
+        cur_tr = self._tracker_var.get()
+        if cur_tr is not None and cur_tr not in trackers:
+            trackers.append(cur_tr)
+        for tr in trackers:
+            if hasattr(tr, "cancel_ticket"):
+                for it in items:
+                    if it.ticket_id:
+                        tr.cancel_ticket(it.ticket_id)
+            if hasattr(tr, "bump_plan_version"):
+                tr.bump_plan_version()
         return n
 
     def capability_registry(self) -> list[dict[str, Any]]:
@@ -396,6 +428,8 @@ class ToolRegistry:
             self._consumed_pc_ids.add(key)
         args = dict(item.args)
         args["confirmed"] = True
+        if item.ticket_id:
+            args["confirmation_ticket"] = item.ticket_id
         return self.execute_tool_call(ToolCallProposal(tool=item.tool, args=args), source="user", _user_confirmed=True)
 
     def cancel_pc_action(self, cid: str) -> TaskResult | None:
@@ -403,6 +437,9 @@ class ToolRegistry:
             item = self._pc_pending.pop(cid.strip().lower(), None)
         if item is None:
             return None
+        tr = self._tracker_var.get()
+        if tr is not None and item.ticket_id and hasattr(tr, "cancel_ticket"):
+            tr.cancel_ticket(item.ticket_id)
         return TaskResult(ok=False, task="cancel", status="rejected", message=f"Cancelled pending PC action [{cid}]: {item.summary}")
 
     def execute_tool_call(self, call: ToolCallProposal, source: str = "ai", _user_confirmed: bool = False) -> TaskResult:
@@ -766,6 +803,7 @@ class ToolRegistry:
                     "window_verified": bool(win),
                     "title_verified": bool(title_ok),
                     "verified_observation": bool(win),
+                    "proof_source": "os_api",
                     "observed_at": round(time.time(), 3),
                     "window_title": wtitle,
                     "outcome_kind": (
@@ -803,7 +841,7 @@ class ToolRegistry:
             permission=PermissionLevel.READ_ONLY,
             status="executed",
             message=f"Confirmed '{app}' window is ready: '{win.title}'.",
-            data={"app": app, "window_verified": True, "verified_observation": True, "observed_at": round(time.time(), 3), "window_title": win.title, "pid": win.pid},
+            data={"app": app, "window_verified": True, "verified_observation": True, "proof_source": "os_api", "observed_at": round(time.time(), 3), "window_title": win.title, "pid": win.pid},
         )
 
     def _exec_verify_window(self, args: dict[str, Any]) -> TaskResult:
@@ -830,7 +868,7 @@ class ToolRegistry:
             permission=PermissionLevel.READ_ONLY,
             status="executed",
             message=f"Verified window '{win.title}'" + (f" matches '{expected}'." if expected else "."),
-            data={"app": app, "window_verified": True, "title_verified": True, "verified_observation": True, "observed_at": round(time.time(), 3), "window_title": win.title},
+            data={"app": app, "window_verified": True, "title_verified": True, "verified_observation": True, "proof_source": "os_api", "observed_at": round(time.time(), 3), "window_title": win.title},
         )
 
     def _exec_open_discovered_app(self, args: dict[str, Any], source: str) -> TaskResult:
@@ -851,6 +889,7 @@ class ToolRegistry:
                         "reused_window": True,
                         "window_verified": True,
                         "verified_observation": True,
+                        "proof_source": "os_api",
                         "observed_at": round(time.time(), 3),
                         "window_title": existing_win.title,
                     },
@@ -871,6 +910,7 @@ class ToolRegistry:
             data["window_verified"] = bool(win)
             data["verified"] = bool(win)
             data["verified_observation"] = bool(win)
+            data["proof_source"] = "os_api"
             data["observed_at"] = round(time.time(), 3)
             if win:
                 data["window_title"] = win.title
@@ -1265,7 +1305,7 @@ class ToolRegistry:
             task="save_memory",
             status="executed" if persisted else "failed",
             message=(f"Understood. I'll remember {key}: {safe_val}." if persisted else f"Failed to verify saving '{key}' in database."),
-            data={"persistence_verified": persisted, "verified_observation": persisted, "observed_at": round(time.time(), 3), "key": key},
+            data={"persistence_verified": persisted, "verified_observation": persisted, "proof_source": "sqlite_readback", "observed_at": round(time.time(), 3), "key": key},
         )
 
     def _exec_recall_memory(self, args: dict[str, Any], source: str) -> TaskResult:
@@ -1290,7 +1330,7 @@ class ToolRegistry:
             task="forget_memory",
             status="executed" if verified_del else "failed",
             message=f"Forgot '{key}'." if verified_del else f"No memory found for '{key}'.",
-            data={"persistence_verified": verified_del, "verified_observation": verified_del, "observed_at": round(time.time(), 3), "key": key},
+            data={"persistence_verified": verified_del, "verified_observation": verified_del, "proof_source": "sqlite_readback", "observed_at": round(time.time(), 3), "key": key},
         )
 
     def _exec_clipboard_control(self, args: dict[str, Any]) -> TaskResult:

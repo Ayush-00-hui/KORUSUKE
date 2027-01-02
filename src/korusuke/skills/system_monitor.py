@@ -404,6 +404,7 @@ class SystemMonitorSkill(Skill):
 
         data["observed_at"] = round(time.time(), 3)
         data["verified_observation"] = True
+        data["proof_source"] = "os_api"
         return TaskResult(
             ok=True,
             task=self._SPEC.task_name.value,

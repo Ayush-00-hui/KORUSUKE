@@ -159,5 +159,6 @@ class TurnResult(BaseModel):
     pending_consents: list[str] = Field(default_factory=list)
     sources: list[dict[str, str]] = Field(default_factory=list)
     outcome_status: str = ""
+    turn_id: str = ""
     stage_timings_ms: dict[str, float] = Field(default_factory=dict)
     model_digest: str = ""

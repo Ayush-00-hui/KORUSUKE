@@ -44,11 +44,11 @@ def test_r18_4_action_lifecycle_strict_evidence_rules():
         TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k"})
     ) in unv_states
     assert classify_task_result_status(
-        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k", "persistence_verified": True, "verified_observation": True, "observed_at": _now})
+        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k", "persistence_verified": True, "verified_observation": True, "proof_source": "sqlite_readback", "observed_at": _now})
     ) == ActionLifecycleStatus.VERIFIED
-    # Live system_status WITH fresh observed_at + verified_observation IS VERIFIED
+    # Live system_status WITH fresh observed_at + verified_observation + proof_source IS VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": _now, "verified_observation": True})
+        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": _now, "verified_observation": True, "proof_source": "os_api"})
     ) == ActionLifecycleStatus.VERIFIED
     # Model-generated proof fields MUST be rejected
     assert classify_task_result_status(
@@ -66,7 +66,7 @@ def test_r18_4_action_lifecycle_strict_evidence_rules():
     ) in unv_states
     # Real browser navigation proof WITH fresh trusted observation IS VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="browser_action", message="ok", data={"title_verified": True, "window_verified": True, "verified_observation": True, "observed_at": _now})
+        TaskResult(ok=True, task="browser_action", message="ok", data={"title_verified": True, "window_verified": True, "verified_observation": True, "proof_source": "browser_dom", "observed_at": _now})
     ) == ActionLifecycleStatus.VERIFIED
 
 

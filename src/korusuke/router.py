@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from korusuke.ai.base import TokenCallback
@@ -147,6 +148,24 @@ class HybridIntelligenceRouter:
         self._active_cancel_ev: threading.Event | None = None
         self.last_escalated: bool = False
         self.last_action_tracker: TurnActionTracker | None = None
+        # Pre-flight C: unified lightweight screen perception (continuous capture OFF by default)
+        from korusuke.core.screen_perception import UnifiedPerceptionService
+        self.screen_perception = UnifiedPerceptionService()
+        # Pre-flight D: server-owned bounded turn snapshot registry for verified feedback binding
+        from collections import OrderedDict
+        self._turn_snapshots: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def get_turn_snapshot(self, turn_id: str, *, owner_only: bool = True) -> dict[str, Any] | None:
+        tid = (turn_id or "").strip()
+        if not tid:
+            return None
+        with self._sessions_lock:
+            snap = self._turn_snapshots.get(tid)
+            if snap is None:
+                return None
+            if owner_only and snap.get("session_owner") != "owner":
+                return None
+            return dict(snap)
 
     def _get_session_state(self, session_id: str, guest_mode: bool) -> WorkingMemory:
         if not guest_mode:
@@ -221,11 +240,20 @@ class HybridIntelligenceRouter:
             if summaries:
                 result.reply = "\n".join(summaries)
         # R18.2: Truthful emotion & DesktopWorldState — ONLY verified non-simulated observations earn TASK_COMPLETE!
+        _active_tr = self.tools.get_turn_action_tracker() if hasattr(self.tools, "get_turn_action_tracker") else None
+        if not result.turn_id:
+            result.turn_id = (_active_tr.turn_id if _active_tr is not None else "") or uuid.uuid4().hex[:12]
+        _tr_args_by_tool: dict[str, dict[str, Any]] = {}
+        if _active_tr is not None:
+            for _act in getattr(_active_tr, "actions", ()):
+                if isinstance(_act.args, dict) and _act.args:
+                    _tr_args_by_tool[str(_act.tool).lower()] = dict(_act.args)
+                    _tr_args_by_tool[str(_act.canonical_tool).lower()] = dict(_act.args)
         for tr in result.task_results or []:
             lc_status = classify_task_result_status(tr)
             if isinstance(tr.data, dict):
                 tr.data.setdefault("action_state", lc_status.value)
-            # R19.6: Record real verified non-mocked owner outcomes into ExperienceStore (approved=False — reviewable only!)
+            # R19.6 / Pre-flight D: Record real verified non-mocked owner outcomes WITH actual redacted tool args!
             if (
                 not eff_guest
                 and lc_status == ActionLifecycleStatus.VERIFIED
@@ -234,15 +262,19 @@ class HybridIntelligenceRouter:
                 and self.memory_service is not None
                 and hasattr(self.memory_service, "experiences")
             ):
+                _real_args = _tr_args_by_tool.get(str(tr.task).lower()) or {}
+                if not _real_args:
+                    continue  # Never store empty-arg tool calls as reusable workflow trajectories!
                 try:
                     self.memory_service.experiences.record_experience(
                         user_intent=raw_user_text,
                         session_owner="owner",
-                        action_sequence=[{"tool": tr.task, "args": {}}],
+                        action_sequence=[{"tool": tr.task, "args": _real_args}],
                         verified_outcome="verified",
                         confidence=0.85,
                         source_provenance="runtime_verified",
                         approved=False,
+                        turn_id=result.turn_id,
                         auth_is_owner=True,
                     )
                 except Exception:
@@ -261,6 +293,22 @@ class HybridIntelligenceRouter:
                     last_action=f"{tr.task}:{fg_app or 'ok'}",
                 )
         target_wm.record_turn(raw_user_text, result)
+        # Pre-flight D: persist bounded server-owned turn snapshot for verified feedback binding
+        with self._sessions_lock:
+            self._turn_snapshots[result.turn_id] = {
+                "turn_id": result.turn_id,
+                "user_text": raw_user_text,
+                "assistant_reply": result.reply,
+                "route": result.route,
+                "task_results": [
+                    {"task": tr.task, "ok": tr.ok, "status": tr.status, "message": tr.message}
+                    for tr in (result.task_results or [])
+                ],
+                "session_owner": "guest" if eff_guest else "owner",
+                "timestamp": time.time(),
+            }
+            while len(self._turn_snapshots) > 100:
+                self._turn_snapshots.popitem(last=False)
         if eff_guest:
             from korusuke.models import ChatMessage
 
@@ -324,10 +372,12 @@ class HybridIntelligenceRouter:
                         self._active_cancel_ev = None
 
     def cancel_active_turn(self) -> None:
-        """Propagate emergency/barge-in cancellation to active generation and pre-dispatch guard."""
+        """Propagate emergency/barge-in cancellation to active generation, pending confirmations, and pre-dispatch guard."""
         with self._active_cancel_lock:
             if self._active_cancel_ev is not None:
                 self._active_cancel_ev.set()
+        if hasattr(self.tools, "invalidate_all_confirmations"):
+            self.tools.invalidate_all_confirmations(reason="turn_cancelled")
         if hasattr(self.conversation, "cancel_active"):
             self.conversation.cancel_active()
 
@@ -381,6 +431,51 @@ class HybridIntelligenceRouter:
         # Non-destructive "new conversation" command (preserves approved memories & SQLite chat logs)
         if re.match(r"^\s*(?:start\s+(?:a\s+)?)?new\s+(?:conversation|chat|session)\s*[!?.]*$", raw_input, re.IGNORECASE):
             return self.start_new_conversation(session_id=active_sid, guest_mode=guest_mode)
+
+        # Pre-flight C: Ground contextual screen references via UnifiedPerceptionService (on-demand OS API only, zero continuous capture!)
+        from korusuke.core.screen_perception import resolve_screen_reference
+        _scr_probe = resolve_screen_reference(raw_input, active_wm.world_state)
+        if _scr_probe.intent_kind != "none":
+            if active_wm.world_state.snapshot().get("stale") and not guest_mode:
+                _app_mgr = getattr(self.tools, "_local_apps", None)
+                if _app_mgr is not None and hasattr(_app_mgr, "get_foreground_window"):
+                    try:
+                        _obs = self.screen_perception.observe_active_window(_app_mgr)
+                        if _obs is not None and not _obs.sensitive_blocked and _obs.app:
+                            active_wm.world_state.refresh(
+                                foreground_app=_obs.app,
+                                foreground_title=_obs.title,
+                                window_hwnd=_obs.hwnd,
+                                last_action="screen_observe:os_api",
+                            )
+                    except Exception:
+                        pass
+            _scr_res = resolve_screen_reference(raw_input, active_wm.world_state)
+            if _scr_res.needs_clarification and _scr_res.clarification_prompt:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=raw_input,
+                        reply=_scr_res.clarification_prompt,
+                        emotion=Emotion.CURIOUS,
+                        provider="router",
+                        route="screen_perception_clarify",
+                    ),
+                    CognitiveMode.FAST,
+                )
+            if _scr_res.resolved and _scr_res.intent_kind == "describe_active":
+                _msg = f"Abhi screen par '{_scr_res.target}' khula hua hai." if active_wm.preferred_language == "hinglish" else f"Currently '{_scr_res.target}' is active on screen."
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=raw_input,
+                        reply=_msg,
+                        emotion=Emotion.IDLE,
+                        provider="router",
+                        route="screen_perception",
+                    ),
+                    CognitiveMode.FAST,
+                )
 
         # 0.4 R16.0 / R18.1 Structured Language Intelligence:
         # OS display language | reset | translation | temporary turn-only override | persistent pref | recall

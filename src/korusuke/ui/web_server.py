@@ -177,6 +177,7 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
                     _broadcast_json(
                         {
                             "type": "turn_result",
+                            "turn_id": res.turn_id,
                             "reply": res.reply,
                             "emotion": res.emotion.value,
                             "route": res.route,
@@ -219,15 +220,31 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         body = await request.json()
         cat = str(body.get("category") or "").strip().lower()
         detail = str(body.get("detail") or "").strip()
+        turn_id = str(body.get("turn_id") or "").strip()
+        # Pre-flight D: bind feedback to verified server-owned turn snapshot (never trust reply snippet as user_intent!)
+        snap = controller.router.get_turn_snapshot(turn_id, owner_only=True) if turn_id else None
+        if turn_id and snap is None:
+            return JSONResponse({"ok": False, "error": "Unknown or unauthorized turn_id."}, status_code=404)
+        eff_intent = str(snap["user_text"]) if snap else str(body.get("user_intent") or "").strip()
+        eff_ctx = (
+            {
+                "assistant_reply": str(snap.get("assistant_reply") or "")[:300],
+                "route": str(snap.get("route") or ""),
+                "task_results": snap.get("task_results") or [],
+            }
+            if snap
+            else {}
+        )
         try:
             rec = controller.memory_service.experiences.record_feedback_report(
                 cat,
                 detail,
-                user_intent=str(body.get("user_intent") or ""),
-                turn_id=str(body.get("turn_id") or ""),
+                user_intent=eff_intent,
+                turn_id=turn_id,
+                context=eff_ctx,
                 session_owner="owner",
             )
-            return {"ok": True, "experience_id": rec.experience_id, "approved": rec.approved}
+            return {"ok": True, "experience_id": rec.experience_id, "approved": rec.approved, "turn_bound": bool(snap)}
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
