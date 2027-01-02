@@ -1,0 +1,32 @@
+{
+  "schema": "korusuke_r19_5_real_desktop_trajectories",
+  "timestamp": "2027-01-02T12:25:00",
+  "honest_separation_note": "Unit/simulated checks are strictly separated from real Windows OS checks and NOT_RUN owner-present checks.",
+  "real_os_reused_from_r19_3": {
+    "W01_sandbox_file_create_verify": "LIVE_VERIFIED",
+    "W02_sandbox_file_find": "LIVE_VERIFIED",
+    "W03_real_calculator_launch_verify": "LIVE_VERIFIED",
+    "W04_real_notepad_launch_verify": "LIVE_VERIFIED",
+    "W05_focus_invalidation_constructed_hwnd": "MIXED_UNIT_EVIDENCE",
+    "W06_unavailable_app_truthful_fail": "LIVE_VERIFIED",
+    "W07_pre_dispatch_cancel": "UNIT_PRE_DISPATCH_CANCEL"
+  },
+  "owner_present_required_not_run": [
+    "W08_notepad_uia_type_save_reopen",
+    "W09_isolated_browser_test_page_dom",
+    "W10_switch_two_test_tabs",
+    "W11_close_only_intended_test_tab",
+    "W12_minimize_restore_multi_window_disambiguate"
+  ],
+  "unit_verified_r19_5": [
+    "T01_mixed_negation_brave_mat_notepad_kholo",
+    "T02_pure_negation_suppressed",
+    "T03_timeout_outcome_uncertain_blocks_retry",
+    "T04_forged_reconcile_proof_rejected",
+    "T05_trusted_reconcile_proof_allows_retry",
+    "T06_late_callback_cannot_overwrite_terminal",
+    "T07_cancelled_after_dispatch_blocks_retry",
+    "T08_6_thread_concurrent_barrier_1_winner_5_blocked",
+    "T09_emergency_invalidates_pending_confirmations"
+  ]
+}

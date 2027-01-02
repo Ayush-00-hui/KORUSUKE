@@ -352,6 +352,32 @@ class ToolRegistry:
                 del self._pc_pending[k]
             return list(self._pc_pending.values())
 
+    def invalidate_all_confirmations(self, reason: str = "Emergency stop / cancelled") -> int:
+        """Atomically invalidate all pending confirmations across emergency stop or session switch."""
+        with self._lock:
+            n = len(self._pc_pending)
+            self._pc_pending.clear()
+        tr = self._tracker_var.get()
+        if tr is not None and hasattr(tr, "bump_plan_version"):
+            tr.bump_plan_version()
+        return n
+
+    def capability_registry(self) -> list[dict[str, Any]]:
+        """Explicit R19.5 registry describing permissions, side-effect class, and verification mode."""
+        from korusuke.core.action_state import is_side_effect_action
+
+        out: list[dict[str, Any]] = []
+        for s in self.list_specs():
+            ok_p, _ = is_tool_permitted(s.name, self.permission_profile, self.disabled_tools)
+            out.append({
+                "tool": s.name,
+                "permitted": ok_p,
+                "permission_level": s.permission.value,
+                "side_effect": is_side_effect_action(s.name, {}),
+                "description": s.description,
+            })
+        return out
+
     def confirm_pc_action(self, cid: str) -> TaskResult | None:
         key = cid.strip().lower()
         with self._lock:

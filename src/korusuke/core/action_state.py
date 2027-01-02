@@ -33,9 +33,23 @@ class ActionLifecycleStatus(str, Enum):
     EXECUTING = "executing"
     VERIFIED = "verified"
     DISPATCHED_UNVERIFIED = "dispatched_unverified"
+    OUTCOME_UNCERTAIN = "outcome_uncertain"
     PARTIALLY_COMPLETED = "partially_completed"
     FAILED = "failed"
+    VERIFIED_FAILURE_NO_SIDE_EFFECT = "verified_failure_no_side_effect"
     CANCELLED = "cancelled"
+    CANCELLED_BEFORE_DISPATCH = "cancelled_before_dispatch"
+    CANCELLED_AFTER_DISPATCH = "cancelled_after_dispatch"
+
+
+_TERMINAL_STATES = frozenset({
+    ActionLifecycleStatus.VERIFIED,
+    ActionLifecycleStatus.FAILED,
+    ActionLifecycleStatus.VERIFIED_FAILURE_NO_SIDE_EFFECT,
+    ActionLifecycleStatus.CANCELLED,
+    ActionLifecycleStatus.CANCELLED_BEFORE_DISPATCH,
+    ActionLifecycleStatus.CANCELLED_AFTER_DISPATCH,
+})
 
 
 _ALWAYS_READ_ONLY_TOOLS = frozenset({
@@ -474,15 +488,29 @@ class TurnActionTracker:
         t.consumed = True
         return True, ""
 
-    def reconcile_action(self, action_id: str, *, verified_not_executed: bool, reason: str = "") -> bool:
-        """Independently reconcile a partial/unverified action before permitting any retry."""
+    def reconcile_action(
+        self,
+        action_id: str,
+        *,
+        verified_not_executed: bool,
+        reason: str = "",
+        evidence_proof: TrustedObservationProof | None = None,
+    ) -> bool:
+        """Independently reconcile an uncertain/partial action before permitting any retry.
+
+        When `evidence_proof` is supplied, validates it via `verify_trusted_proof()`!
+        """
+        if evidence_proof is not None:
+            ok_p, p_err = verify_trusted_proof(evidence_proof)
+            if not ok_p:
+                return False
         with self._lock:
             ta = self._by_id.get(action_id)
             if ta is None or ta.fingerprint not in self._unreconciled_fps:
                 return False
             if verified_not_executed:
                 self._unreconciled_fps.discard(ta.fingerprint)
-                ta.status = ActionLifecycleStatus.FAILED
+                ta.status = ActionLifecycleStatus.VERIFIED_FAILURE_NO_SIDE_EFFECT
                 ta.transitions.append("reconciled_not_executed")
                 ta.message = reason or "Reconciled as not executed."
                 return True
@@ -604,24 +632,47 @@ class TurnActionTracker:
             ta = self._by_id.get(action_id)
             if ta is None:
                 return status
+            # R19.5 fix: late callbacks MUST NEVER overwrite terminal states or release another action's lock!
+            if ta.status in _TERMINAL_STATES:
+                return ta.status
             self._in_flight_fps.discard(ta.fingerprint)
             if is_side_effect_action(ta.tool, ta.args):
                 if status == ActionLifecycleStatus.VERIFIED:
                     self._seen_fps.add(ta.fingerprint)
-                elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}:
+                elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED, ActionLifecycleStatus.OUTCOME_UNCERTAIN}:
                     self._unreconciled_fps.add(ta.fingerprint)
             ta.status = status
             ta.transitions.append(status.value)
             ta.message = result.message
         return status
 
-    def abort(self, action_id: str, reason: str, *, cancelled: bool = False) -> ActionLifecycleStatus:
-        final_st = ActionLifecycleStatus.CANCELLED if cancelled else ActionLifecycleStatus.FAILED
+    def abort(
+        self,
+        action_id: str,
+        reason: str,
+        *,
+        cancelled: bool = False,
+        outcome_uncertain: bool = True,
+        dispatched: bool = True,
+    ) -> ActionLifecycleStatus:
+        """Keep ledger safe on crash/timeout/cancel — uncertain post-dispatch outcomes REQUIRE reconciliation!"""
         with self._lock:
             ta = self._by_id.get(action_id)
             if ta is None:
-                return final_st
+                return ActionLifecycleStatus.OUTCOME_UNCERTAIN if outcome_uncertain else ActionLifecycleStatus.FAILED
+            if ta.status in _TERMINAL_STATES:
+                return ta.status
             self._in_flight_fps.discard(ta.fingerprint)
+            side_effect = is_side_effect_action(ta.tool, ta.args)
+            if cancelled:
+                final_st = ActionLifecycleStatus.CANCELLED_AFTER_DISPATCH if dispatched else ActionLifecycleStatus.CANCELLED_BEFORE_DISPATCH
+                if dispatched and side_effect:
+                    self._unreconciled_fps.add(ta.fingerprint)
+            elif outcome_uncertain and dispatched and side_effect:
+                final_st = ActionLifecycleStatus.OUTCOME_UNCERTAIN
+                self._unreconciled_fps.add(ta.fingerprint)
+            else:
+                final_st = ActionLifecycleStatus.FAILED
             ta.status = final_st
             ta.transitions.append(final_st.value)
             ta.message = reason

@@ -60,8 +60,8 @@ def test_r18_7_confirmed_retry_never_bypasses_in_flight_barrier():
     assert not ok2 and st2 == ActionLifecycleStatus.CANCELLED and "in-flight" in msg2.lower()
     # Defect 4: atomic unique IDs even after blocks
     assert aid1 != aid2
-    # Defect 6: abort() clears in-flight cleanly so ledger isn't stuck in EXECUTING
-    ab_st = tracker.abort(aid1, "Simulated crash/timeout")
+    # Defect 6: abort() with outcome_uncertain=False marks FAILED cleanly (no stuck EXECUTING)
+    ab_st = tracker.abort(aid1, "Simulated crash before external effect", outcome_uncertain=False)
     assert ab_st == ActionLifecycleStatus.FAILED
     assert tracker.summary_status() != ActionLifecycleStatus.EXECUTING
     # After abort -> confirmed retry IS now allowed!

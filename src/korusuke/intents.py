@@ -246,8 +246,16 @@ class OfflineIntentEngine:
             return None
         from korusuke.core.mode_selector import _NEGATED_CMD_RE, is_informational_question
 
-        if is_informational_question(raw) or _NEGATED_CMD_RE.search(raw):
+        if is_informational_question(raw):
             return None
+        # R19.5 fix: Handle mixed-negation ("Brave mat kholo, Notepad kholo.") cleanly!
+        # Only suppress clauses that are negated; execute positive clauses!
+        if _NEGATED_CMD_RE.search(raw):
+            clauses = [c.strip(" .!?") for c in re.split(r"[,;]+|\b(?:but|however|lekin|par|magar)\b", raw, flags=re.IGNORECASE) if c.strip(" .!?")]
+            pos_clauses = [c for c in clauses if not _NEGATED_CMD_RE.search(c)]
+            if not pos_clauses:
+                return None
+            raw = pos_clauses[0]
         cleaned, was_normalized = normalize_hinglish(raw)
         conf_base = 0.86 if was_normalized else 0.94
         low = cleaned.lower().strip("?!. ")
