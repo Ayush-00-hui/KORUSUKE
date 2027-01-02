@@ -88,8 +88,8 @@ class MockAIProvider(AIProvider):
             )
             return self._wrap(reply, emotion, lang, commands, memory_updates, t0)
 
-        # 3. Date / time queries (word-boundary check so 'update' never triggers 'date')
-        if re.search(r"\b(?:time|date|samay|waqt|kitne\s+baje|aaj\s+kya\s+tarikh)\b", low) and not low.startswith(("what happens if", "why ", "how ")):
+        # 3. Date / time queries (exclude compound terms like 'real-time')
+        if re.search(r"(?<!real-)(?<!real )\b(?:time|date|samay|waqt|kitne\s+baje|aaj\s+kya\s+tarikh)\b", low) and not low.startswith(("what happens if", "why ", "how ")):
             commands.append(TaskCommand(name=TaskName.GET_DATETIME))
             emotion = Emotion.HAPPY
             reply = (

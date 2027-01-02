@@ -12,9 +12,17 @@ from typing import Any, Callable
 from korusuke.ai.base import TokenCallback
 from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
 from korusuke.conversation import ConversationEngine
+from korusuke.core.action_state import ActionLifecycleStatus, classify_task_result_status
 from korusuke.core.empathy import AffectiveEmpathyEngine
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
+from korusuke.core.memory_intel import (
+    extract_language_intent,
+    extract_memory_intent,
+    localize_deterministic_reply,
+    recall_structured_memory,
+    verify_memory_persisted,
+)
 from korusuke.core.mode_selector import (
     CognitiveMode,
     is_casual_conversation,
@@ -206,18 +214,15 @@ class HybridIntelligenceRouter:
             summaries = [tr.message for tr in result.task_results if tr.message]
             if summaries:
                 result.reply = "\n".join(summaries)
-        # R17.1: Keep DesktopWorldState updated ONLY from verified observations!
+        # R18.2: Truthful emotion & DesktopWorldState — ONLY verified non-simulated observations earn TASK_COMPLETE!
         for tr in result.task_results or []:
+            lc_status = classify_task_result_status(tr)
+            if isinstance(tr.data, dict):
+                tr.data.setdefault("action_state", lc_status.value)
             if tr.ok and tr.task in {"open_discovered_app", "open_app", "browser_action", "window_control"}:
-                td = tr.data or {}
-                is_verified_obs = bool(
-                    td.get("window_verified")
-                    or td.get("title_verified")
-                    or td.get("reused_window")
-                    or tr.task == "window_control"
-                )
-                if not is_verified_obs:
+                if lc_status != ActionLifecycleStatus.VERIFIED:
                     continue
+                td = tr.data or {}
                 fg_app = str(td.get("browser") or td.get("app") or "").strip().lower()
                 fg_title = str(td.get("window_title") or "").strip()
                 tab_info = {"browser": fg_app, "url": str(td.get("url") or ""), "query": str(td.get("query") or "")} if tr.task == "browser_action" else None
@@ -288,19 +293,15 @@ class HybridIntelligenceRouter:
         if re.match(r"^\s*(?:start\s+(?:a\s+)?)?new\s+(?:conversation|chat|session)\s*[!?.]*$", raw_input, re.IGNORECASE):
             return self.start_new_conversation(session_id=active_sid, guest_mode=guest_mode)
 
-        # 0.4 R16.0 / R16.4 Language intelligence: distinguish OS display language, translation,
-        # temporary turn-only switch, reset/forget, and persistent conversation preference.
+        # 0.4 R16.0 / R18.1 Structured Language Intelligence:
+        # OS display language | reset | translation | temporary turn-only override | persistent pref | recall
         _turn_lang_override = ""
         _is_translation_req = False
         _low_lang = raw_input.lower().strip()
+        _lang_intent = extract_language_intent(raw_input)
 
         # (1) Windows OS display language settings — NEVER route to unsupported open_settings('language')
-        if re.search(
-            r"\b(?:windows|system|os|laptop|pc)\s+(?:ki\s+|ka\s+)?(?:display\s+|ui\s+|system\s+)?(?:language|bhasha)\b"
-            r"|\bdisplay\s+language\s+(?:change|badlo|set|settings)\b"
-            r"|\b(?:open|change)\s+(?:windows\s+)?language\s+settings\b",
-            _low_lang,
-        ):
+        if _lang_intent.kind == "os_language_manual":
             pref_now = active_wm.preferred_language
             if pref_now == "hinglish" or re.search(r"\b(?:ki|karo|badlo|batao)\b", _low_lang):
                 os_lang_msg = (
@@ -337,16 +338,15 @@ class HybridIntelligenceRouter:
             )
 
         # (2) Reset / forget conversation language preference (session-isolated!)
-        if re.search(
-            r"\b(?:forget|reset|clear|remove|hata(?:o|\s+do))\s+(?:my\s+)?language\s+(?:preference|setting)\b"
-            r"|\breset\s+language\s+to\s+auto\b",
-            _low_lang,
-        ):
+        if _lang_intent.kind == "reset_language":
             active_wm.set_preferred_language("auto")
             persist_note = ""
             if not guest_mode:
                 try:
                     self.memory.set_preference("preferred_language", "auto", source="user_explicit")
+                    chk = str(self.memory.get_all_preferences().get("preferred_language") or "")
+                    if chk != "auto":
+                        persist_note = " (applied for this session only — persistence verification failed.)"
                 except Exception:
                     persist_note = " (applied for this session only — database write failed.)"
             else:
@@ -368,102 +368,54 @@ class HybridIntelligenceRouter:
             )
 
         # (3) Translation request — NEVER mutate preferred_language!
-        if re.search(
-            r"\b(?:translate|translation|anuvad|anuvaad)\b"
-            r"|\b(?:hindi|hinglish|english)\s+(?:mein|me)\s+(?:translate|meaning|matlab|anuvad)\b",
-            _low_lang,
-        ):
+        if _lang_intent.kind == "translation":
             _is_translation_req = True
 
         # (4) Temporary turn-only language switch — applies ONLY to this turn, NEVER persists!
-        if not _is_translation_req:
-            _m_temp_lang = re.search(
-                r"\b(?:just\s+for\s+this\s+(?:turn|message|reply)|only\s+(?:for\s+)?this\s+(?:time|turn|message|reply)|for\s+this\s+turn\s+only|sirf\s+(?:is\s+baar|abhi\s+ke\s+liye|ek\s+baar)|is\s+baar\s+sirf)\b.*?\b(hinglish|hindi\s+english\s+mix|hindi|english)\b"
-                r"|\b(hinglish|hindi\s+english\s+mix|hindi|english)\s+(?:mein|me)\s+(?:sirf\s+is\s+baar|just\s+this\s+once)\b",
-                _low_lang,
-            )
-            if _m_temp_lang:
-                t_raw = (_m_temp_lang.group(1) or _m_temp_lang.group(2) or "").strip().lower()
-                _turn_lang_override = (
-                    "hinglish" if ("hinglish" in t_raw or "mix" in t_raw) else ("hi" if t_raw == "hindi" else "en")
-                )
+        if _lang_intent.kind == "temp_language_override" and _lang_intent.value:
+            _turn_lang_override = _lang_intent.value
 
-        # (5) Persistent conversation language preference (owner persists in SQLite; guest session-only!)
-        if not _is_translation_req and not _turn_lang_override:
-            _m_neg_lang = re.match(
-                r"^\s*(?:please\s+|ab\s+se\s+|aage\s+se\s+|from\s+now\s+on\s+)?(?:"
-                r"(?:don'?t|do\s+not|never|stop)\s+(?:reply(?:ing)?|speak(?:ing)?|talk(?:ing)?|answer(?:ing)?)\s+(?:to\s+me\s+)?in\s+(english|hindi|hinglish)"
-                r"|(english|hindi|hinglish)\s+(?:mein|me)\s+(?:jawab|reply|baat|bolna)\s+mat\s+(?:dena|karna|karo|kro|bolna)"
-                r")\s*[!?.]*$",
+        # (5) Persistent conversation language preference (owner verified in SQLite; guest session-only!)
+        if _lang_intent.kind == "set_language_pref" and _lang_intent.value:
+            norm_lang = _lang_intent.value
+            active_wm.set_preferred_language(norm_lang)
+            persisted_ok = False
+            if not guest_mode:
+                try:
+                    self.memory.set_preference("preferred_language", norm_lang, source="user_explicit")
+                    # R18.1: Verify persistence directly before claiming saved!
+                    persisted_ok = str(self.memory.get_all_preferences().get("preferred_language") or "").strip().lower() == norm_lang
+                except Exception:
+                    persisted_ok = False
+            if guest_mode:
+                reply_txt = f"Got it — using {norm_lang} for this guest session only (owner preferences are unchanged)."
+            elif not persisted_ok:
+                reply_txt = f"Switched to {norm_lang} for this session only — saving to database failed, so it won't persist across restarts."
+            else:
+                replies = {
+                    "hinglish": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
+                    "hi": "ठीक है! अब हम हिंदी में बात करेंगे। बताइए क्या करना है?",
+                    "en": "Got it! I'll stick to English from now on. What's on your mind?",
+                }
+                reply_txt = replies[norm_lang]
+            self.emotion.set_emotion(Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED, duration_seconds=6.0)
+            return self._finalize_turn(
                 raw_input,
-                re.IGNORECASE,
+                TurnResult(
+                    user_text=raw_input,
+                    reply=reply_txt,
+                    emotion=Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED,
+                    provider="router",
+                    route="language_preference",
+                ),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
             )
-            _m_lang_sw = re.match(
-                r"^\s*(?:(?:please|ab\s+se|aage\s+se|from\s+now\s+on|always|remember\s+to|bhai|yaar|bro|korusuke)[,\s]+)*(?:"
-                r"(?:talk|speak|reply|chat|respond|answer)\s+(?:to\s+me\s+|with\s+me\s+)?(?:in\s+)?(hinglish|hindi[\s-]+english\s+mix|hindi|english)"
-                r"|(?:switch|change|set)\s+(?:conversation\s+|chat\s+|reply\s+)?(?:language\s+)?to\s+(hinglish|hindi[\s-]+english\s+mix|hindi|english)"
-                r")\s*(?:please|mein|me|only|sirf)?\s*[!?.]*$"
-                r"|^\s*(?:(?:please|ab\s+se|aage\s+se|sirf|bhai|yaar|bro|korusuke)[,\s]+)*(?:(?:mujhse|mujhe|mere\s+saath|hamse|humein)\s+)?(?:sirf\s+)?(hinglish|hindi[\s-]+english\s+mix|hindi|english)\s+(?:mein|me)\s+(?:hi\s+)?(?:baat|bol(?:na|o)?|reply|jawab)\s*(?:karo|kro|kar|dena|do|dijiye|karna)?\s*[!?.]*$",
-                raw_input,
-                re.IGNORECASE,
-            )
-            norm_lang = ""
-            if _m_neg_lang:
-                avoided = (_m_neg_lang.group(1) or _m_neg_lang.group(2) or "").strip().lower()
-                if avoided == "english":
-                    norm_lang = "hinglish"
-                elif avoided == "hindi":
-                    norm_lang = "en"
-                elif avoided == "hinglish":
-                    norm_lang = "en"
-            elif _m_lang_sw:
-                picked = next((g for g in _m_lang_sw.groups() if g), "").strip().lower()
-                norm_lang = (
-                    "hinglish" if ("hinglish" in picked or "mix" in picked) else ("hi" if picked == "hindi" else "en")
-                )
-            if norm_lang:
-                active_wm.set_preferred_language(norm_lang)
-                persisted_ok = False
-                if not guest_mode:
-                    try:
-                        self.memory.set_preference("preferred_language", norm_lang, source="user_explicit")
-                        persisted_ok = True
-                    except Exception:
-                        persisted_ok = False
-                if guest_mode:
-                    reply_txt = f"Got it — using {norm_lang} for this guest session only (owner preferences are unchanged)."
-                elif not persisted_ok:
-                    reply_txt = f"Switched to {norm_lang} for this session only — saving to database failed, so it won't persist across restarts."
-                else:
-                    replies = {
-                        "hinglish": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
-                        "hi": "ठीक है! अब हम हिंदी में बात करेंगे। बताइए क्या करना है?",
-                        "en": "Got it! I'll stick to English from now on. What's on your mind?",
-                    }
-                    reply_txt = replies[norm_lang]
-                self.emotion.set_emotion(Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED, duration_seconds=6.0)
-                return self._finalize_turn(
-                    raw_input,
-                    TurnResult(
-                        user_text=raw_input,
-                        reply=reply_txt,
-                        emotion=Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED,
-                        provider="router",
-                        route="language_preference",
-                    ),
-                    CognitiveMode.FAST,
-                    wm=active_wm,
-                    guest_mode=guest_mode,
-                    session_id=active_sid,
-                )
 
         # (6) Deterministic saved language preference recall (zero LLM, zero filler!)
-        if re.search(
-            r"\b(?:kis\s+(?:language|bhasha)\s+(?:mein|me)\s+(?:baat|bol(?:ne|na)|reply|jawab)|"
-            r"(?:what|which)\s+language\s+(?:did\s+i|should\s+(?:you|we)|are\s+we|do\s+i)\b|"
-            r"(?:meri|my)\s+(?:preferred|saved|default)?\s*language(?:\s+preference)?\s+(?:kya|what)\b)",
-            _low_lang,
-        ):
+        if _lang_intent.kind == "recall_language_pref":
             saved_lang = active_wm.preferred_language
             if saved_lang == "auto" and not guest_mode:
                 try:
@@ -637,11 +589,19 @@ class HybridIntelligenceRouter:
             if res.ok:
                 site_lbl = site_raw.strip().title()
                 if lang_p == "hinglish":
-                    rep = f"{brw_norm.title()} mein {site_lbl} khol diya. {res.message}"
+                    rep = f"{brw_norm.title()} mein {site_lbl} khol diya."
                 elif lang_p == "hi":
-                    rep = f"{brw_norm.title()} में {site_lbl} खोल दिया गया। {res.message}"
+                    rep = f"{brw_norm.title()} में {site_lbl} खोल दिया गया।"
                 else:
                     rep = res.message
+                if not (res.data or {}).get("window_verified"):
+                    note_unv = (
+                        " (window verify abhi pending hai)"
+                        if lang_p == "hinglish"
+                        else (" (विंडो सत्यापन लंबित है)" if lang_p == "hi" else " (window not yet verified)")
+                    )
+                    if "verified" not in rep.lower() and "verify" not in rep.lower():
+                        rep += note_unv
             else:
                 rep = res.message
             ver_ok = bool(res.ok and (res.data or {}).get("window_verified"))
@@ -1079,6 +1039,155 @@ class HybridIntelligenceRouter:
                 CognitiveMode.FAST,
             )
 
+        # R18.1: Structured semantic memory save / correction / recall / forget (EN SVO + HI/Hinglish SOV)
+        _mem_intent = extract_memory_intent(cleaned)
+        if _mem_intent.kind in {"save_memory", "correct_memory"} and _mem_intent.key and _mem_intent.value:
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner memory cannot be modified from a guest session.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            key, val = _mem_intent.key, _mem_intent.value
+            from korusuke.privacy import is_credential_memory
+
+            if is_credential_memory(key, val):
+                self.emotion.set_emotion(Emotion.CONCERNED, duration_seconds=7.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply=f"For your safety, I won't store credentials, passwords, OTPs, or recovery codes like '{key}' in ordinary memory.",
+                        emotion=Emotion.CONCERNED,
+                        provider="privacy",
+                        route="credential_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            res = self.tools.execute_tool_call(
+                ToolCallProposal(tool="save_memory", args={"key": key, "value": val}),
+                source="user",
+            )
+            # R18.1: NEVER claim saved unless persistence is verified directly in SQLite!
+            verified_saved = bool(res.ok and verify_memory_persisted(self.memory, key, val))
+            lang_p = active_wm.preferred_language
+            if res.confirmation_id:
+                rep_mem = res.message
+            elif verified_saved:
+                nice_k = key.replace("_", " ")
+                if _mem_intent.kind == "correct_memory":
+                    rep_mem = (
+                        f"Updated yaar — ab {nice_k} `{val}` save kar diya hai."
+                        if lang_p == "hinglish"
+                        else (f"अपडेट कर दिया — अब {nice_k} `{val}` सहेज लिया गया है।" if lang_p == "hi" else f"Updated and verified: {nice_k} is now `{val}`.")
+                    )
+                else:
+                    rep_mem = (
+                        f"Yaad rakh liya — {nice_k} `{val}` save & verify ho gaya."
+                        if lang_p == "hinglish"
+                        else (f"याद रख लिया — {nice_k} `{val}` सहेजा और सत्यापित किया गया।" if lang_p == "hi" else f"Saved and verified: {nice_k} = `{val}`.")
+                    )
+            else:
+                rep_mem = f"Could not verify saving '{key}' in memory database ({res.message})."
+            emo = Emotion.HAPPY if verified_saved else (Emotion.THINKING if res.confirmation_id else Emotion.CONCERNED)
+            self.emotion.set_emotion(emo, duration_seconds=8.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(
+                    user_text=cleaned,
+                    reply=rep_mem,
+                    emotion=emo,
+                    task_results=[res],
+                    provider="memory",
+                    route="memory",
+                    pending_consents=[res.confirmation_id] if res.confirmation_id else [],
+                ),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
+        # R18.1: Bounded semantic + exact-key memory recall (owner-only; guest strictly isolated!)
+        if _mem_intent.kind == "recall_memory" and _mem_intent.key:
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner private memories are isolated.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            matched_key, matched_val, _score, _mode = recall_structured_memory(
+                _mem_intent.key,
+                self.memory.list_memories(verified_only=True),
+                self.memory.get_all_info(),
+            )
+            if matched_val:
+                lang_p = active_wm.preferred_language
+                nice_k = matched_key.replace("_", " ")
+                if lang_p == "hinglish":
+                    rep = f"Tumhara {nice_k} `{matched_val}` tha."
+                elif lang_p == "hi":
+                    rep = f"आपका {nice_k} `{matched_val}` था।"
+                else:
+                    rep = f"Your {nice_k} is `{matched_val}`."
+                self.emotion.set_emotion(Emotion.HAPPY, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=cleaned, reply=rep, emotion=Emotion.HAPPY, provider="memory", route="memory_recall"),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+
+        if _mem_intent.kind == "forget_memory" and _mem_intent.key:
+            if guest_mode:
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(
+                        user_text=cleaned,
+                        reply="Guest mode is active: owner memory cannot be deleted from a guest session.",
+                        emotion=Emotion.CONCERNED,
+                        provider="user_isolation",
+                        route="guest_blocked",
+                    ),
+                    CognitiveMode.FAST,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            res = self.tools.execute_tool_call(ToolCallProposal(tool="forget_memory", args={"key": _mem_intent.key}), source="user")
+            self.emotion.set_emotion(Emotion.IDLE, duration_seconds=6.0)
+            return self._finalize_turn(
+                raw_input,
+                TurnResult(user_text=cleaned, reply=res.message, emotion=Emotion.IDLE, task_results=[res], provider="memory", route="memory"),
+                CognitiveMode.FAST,
+                wm=active_wm,
+                guest_mode=guest_mode,
+                session_id=active_sid,
+            )
+
         m_rem_fact = _REMEMBER_FACT_RE.search(cleaned) or _CORRECT_FACT_RE.search(cleaned)
         _is_mem_question = "?" in cleaned or cleaned.lower().startswith(("remember what", "remember which", "remember who", "remember how", "remember when", "remember where"))
         if m_rem_fact and not _is_mem_question:
@@ -1451,40 +1560,7 @@ class HybridIntelligenceRouter:
             parts = [intent.reply] if intent.reply else []
             lang_p = active_wm.preferred_language
             for r in results:
-                msg_r = r.message
-                if r.ok and r.task == "system_status" and lang_p in {"hinglish", "hi"} and isinstance(r.data, dict):
-                    loc_parts: list[str] = []
-                    if "battery" in r.data and "percent" in (r.data["battery"] or {}):
-                        b = r.data["battery"]
-                        if lang_p == "hinglish":
-                            plug = "charging/AC par hai" if b.get("plugged_in") else "battery par chal raha hai"
-                            loc_parts.append(f"Battery {b['percent']}% hai ({plug}).")
-                        else:
-                            plug = "चार्ज हो रहा है" if b.get("plugged_in") else "बैटरी पर है"
-                            loc_parts.append(f"बैटरी {b['percent']}% है ({plug})।")
-                    if "ram" in r.data and "percent" in (r.data["ram"] or {}):
-                        rm = r.data["ram"]
-                        if lang_p == "hinglish":
-                            loc_parts.append(f"RAM {rm['used_gb']}/{rm['total_gb']} GB use ho rahi hai ({rm['percent']}%, {rm['free_gb']} GB free).")
-                        else:
-                            loc_parts.append(f"RAM {rm['used_gb']}/{rm['total_gb']} GB उपयोग में है ({rm['percent']}%, {rm['free_gb']} GB खाली)।")
-                    if "cpu_percent" in r.data and isinstance(r.data["cpu_percent"], (int, float)):
-                        loc_parts.append(f"CPU load {r.data['cpu_percent']}% hai." if lang_p == "hinglish" else f"CPU उपयोग {r.data['cpu_percent']}% है।")
-                    if "gpu" in r.data and "percent" in (r.data["gpu"] or {}):
-                        g = r.data["gpu"]
-                        loc_parts.append(f"GPU ({g['name']}) {g['percent']}% use ho raha hai ({g['vram_used_mb']}/{g['vram_total_mb']} MiB VRAM)." if lang_p == "hinglish" else f"GPU {g['percent']}% उपयोग में है।")
-                    if "disk" in r.data and "free_gb" in (r.data["disk"] or {}):
-                        d = r.data["disk"]
-                        loc_parts.append(f"Storage mein {d['free_gb']} GB free hai ({d['total_gb']} GB total, {d['used_percent']}% used)." if lang_p == "hinglish" else f"स्टोरेज में {d['free_gb']} GB खाली है।")
-                    if "network" in r.data:
-                        n = r.data["network"]
-                        st_h = "connected hai" if n.get("connected") else "offline hai"
-                        loc_parts.append(f"Internet {st_h}." if lang_p == "hinglish" else f"इंटरनेट {'कनेक्टेड' if n.get('connected') else 'ऑफ़लाइन'} है।")
-                    if "active_app" in r.data and "process" in (r.data["active_app"] or {}):
-                        a = r.data["active_app"]
-                        loc_parts.append(f"Abhi active app: {a['process']} — {a['title']}" if lang_p == "hinglish" else f"अभी सक्रिय ऐप: {a['process']} — {a['title']}")
-                    if loc_parts:
-                        msg_r = " ".join(loc_parts)
+                msg_r = localize_deterministic_reply(r.task, r.message, r.data if isinstance(r.data, dict) else None, lang_p) if r.ok else r.message
                 if msg_r and msg_r not in parts:
                     parts.append(msg_r)
             pending_ids = [r.confirmation_id for r in results if r.confirmation_id]

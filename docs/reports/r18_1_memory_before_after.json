@@ -1,0 +1,50 @@
+{
+  "before_r17_6": {
+    "UNS-01": "FAIL",
+    "UNS-06": "EN_LEAK",
+    "MT_MEM_30_turns": "0/4",
+    "HIST-06_suffix": "Browser open_site -> "
+  },
+  "after_r18_1": {
+    "R18-01_UNS01_equiv": true,
+    "R18-17_UNS06_datetime_hinglish": true,
+    "R18-23_HIST06_clean_summary": true,
+    "MT_MEM_30_turns": "4/4",
+    "restart_persistence": {
+      "passed": true,
+      "lang_reply": "Tumne mujhe Hinglish mein baat karne ko bola tha.",
+      "mem_reply": "Tumhara fictional beacon code `FALCON-909` tha."
+    },
+    "guest_isolation_with_owner_precondition": true,
+    "checkpoints": [
+      {
+        "after_turns": 5,
+        "hit": true,
+        "route": "memory_recall",
+        "latency_ms": 0.0,
+        "reply": "Tumhara fictional beacon code `FALCON-909` tha."
+      },
+      {
+        "after_turns": 10,
+        "hit": true,
+        "route": "memory_recall",
+        "latency_ms": 0.0,
+        "reply": "Tumhara fictional beacon code `FALCON-909` tha."
+      },
+      {
+        "after_turns": 15,
+        "hit": true,
+        "route": "memory_recall",
+        "latency_ms": 0.0,
+        "reply": "Tumhara fictional beacon code `FALCON-909` tha."
+      },
+      {
+        "after_turns": 30,
+        "hit": true,
+        "route": "memory_recall",
+        "latency_ms": 0.0,
+        "reply": "Tumhara fictional beacon code `FALCON-909` tha."
+      }
+    ]
+  }
+}
