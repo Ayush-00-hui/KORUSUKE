@@ -311,9 +311,15 @@ class HybridIntelligenceRouter:
     ) -> TurnResult:
         if turn_context is not None:
             if turn_context.is_cancelled() or (cancel_event is not None and cancel_event.is_set()):
+                _lp = self.working_memory.preferred_language if not getattr(self.memory_service, "users", None) or not getattr(self.memory_service.users, "is_guest_mode", False) else "auto"
+                _c_rep = (
+                    "Theek hai, ye turn cancel kar diya."
+                    if _lp == "hinglish"
+                    else ("ठीक है, यह अनुरोध रद्द कर दिया गया।" if _lp == "hi" else "Turn cancelled.")
+                )
                 return self._finalize_turn(
                     raw_input,
-                    TurnResult(user_text=raw_input, reply="Turn cancelled.", emotion=Emotion.IDLE, provider="router", route="cancelled"),
+                    TurnResult(user_text=raw_input, reply=_c_rep, emotion=Emotion.IDLE, provider="router", route="cancelled"),
                     CognitiveMode.FAST,
                 )
             if turn_context.is_expired():
@@ -444,9 +450,9 @@ class HybridIntelligenceRouter:
                 reply_txt = f"Switched to {norm_lang} for this session only — saving to database failed, so it won't persist across restarts."
             else:
                 replies = {
-                    "hinglish": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?",
-                    "hi": "ठीक है! अब हम हिंदी में बात करेंगे। बताइए क्या करना है?",
-                    "en": "Got it! I'll stick to English from now on. What's on your mind?",
+                    "hinglish": "Theek hai, ab se hum Hinglish mein baat karenge.",
+                    "hi": "ठीक है! अब हम हिंदी में बात करेंगे।",
+                    "en": "Got it — I'll stick to English from now on.",
                 }
                 reply_txt = replies[norm_lang]
             self.emotion.set_emotion(Emotion.HAPPY if (persisted_ok or guest_mode) else Emotion.CONCERNED, duration_seconds=6.0)
@@ -525,9 +531,15 @@ class HybridIntelligenceRouter:
                 self._pending_clarification = None
                 self.working_memory.open_clarifications.clear()
                 self.emotion.set_emotion(Emotion.IDLE, duration_seconds=5.0)
+                lang_p = active_wm.preferred_language
+                c_msg = (
+                    "Theek hai, cancel kar diya."
+                    if lang_p == "hinglish"
+                    else ("ठीक है, रद्द कर दिया गया।" if lang_p == "hi" else "No problem, cancelled that.")
+                )
                 return self._finalize_turn(
                     raw_input,
-                    TurnResult(user_text=raw_input, reply="No problem, cancelled that.", emotion=Emotion.IDLE, provider="router", route="cancelled"),
+                    TurnResult(user_text=raw_input, reply=c_msg, emotion=Emotion.IDLE, provider="router", route="cancelled"),
                     CognitiveMode.FAST,
                 )
             elif (
@@ -1144,7 +1156,7 @@ class HybridIntelligenceRouter:
                 nice_k = key.replace("_", " ")
                 if _mem_intent.kind == "correct_memory":
                     rep_mem = (
-                        f"Updated yaar — ab {nice_k} `{val}` save kar diya hai."
+                        f"Update kar diya — ab {nice_k} `{val}` save ho gaya hai."
                         if lang_p == "hinglish"
                         else (f"अपडेट कर दिया — अब {nice_k} `{val}` सहेज लिया गया है।" if lang_p == "hi" else f"Updated and verified: {nice_k} is now `{val}`.")
                     )

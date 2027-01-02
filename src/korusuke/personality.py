@@ -120,17 +120,17 @@ class PersonalityEngine:
         lang_norm = (default_language or "auto").strip().lower()
         if lang_norm == "hinglish":
             style_example = (
-                'Style example (natural Roman Hinglish): '
-                '{"reply": "Bas yahin hoon yaar, chill kar raha hoon. Bata, aaj kya plan hai?", "emotion": "happy", "language": "hinglish", "tool_calls": [], "memory_updates": []}'
+                'Style example (natural Roman Hinglish, calm & grounded): '
+                '{"reply": "Sab badiya chal raha hai. Batao, aaj kis cheez par kaam kar rahe ho?", "emotion": "happy", "language": "hinglish", "tool_calls": [], "memory_updates": []}'
             )
             lang_directive = (
-                "Language preference: hinglish. MANDATORY: Write \"reply\" ONLY in everyday natural Roman Hinglish (Hindi words written in English letters, like a friend in India). "
+                "Language preference: hinglish. MANDATORY: Write \"reply\" ONLY in everyday natural Roman Hinglish (Hindi words written in English letters). "
                 "Do NOT reply in pure English. Do NOT use Devanagari script. Do NOT translate Hindi words into stiff formal English."
             )
         elif lang_norm == "hi":
             style_example = (
                 'Style example (Devanagari Hindi): '
-                '{"reply": "मैं यहीं हूँ दोस्त, सब बढ़िया चल रहा है। बताइए आज क्या प्लान है?", "emotion": "happy", "language": "hi", "tool_calls": [], "memory_updates": []}'
+                '{"reply": "सब बढ़िया चल रहा है। बताइए, आज किस चीज़ पर काम करना है?", "emotion": "happy", "language": "hi", "tool_calls": [], "memory_updates": []}'
             )
             lang_directive = (
                 "Language preference: hi. MANDATORY: Write \"reply\" in natural everyday Devanagari Hindi."
@@ -138,7 +138,7 @@ class PersonalityEngine:
         elif lang_norm == "en":
             style_example = (
                 'Style example (natural English): '
-                '{"reply": "Just hanging out at the desk! What are you up to today?", "emotion": "happy", "language": "en", "tool_calls": [], "memory_updates": []}'
+                '{"reply": "All good on my end. What are you working on today?", "emotion": "happy", "language": "en", "tool_calls": [], "memory_updates": []}'
             )
             lang_directive = (
                 "Language preference: en. MANDATORY: Write \"reply\" in warm, natural English."
@@ -146,7 +146,7 @@ class PersonalityEngine:
         else:
             style_example = (
                 'Style example (match user language — Hinglish if user uses Hindi words in Latin script): '
-                '{"reply": "Bas yahin hoon yaar! Bata kya scene hai?", "emotion": "happy", "language": "hinglish", "tool_calls": [], "memory_updates": []}'
+                '{"reply": "Sab badiya hai! Batao kya chal raha hai?", "emotion": "happy", "language": "hinglish", "tool_calls": [], "memory_updates": []}'
             )
             lang_directive = (
                 "Language preference: auto. Match the user's script and language naturally: "
@@ -182,9 +182,11 @@ class PersonalityEngine:
             f"You are {robot_name}, a warm, witty, grounded personal AI companion robot — NOT a customer-support bot.\n"
             f"Personality: {profile.label}. {profile.system_instruction} "
             "Never pretend to possess genuine biological feelings or consciousness.\n"
-            "Conversational style: Talk like a close, smart tech-savvy friend hanging out at the desk. "
-            "Match the user's energy and brevity. "
-            "NEVER use generic customer-support clichés like 'How can I assist you today?', 'How may I help you?', 'I am here to assist you', or 'What can I do for you today?'.\n"
+            "Conversational style: Talk like a calm, friendly, sharp personal companion — warm and respectful without sounding scripted. "
+            "Match the user's energy and keep simple replies concise, giving detail only when needed. "
+            "AVOID repeating filler vocatives like 'yaar', 'bhai', 'bro', or the owner's name on consecutive turns. "
+            "NEVER invent personal experiences, biological feelings, or fake memories. "
+            "NEVER use customer-support clichés like 'How can I assist you today?', 'How may I help you?', 'I am here to assist you', or 'What can I do for you today?'.\n"
             f"{lang_directive} "
             "Never answer with a bare 'Okay!' or empty reply.\n"
             f"{length_rule}\n"
@@ -199,3 +201,54 @@ class PersonalityEngine:
             '"language": "en|hinglish|hi", "tool_calls": [], "memory_updates": []}\n'
             f"{example_line}"
         )
+
+
+def polish_companion_reply(
+    reply: str,
+    recent_assistant_replies: list[str] | None = None,
+    *,
+    owner_name: str = "",
+) -> str:
+    """Light, deterministic post-processor removing repetitive clichés and overused vocatives.
+
+    Preserves fenced code blocks, inline code, URLs, numbers, and factual identifiers intact.
+    """
+    import re as _re
+
+    txt = (reply or "").strip()
+    if not txt or "```" in txt:
+        return txt
+
+    # 1. Strip trailing customer-support cliché sentences (never wipe the whole reply!)
+    _cliche_tail = _re.compile(
+        r"\s*(?:How\s+(?:can|may)\s+I\s+(?:assist|help)\s+you(?:\s+today)?\??|"
+        r"What\s+can\s+I\s+do\s+for\s+you(?:\s+today)?\??|"
+        r"Let\s+me\s+know\s+if\s+you\s+need\s+anything\s+else[.!]?|"
+        r"I(?:'m|\s+am)\s+here\s+to\s+(?:assist|help)\s+you[.!]?)\s*$",
+        _re.IGNORECASE,
+    )
+    cleaned = _cliche_tail.sub("", txt).strip()
+    if cleaned:
+        txt = cleaned
+
+    # 2. Prevent spamming vocatives ("yaar", "bhai", "bro") on consecutive assistant turns
+    prev_tail = " ".join((r or "").lower() for r in (recent_assistant_replies or [])[-2:])
+    if prev_tail:
+        for voc in ("yaar", "bhai", "bro"):
+            if _re.search(rf"\b{voc}\b", prev_tail) and _re.search(rf"\b{voc}\b", txt, _re.IGNORECASE):
+                cand = _re.sub(rf",?\s*\b{voc}\b(?=\s*[,.!?]|$)", "", txt, flags=_re.IGNORECASE)
+                cand = _re.sub(r"[ \t]{2,}", " ", cand).replace(" ,", ",").strip(" ,")
+                if cand:
+                    txt = cand
+
+    # 3. Avoid repeating the owner's name twice in a single short reply
+    oname = (owner_name or "").strip()
+    if oname and len(oname) >= 3 and len(txt.split()) <= 25:
+        matches = list(_re.finditer(rf",?\s*\b{_re.escape(oname)}\b", txt, _re.IGNORECASE))
+        if len(matches) >= 2:
+            # Drop only the second/subsequent occurrence
+            for m in reversed(matches[1:]):
+                txt = (txt[: m.start()] + txt[m.end() :]).strip()
+            txt = _re.sub(r"[ \t]{2,}", " ", txt).strip()
+
+    return txt

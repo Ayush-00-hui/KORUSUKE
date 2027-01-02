@@ -607,8 +607,14 @@ class ConversationEngine:
                 final_reply = "\n".join(rendered_parts)
             else:
                 final_reply = f"{final_reply}\n" + "\n".join(rendered_parts)
-        elif not final_reply.strip():
+        if not final_reply.strip():
             final_reply = "Done."
+        elif not task_results:
+            from korusuke.personality import polish_companion_reply
+
+            recent_asst = [str(getattr(m, "content", "")) for m in raw_history if str(getattr(m, "role", "")) == "assistant"]
+            owner_n = str(shared_info.get("name") or "")
+            final_reply = polish_companion_reply(final_reply, recent_asst, owner_name=owner_n)
 
         if sources:
             src_lines = ["Sources (live web):"] + [
