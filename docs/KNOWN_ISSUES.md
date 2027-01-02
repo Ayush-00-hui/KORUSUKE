@@ -1,6 +1,12 @@
 # KORUSUKE Known Issues & Limitations
 
-Updated: 2027-01-02 (Post R19.10 Acceptance — Verdict: `PARTIAL`)
+Updated: 2027-01-02 (Post R20.3 Trial — Verdict: `PARTIAL`)
+
+## Active R20.1–R20.3 Findings
+- **Unconditional Tool Schemas Cause 3B Over-Tooling (R20.2):** Both stock `qwen2.5:3b` and fine-tuned `v3_1:3b` emitted `118/180` unnecessary tool calls when all 12 schemas were exposed unconditionally (`v4_4:3b`: `135/180`; `qwen2.5:7b`: `51/180`). Keeping `allow_tools=False` gating on non-action turns remains critical.
+- **R20.2 Exact Contamination (Disclosed):** `4/180` exact prompt overlaps (`R20-NG01`, `R20-NG05`, `R20-NG06`, `R20-CR14`) against historical eval sets; R19.9 strict rescoring unavailable (raw replies not saved).
+- **R20.3 Latency Target Tail:** `S2_QUALITY_7B_STICKY_2048` met det P95 (`82.4 ms < 250 ms`), zero swaps, and VRAM targets, with warm P50 `1,042.7 ms`, while warm chat P95 (`2,713.2 ms`) and TTFT P95 (`1,896.8 ms`) remain above ideal `2,000 ms` / `500 ms` targets on longer history turns.
+- **Pending Owner Action:** Complete `W08..W12`, `V01..V32`, `U01..U20`, `P01..P08`, `R20_2_BLIND_PAIRS.md`, and decide on promoting `BrainProfile.QUALITY` (`qwen2.5:7b` sticky 2048) as default.
 
 ## Active R19.7–R19.10 Findings
 - **3B Fine-Tune Over-Tooling Bias (R19.9):** On `datasets/eval_r19_9_120.jsonl`, `korusuke-companion-v3_1:3b` (`41.7%`) and shadow `korusuke-companion-v4_4:3b` (`43.3%`) both scored `0/10` on `negation` and `0/10` on `ambiguity` (emitted tool JSON instead of abstaining/clarifying). Unmodified `qwen2.5:7b-instruct-q4_K_M` scored **`86/120 (71.7%)`** at `993.9 ms` sticky P95. Runtime guards remain mandatory.

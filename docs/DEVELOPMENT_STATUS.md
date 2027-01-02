@@ -28,9 +28,10 @@ Active Branch: `main` (consolidating Phases R1–R17.6C via development branch �
 | **R17.6A–R17.6C** | **Audited Scorer (`eval_r17_6_scorer_v1`), Sequential 6-Model 900-Case Evaluation (`5,400/5,400` cases, `0` errors), Real-World Acceptance (`HIST=9/9`, `UNSEEN=5/6`, `MT_MEM=0/4`), Blank 24-Pair Blind Scorecard, Decision: DO NOT Promote V4.5r3** | **Complete** *(human ratings pending)* | `docs/reports/R17_6_*.md` |
 | **R18.1–R19.6** | **Semantic Memory, Action Lifecycle, Experience Store + FTS5 Backfill, Unified Perception, Multi-Step Recovery, Non-Blocking Retrieval (`9.6 s -> 1.14 ms`), Console Learning UI** | **Complete** *(local commits)* | `docs/reports/R19_4_R19_6_FINAL_REVIEW.md` |
 | **Pre-Flight + R19.7–R19.10** | **Strict Proof/Ticket Lifecycle (`bcc1541`), Observable Voice FSM & Epoch Drop (`84498f2`), Controlled Proactive Engine (`045b216`), 3×30 + 120-Case Live Eval (`e67050a`), 100-Goal Acceptance & `PARTIAL` Verdict** | **Complete** *(owner physical gates pending)* | `docs/reports/R19_10_FINAL_ACCEPTANCE_REPORT.md` |
+| **R20.1–R20.3** | **Runtime Trust Repairs (`1725740`), Strict 180-Case 4-Model Eval (`7710b23`), Reversible Sticky 7B Trial & Full-Pipeline 3×30 Benchmark (`S2 P95 2.7 s vs S1 11.2 s`)** | **Complete** *(owner selection pending)* | `docs/reports/R20_3_FINAL_REVIEW.md` |
 
 ## Test Baseline
-- Full regression suite: **`404/404` passed (`EXIT=0`)**.
+- Full regression suite: **`411/411` passed (`EXIT=0`)**.
 
 ## Next Action Required
 - Owner completion of blank blinded human scorecards (`docs/reports/R17_6_HUMAN_BLIND_SCORECARD.md`, `docs/reports/R15_HUMAN_LISTENING_SCORECARD.md`).

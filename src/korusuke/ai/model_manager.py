@@ -188,11 +188,30 @@ class TierSelection:
     switched: bool = False
 
 
-class TieredModelRouter:
-    """Selects fast compact local models for simple turns and deep models for planning/reasoning.
+class BrainProfile(str, Enum):
+    """Explicit reversible R20.3 brain profiles (existing default stays LIGHTWEIGHT until owner approval)."""
 
-    Never auto-downloads models; cleanly falls back to `default_model` if a tier isn't pulled.
+    LIGHTWEIGHT = "lightweight"
+    QUALITY = "quality"
+
+
+class TieredModelRouter:
+    """Selects fast compact local models or sticky deep 7B profile depending on active BrainProfile.
+
+    Never auto-downloads models; strictly blocks shadow-only candidates from production fallback.
     """
+
+    def __init__(self, brain_profile: BrainProfile | str = BrainProfile.LIGHTWEIGHT) -> None:
+        self.brain_profile: BrainProfile = self._normalize_profile(brain_profile)
+
+    @staticmethod
+    def _normalize_profile(profile: BrainProfile | str | None) -> BrainProfile:
+        val = (profile.value if isinstance(profile, BrainProfile) else str(profile or "lightweight")).strip().lower()
+        return BrainProfile.QUALITY if val in {"quality", "7b_sticky", "sticky_7b"} else BrainProfile.LIGHTWEIGHT
+
+    def set_brain_profile(self, profile: BrainProfile | str) -> BrainProfile:
+        self.brain_profile = self._normalize_profile(profile)
+        return self.brain_profile
 
     FAST_CANDIDATES: tuple[str, ...] = (
         "korusuke-companion-v3_1:3b",
@@ -263,10 +282,13 @@ class TieredModelRouter:
         default_model: str,
         has_tools: bool = False,
         requires_vision: bool = False,
+        free_vram_mib: float | None = None,
+        brain_profile: BrainProfile | str | None = None,
     ) -> TierSelection:
         installed = [m.strip() for m in installed_models if m and m.strip() and not self.is_shadow_only(m)]
         mode = (cognitive_mode or "").strip().lower()
         safe_default = self._safe_production_fallback(default_model, installed)
+        eff_profile = self._normalize_profile(brain_profile) if brain_profile is not None else self.brain_profile
 
         if requires_vision:
             vlm = self._match_installed(self.VISION_CANDIDATES, installed)
@@ -274,6 +296,27 @@ class TieredModelRouter:
                 return TierSelection(model=vlm, tier=ModelTier.VISION, reason="vision model matched", switched=(vlm != default_model))
             return TierSelection(model=safe_default, tier=ModelTier.DEEP, reason="no local VLM pulled; safe production baseline retained", switched=(safe_default != default_model))
 
+        # R20.3 QUALITY PROFILE: keep Qwen 7B resident for normal conversation & reasoning when VRAM allows
+        # (eliminates costly 3B <-> 7B swaps on 8 GB GPUs; deterministic reflex still handles time/RAM/battery/apps!).
+        if eff_profile == BrainProfile.QUALITY:
+            vram_ok = (free_vram_mib is None) or (free_vram_mib >= 1000.0)
+            deep = self._match_installed(self.DEEP_CANDIDATES, installed)
+            if deep and vram_ok:
+                return TierSelection(
+                    model=deep,
+                    tier=ModelTier.DEEP,
+                    reason=f"quality profile: sticky resident '{deep}' selected for {mode or 'conversation'} turn",
+                    switched=(deep != default_model),
+                )
+            fast_fb = self._match_installed(self.FAST_CANDIDATES, installed) or safe_default
+            return TierSelection(
+                model=fast_fb,
+                tier=ModelTier.FAST,
+                reason=f"quality profile VRAM/availability fallback to '{fast_fb}'",
+                switched=(fast_fb != default_model),
+            )
+
+        # LIGHTWEIGHT PROFILE (preserved production default)
         if mode in {"fast", "conversation"} and not has_tools:
             fast = self._match_installed(self.FAST_CANDIDATES, installed)
             if fast:
