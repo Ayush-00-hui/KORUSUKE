@@ -228,10 +228,13 @@ class PerceptionManager:
             return False
         cfg_lang = str(self._cfg_mgr.config.voice.tts_language or "auto")
         eff_lang = language if (language and language != "auto" and cfg_lang == "auto") else cfg_lang
-        # Apply emotion preset metadata via SpeechRequest when supported by backend!
-        _ = get_voice_preset(emotion)
+        # Apply emotion preset metadata via SpeechRequest cleanly when supported by backend!
+        preset = get_voice_preset(emotion)
         if hasattr(self.speech_output, "speak_request"):
-            return self.speech_output.speak_request(SpeechRequest(text=safe_text, language=eff_lang, emotion=emotion))
+            req_kwargs: dict[str, object] = {"text": safe_text, "language": eff_lang, "emotion": emotion}
+            if hasattr(SpeechRequest, "__dataclass_fields__") and "speed" in SpeechRequest.__dataclass_fields__:
+                req_kwargs["speed"] = float(preset.get("speed", 1.0))
+            return self.speech_output.speak_request(SpeechRequest(**req_kwargs))  # type: ignore[arg-type]
         return self.speech_output.speak(safe_text, language=eff_lang)
 
     def reload_stt_backend(self) -> None:

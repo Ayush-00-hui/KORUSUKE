@@ -11,7 +11,12 @@ from typing import Callable
 from korusuke.voice.aec import AcousticEchoCanceller
 from korusuke.voice.base import VoiceTranscript
 from korusuke.voice.state_machine import VoiceInteractionFSM, VoiceState
-from korusuke.voice.stt import AudioCaptureBackend, PushToTalkVoiceInput
+from korusuke.voice.stt import (
+    AudioCaptureBackend,
+    PushToTalkVoiceInput,
+    needs_clarification_for_consequential,
+    normalize_hinglish_transcript,
+)
 from korusuke.voice.vad import AudioRingBuffer, VoiceActivityDetector, pcm16_rms
 from korusuke.voice.wakeword import TranscriptWakeWordDetector, WakeWordBackend
 
@@ -178,6 +183,8 @@ class ContinuousVoiceListener:
                     self._on_barge_in()
                 except Exception:
                     logger.debug("Barge-in callback error", exc_info=True)
+            # R18.6: Explicit truthful FSM transitions (SPEAKING -> INTERRUPTED -> LISTENING)
+            self._fsm.transition(VoiceState.INTERRUPTED)
             self._fsm.on_start_listening()
             with self._lock:
                 self._last_wake_state = "barge_in"
@@ -230,9 +237,11 @@ class ContinuousVoiceListener:
                 self._monitor_until_endpoint_or_stop()
             except Exception as exc:
                 logger.warning("Continuous voice listener error: %s", exc)
+                self._fsm.transition(VoiceState.RECOVERING)
                 if self._on_error:
                     self._on_error(f"Microphone monitor paused: {exc}")
                 time.sleep(1.0)
+                self._fsm.transition(VoiceState.IDLE)
             finally:
                 try:
                     cap.stop()
@@ -300,20 +309,32 @@ class ContinuousVoiceListener:
             # otherwise fall back to the wake backend's own remainder.
             refined_remainder = m_wake.remainder
             if recognizer_ready:
+                self._fsm.transition(VoiceState.TRANSCRIBING)
                 tx_w: VoiceTranscript = self._voice_input.transcribe_pcm(pcm)
                 if tx_w.text.strip():
                     if 0.0 < tx_w.confidence < self._min_transcript_confidence:
                         with self._lock:
                             self._last_wake_state = f"low_confidence({tx_w.confidence:.2f})"
+                        self._fsm.transition(VoiceState.RECOVERING)
                         if self._on_low_confidence:
                             self._on_low_confidence(tx_w.text.strip(), tx_w.confidence)
                         return
+                    _, norm_w, _ = normalize_hinglish_transcript(tx_w.text.strip())
                     with self._lock:
-                        self._last_heard = tx_w.text.strip()
-                    mt = self._wake_detector.match_text(tx_w.text.strip())
+                        self._last_heard = norm_w
+                    mt = self._wake_detector.match_text(norm_w)
                     if mt.detected and mt.remainder:
                         refined_remainder = mt.remainder
             if refined_remainder:
+                need_clar_w, _ = needs_clarification_for_consequential(
+                    refined_remainder,
+                    float(getattr(tx_w, "confidence", 1.0)) if recognizer_ready and "tx_w" in locals() else 1.0,
+                )
+                if need_clar_w:
+                    self._fsm.transition(VoiceState.RECOVERING)
+                    if self._on_low_confidence:
+                        self._on_low_confidence(refined_remainder, float(getattr(tx_w, "confidence", 0.0)))
+                    return
                 if self._on_wake:
                     self._on_wake()
                 self._on_transcript(refined_remainder)
@@ -325,31 +346,42 @@ class ContinuousVoiceListener:
                     self._on_wake()
             return
 
+        self._fsm.transition(VoiceState.TRANSCRIBING)
         tx: VoiceTranscript = self._voice_input.transcribe_pcm(pcm)
         text = tx.text.strip()
         if not text:
+            self._fsm.transition(VoiceState.IDLE)
             return
-        # Phase 36: Confidence-aware guard — never execute commands from ultra-low-confidence STT.
+        # Phase 36 / R18.6: Preserve original, normalize tech/app terms, guard low-confidence commands!
+        _raw_tx, norm_text, _changed = normalize_hinglish_transcript(text)
         if 0.0 < tx.confidence < self._min_transcript_confidence:
             with self._lock:
-                self._last_heard = text
+                self._last_heard = norm_text
                 self._last_wake_state = f"low_confidence({tx.confidence:.2f})"
+            self._fsm.transition(VoiceState.RECOVERING)
             if self._on_low_confidence:
-                self._on_low_confidence(text, tx.confidence)
+                self._on_low_confidence(norm_text, tx.confidence)
             return
         with self._lock:
-            self._last_heard = text
+            self._last_heard = norm_text
 
         if require_wake:
-            m = self._wake_detector.match_text(text)
+            m = self._wake_detector.match_text(norm_text)
             if not m.detected:
                 with self._lock:
                     self._last_wake_state = "ignored(no wake)"
+                self._fsm.transition(VoiceState.IDLE)
                 return
             with self._lock:
                 self._last_wake_state = f"woke({m.phrase})"
             self._fsm.on_wake_detected()
             if m.remainder:
+                need_clar, _ = needs_clarification_for_consequential(m.remainder, float(tx.confidence))
+                if need_clar:
+                    self._fsm.transition(VoiceState.RECOVERING)
+                    if self._on_low_confidence:
+                        self._on_low_confidence(m.remainder, float(tx.confidence))
+                    return
                 if self._on_wake:
                     self._on_wake()
                 self._on_transcript(m.remainder)
@@ -362,6 +394,12 @@ class ContinuousVoiceListener:
                     self._on_wake()
             return
 
+        need_clar_c, _ = needs_clarification_for_consequential(norm_text, float(tx.confidence))
+        if need_clar_c:
+            self._fsm.transition(VoiceState.RECOVERING)
+            if self._on_low_confidence:
+                self._on_low_confidence(norm_text, float(tx.confidence))
+            return
         with self._lock:
             self._last_wake_state = "captured"
-        self._on_transcript(text)
+        self._on_transcript(norm_text)

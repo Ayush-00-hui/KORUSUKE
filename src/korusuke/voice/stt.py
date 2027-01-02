@@ -197,6 +197,10 @@ _STT_TERM_CORRECTIONS: tuple[tuple[str, str], ...] = (
     (r"\bspoti\s+fy\b", "Spotify"),
     (r"\bpie\s*thon\b", "Python"),
     (r"\bgit\s+hub\b", "GitHub"),
+    (r"\b(?:v\s*s\s*code|visual\s+studio\s+code)\b", "VS Code"),
+    (r"\b(?:power\s+shell)\b", "PowerShell"),
+    (r"\b(?:s\s*q\s*lite|sequel\s+lite)\b", "SQLite"),
+    (r"\b(?:google\s+chrome)\b", "Chrome"),
     (r"\b(?:r\s*t\s*x|are\s+t\s+x)\s*(\d{4})\b", r"RTX \1"),
     (r"\b(?:see\s+u\s+d\s+a|koo\s*da)\b", "CUDA"),
 )
