@@ -1,0 +1,23 @@
+{
+  "schema": "korusuke_r19_2_experience_bench",
+  "results": {
+    "100": {
+      "fts_enabled": true,
+      "p50_ms": 0.18,
+      "p95_ms": 0.26,
+      "hits_sample": 5
+    },
+    "1000": {
+      "fts_enabled": true,
+      "p50_ms": 0.95,
+      "p95_ms": 1.5,
+      "hits_sample": 5
+    },
+    "10000": {
+      "fts_enabled": true,
+      "p50_ms": 3.39,
+      "p95_ms": 5.62,
+      "hits_sample": 5
+    }
+  }
+}

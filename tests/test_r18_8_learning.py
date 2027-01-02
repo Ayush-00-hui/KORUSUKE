@@ -55,14 +55,16 @@ def test_r18_8_experience_store_isolation_approval_and_skill_proposal(tmp_path: 
         assert len(es.list_experiences(session_owner="owner")) == 1
         # Guest sees ZERO owner experiences and CANNOT delete/approve or propose skills!
         assert es.list_experiences(session_owner="guest") == []
-        assert es.set_approval(rec.experience_id, approved=True, session_owner="guest") is False
-        assert es.delete_experience(rec.experience_id, session_owner="guest") is False
         with pytest.raises(PermissionError):
-            es.propose_skill_from_experience(rec.experience_id, "coding", ps, session_owner="guest")
+            es.set_approval(rec.experience_id, approved=True, auth_is_owner=False)
+        with pytest.raises(PermissionError):
+            es.delete_experience(rec.experience_id, auth_is_owner=False)
+        with pytest.raises(PermissionError):
+            es.propose_skill_from_experience(rec.experience_id, "coding", ps, auth_is_owner=False)
 
         # Owner approves experience and proposes skill -> skill MUST start UNAPPROVED!
-        assert es.set_approval(rec.experience_id, approved=True, session_owner="owner") is True
-        sk = es.propose_skill_from_experience(rec.experience_id, "coding setup", ps, session_owner="owner")
+        assert es.set_approval(rec.experience_id, approved=True, auth_is_owner=True) is True
+        sk = es.propose_skill_from_experience(rec.experience_id, "coding setup", ps, auth_is_owner=True)
         assert sk.approved is False
         assert ps.match_command("run coding setup") is None
         assert ps.set_skill_approval("coding setup", approved=True) is True
@@ -84,6 +86,6 @@ def test_r18_8_experience_store_isolation_approval_and_skill_proposal(tmp_path: 
         assert fb_cor.handled and fb_cor.kind == "correction"
 
         # Owner can delete unwanted experience
-        assert es.delete_experience(rec.experience_id, session_owner="owner") is True
+        assert es.delete_experience(rec.experience_id, auth_is_owner=True) is True
     finally:
         mem.close()

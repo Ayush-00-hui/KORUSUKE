@@ -11,8 +11,8 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from korusuke.ai.model_manager import VRAMOrchestrator
@@ -202,6 +202,75 @@ def create_companion_web_app(controller: RobotController) -> FastAPI:
         if glb.is_file():
             return FileResponse(glb, media_type="model/gltf-binary")
         return HTMLResponse("GLB not found", status_code=404)
+
+    def _is_owner_http(request) -> bool:
+        users_mgr = controller.memory_service.users
+        if users_mgr.is_guest_mode:
+            return False
+        if users_mgr.has_owner_passphrase:
+            tok = (request.headers.get("x-korusuke-owner-token") or "").strip()
+            return bool(users_mgr.is_owner_authenticated and users_mgr.validate_owner_token(tok))
+        return bool(users_mgr.is_owner_authenticated)
+
+    @app.post("/api/feedback")
+    async def api_feedback(request: Request):
+        if not _is_owner_http(request):
+            return JSONResponse({"ok": False, "error": "Owner authentication required."}, status_code=403)
+        body = await request.json()
+        cat = str(body.get("category") or "").strip().lower()
+        detail = str(body.get("detail") or "").strip()
+        try:
+            rec = controller.memory_service.experiences.record_feedback_report(
+                cat,
+                detail,
+                user_intent=str(body.get("user_intent") or ""),
+                turn_id=str(body.get("turn_id") or ""),
+                session_owner="owner",
+            )
+            return {"ok": True, "experience_id": rec.experience_id, "approved": rec.approved}
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/experiences")
+    def api_list_experiences(request: Request):
+        if not _is_owner_http(request):
+            return JSONResponse({"ok": False, "error": "Owner authentication required."}, status_code=403)
+        recs = controller.memory_service.experiences.list_experiences(session_owner="owner", include_unapproved=True, limit=100)
+        return {
+            "ok": True,
+            "experiences": [
+                {
+                    "experience_id": r.experience_id,
+                    "user_intent": r.user_intent,
+                    "verified_outcome": r.verified_outcome,
+                    "feedback_label": r.feedback_label,
+                    "user_correction": r.user_correction,
+                    "confidence": r.effective_confidence,
+                    "approved": r.approved,
+                    "created_at": r.created_at,
+                }
+                for r in recs
+            ],
+        }
+
+    @app.post("/api/experiences/{exp_id}/approve")
+    async def api_approve_experience(exp_id: str, request: Request):
+        if not _is_owner_http(request):
+            return JSONResponse({"ok": False, "error": "Owner authentication required."}, status_code=403)
+        body = await request.json()
+        approved = bool(body.get("approved", False))
+        try:
+            ok = controller.memory_service.experiences.set_approval(exp_id, approved=approved, auth_is_owner=True)
+            return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+        except (PermissionError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.delete("/api/experiences/{exp_id}")
+    def api_delete_experience(exp_id: str, request: Request):
+        if not _is_owner_http(request):
+            return JSONResponse({"ok": False, "error": "Owner authentication required."}, status_code=403)
+        ok = controller.memory_service.experiences.delete_experience(exp_id, auth_is_owner=True)
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
 
     @app.websocket("/ws/ui")
     async def ws_ui(websocket: WebSocket) -> None:

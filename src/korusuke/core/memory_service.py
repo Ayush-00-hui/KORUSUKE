@@ -8,6 +8,7 @@ from typing import Any
 from korusuke.config import AppConfig
 from korusuke.core.consolidator import MemoryConsolidator
 from korusuke.core.embeddings import SemanticEmbedder
+from korusuke.core.experience_store import ExperienceStore
 from korusuke.core.knowledge_graph import BiTemporalKnowledgeGraph
 from korusuke.core.procedural_skills import ProceduralSkillStore
 from korusuke.core.reflection import ReflectionEngine
@@ -29,6 +30,7 @@ class MemoryService:
         self.knowledge_graph = BiTemporalKnowledgeGraph(self.memory)
         self.consolidator = MemoryConsolidator(self.memory, self.knowledge_graph, self.embedder)
         self.procedural_skills = ProceduralSkillStore(self.memory)
+        self.experiences = ExperienceStore(self.memory)
         self.reflection = ReflectionEngine(self.memory)
         db_str = str(config.memory.db_path or "").strip()
         auth_path = None if (not db_str or db_str == ":memory:") else Path(db_str).expanduser().with_name("owner_auth.json")
