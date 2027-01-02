@@ -26,9 +26,11 @@ Active Branch: `main` (consolidating Phases R1–R17.6C via development branch �
 | **R17.1–R17.3C** | **Live Win32 Desktop Trajectory Validation, Base Model Selection, Frozen `eval_v6_frozen.jsonl` (60 cases), Forensic Dataset Repair (`v4_5_r2`), Qwen 7B Teacher Expansion & Fail-Closed Gates** | **Complete** | `docs/reports/R17_1_*.md`, `R17_2_*.md`, `R17_3*.md` |
 | **R17.4–R17.5** | **Windows-Aware Authenticode GPU Preflight Policy (`win_gpu_preflight_policy_v1`), `v4_5_r3` / `v4_5_r3_pilot` Dataset (221 quarantined + 2 restored to test), 8-Step Canary (`2.384 -> 2.079`), Real 100-Step Full Pilot (`2.266 -> 1.321`, `504/504` finite tensors)** | **Complete** | `docs/reports/KORUSUKE_R17_4_CANARY_REPORT.md`, `R17_5_FULL_PILOT_TRAINING_REPORT.md` |
 | **R17.6A–R17.6C** | **Audited Scorer (`eval_r17_6_scorer_v1`), Sequential 6-Model 900-Case Evaluation (`5,400/5,400` cases, `0` errors), Real-World Acceptance (`HIST=9/9`, `UNSEEN=5/6`, `MT_MEM=0/4`), Blank 24-Pair Blind Scorecard, Decision: DO NOT Promote V4.5r3** | **Complete** *(human ratings pending)* | `docs/reports/R17_6_*.md` |
+| **R18.1–R19.6** | **Semantic Memory, Action Lifecycle, Experience Store + FTS5 Backfill, Unified Perception, Multi-Step Recovery, Non-Blocking Retrieval (`9.6 s -> 1.14 ms`), Console Learning UI** | **Complete** *(local commits)* | `docs/reports/R19_4_R19_6_FINAL_REVIEW.md` |
+| **Pre-Flight + R19.7–R19.10** | **Strict Proof/Ticket Lifecycle (`bcc1541`), Observable Voice FSM & Epoch Drop (`84498f2`), Controlled Proactive Engine (`045b216`), 3×30 + 120-Case Live Eval (`e67050a`), 100-Goal Acceptance & `PARTIAL` Verdict** | **Complete** *(owner physical gates pending)* | `docs/reports/R19_10_FINAL_ACCEPTANCE_REPORT.md` |
 
 ## Test Baseline
-- Full regression suite: **`349/349` passed (`FULL_PYTEST_EXIT=0`)**.
+- Full regression suite: **`404/404` passed (`EXIT=0`)**.
 
 ## Next Action Required
 - Owner completion of blank blinded human scorecards (`docs/reports/R17_6_HUMAN_BLIND_SCORECARD.md`, `docs/reports/R15_HUMAN_LISTENING_SCORECARD.md`).

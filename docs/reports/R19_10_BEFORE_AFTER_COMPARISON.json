@@ -1,0 +1,35 @@
+{
+  "schema": "korusuke_r19_10_before_after_comparison",
+  "timestamp": "2027-01-02T13:02:00",
+  "release_verdict": "PARTIAL",
+  "pytest_suite": {
+    "r19_3_reported": "381/382 + 5/5 targeted",
+    "r19_4_preflight": "382/382",
+    "r19_6_end": "392/392",
+    "r19_preflight_end": "398/398",
+    "r19_10_final": "404/404"
+  },
+  "memory_retrieve_max_ms": {
+    "r19_3_raw": 9597.62,
+    "r19_6_live": 1.14,
+    "improvement_factor": 8419.0
+  },
+  "retrieval_120_row_max_ms": {
+    "pre_lock_fix": 7631.4,
+    "post_lock_fix": 5.5
+  },
+  "live_warm_chat_p95_ms": {
+    "r19_3_raw": 18217.8,
+    "r19_6_mixed_swap": 12370.0,
+    "r19_9_sticky_3b": 615.2,
+    "r19_9_sticky_7b": 993.9
+  },
+  "model_eval_120_cases": {
+    "korusuke-companion-v3_1:3b": {"ok": 50, "total": 120, "pct": 41.7, "p50_ms": 237.6},
+    "korusuke-companion-v4_4:3b": {"ok": 52, "total": 120, "pct": 43.3, "p50_ms": 214.3, "shadow_only": true},
+    "qwen2.5:7b-instruct-q4_K_M": {"ok": 86, "total": 120, "pct": 71.7, "p50_ms": 311.1}
+  },
+  "proactive_scenarios": {"passed": 32, "total": 32, "avg_eval_us": 4.89, "rss_delta_mb": 0.0},
+  "integrated_goals": {"passed": 100, "total": 100},
+  "owner_pending_not_run": ["W08..W12", "V01..V32", "U01..U20", "P01..P08"]
+}

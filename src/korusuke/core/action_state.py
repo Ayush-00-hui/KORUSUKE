@@ -93,8 +93,8 @@ _CLOSE_INTENT_RE = re.compile(r"\b(?:close|exit|quit|kill|terminate|minimize|ban
 _COPY_INTENT_RE = re.compile(r"\b(?:copy|duplicate|backup|clone)\b", re.IGNORECASE)
 _MOVE_INTENT_RE = re.compile(r"\b(?:move|cut|relocate|transfer|shift)\b", re.IGNORECASE)
 _NEG_VERB_RE = re.compile(
-    r"\b(?:don'?t|do\s+not|never|mat)\s+(?:open|launch|close|delete|remove|send|move|copy|kill|terminate|kholo|band|bhej)\b"
-    r"|\b(?:open|close|delete|remove|send|move|copy|kholo|band|bhej)\s+mat(?:\s+karo|\s+kro|\s+karna|\s+dena)?\b",
+    r"\b(?:don'?t|do\s+not|never|mat)\s+(?:open|launch|close|delete|remove|send|move|copy|kill|terminate|play|start|kholo|khol|band|bhej|bhejo|chalao|bajao|karo)\b"
+    r"|\b(?:open|close|delete|remove|send|move|copy|play|start|kholo|band|bhej|bhejo|chalao|bajao)\s+mat(?:\s+karo|\s+kro|\s+karna|\s+dena)?\b",
     re.IGNORECASE,
 )
 
