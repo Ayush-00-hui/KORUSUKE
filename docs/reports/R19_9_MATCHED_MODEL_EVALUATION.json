@@ -1,0 +1,147 @@
+{
+  "schema": "korusuke_r19_9_matched_model_evaluation",
+  "timestamp": "2027-01-02T12:59:38",
+  "dataset": "datasets/eval_r19_9_120.jsonl",
+  "cases": 120,
+  "temperature": 0.0,
+  "num_ctx": 2048,
+  "sessions_30_turn": [
+    {
+      "session": "S1_fast_v3_1_3b",
+      "model": "korusuke-companion-v3_1:3b",
+      "turns": 30,
+      "p50_ms": 296.6,
+      "p95_ms": 615.2,
+      "avg_load_ms": 207.3,
+      "avg_tps": 78.3,
+      "gpu_start": {
+        "vram_used_mib": 2063.0,
+        "vram_free_mib": 5828.0,
+        "gpu_temp_c": 54.0,
+        "gpu_util_pct": 9.0
+      },
+      "gpu_end": {
+        "vram_used_mib": 5439.0,
+        "vram_free_mib": 2452.0,
+        "gpu_temp_c": 59.75,
+        "gpu_util_pct": 93.0
+      }
+    },
+    {
+      "session": "S2_deep_sticky_7b",
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "turns": 30,
+      "p50_ms": 556.8,
+      "p95_ms": 993.9,
+      "avg_load_ms": 185.5,
+      "avg_tps": 66.0,
+      "gpu_start": {
+        "vram_used_mib": 5440.0,
+        "vram_free_mib": 2451.0,
+        "gpu_temp_c": 59.75,
+        "gpu_util_pct": 93.0
+      },
+      "gpu_end": {
+        "vram_used_mib": 6580.0,
+        "vram_free_mib": 1311.0,
+        "gpu_temp_c": 75.28,
+        "gpu_util_pct": 73.0
+      }
+    },
+    {
+      "session": "S3_shadow_v4_4_3b",
+      "model": "korusuke-companion-v4_4:3b",
+      "turns": 30,
+      "p50_ms": 191.8,
+      "p95_ms": 531.6,
+      "avg_load_ms": 153.5,
+      "avg_tps": 96.8,
+      "gpu_start": {
+        "vram_used_mib": 6580.0,
+        "vram_free_mib": 1311.0,
+        "gpu_temp_c": 75.28,
+        "gpu_util_pct": 73.0
+      },
+      "gpu_end": {
+        "vram_used_mib": 5437.0,
+        "vram_free_mib": 2454.0,
+        "gpu_temp_c": 70.84,
+        "gpu_util_pct": 57.0
+      }
+    }
+  ],
+  "models": {
+    "korusuke-companion-v3_1:3b": {
+      "total_ok": 50,
+      "total_cases": 120,
+      "accuracy_pct": 41.7,
+      "by_category": {
+        "ambiguity": "0/10",
+        "clarification": "1/10",
+        "context_retention": "6/10",
+        "conversational_correction": "7/10",
+        "exact_tool_args": "8/10",
+        "failure_recovery": "6/10",
+        "general_reasoning_truthful": "6/10",
+        "multi_step_planning": "5/10",
+        "natural_hinglish": "4/10",
+        "negation": "0/10",
+        "tool_abstention": "0/10",
+        "user_preferences": "7/10"
+      },
+      "p50_ms": 237.6,
+      "p95_ms": 452.8,
+      "avg_load_ms": 4.2,
+      "avg_tps": 97.6,
+      "shadow_only": false
+    },
+    "qwen2.5:7b-instruct-q4_K_M": {
+      "total_ok": 86,
+      "total_cases": 120,
+      "accuracy_pct": 71.7,
+      "by_category": {
+        "ambiguity": "5/10",
+        "clarification": "7/10",
+        "context_retention": "10/10",
+        "conversational_correction": "9/10",
+        "exact_tool_args": "9/10",
+        "failure_recovery": "7/10",
+        "general_reasoning_truthful": "8/10",
+        "multi_step_planning": "5/10",
+        "natural_hinglish": "6/10",
+        "negation": "5/10",
+        "tool_abstention": "8/10",
+        "user_preferences": "7/10"
+      },
+      "p50_ms": 311.1,
+      "p95_ms": 996.9,
+      "avg_load_ms": 4.3,
+      "avg_tps": 78.8,
+      "shadow_only": false
+    },
+    "korusuke-companion-v4_4:3b": {
+      "total_ok": 52,
+      "total_cases": 120,
+      "accuracy_pct": 43.3,
+      "by_category": {
+        "ambiguity": "0/10",
+        "clarification": "3/10",
+        "context_retention": "5/10",
+        "conversational_correction": "6/10",
+        "exact_tool_args": "10/10",
+        "failure_recovery": "6/10",
+        "general_reasoning_truthful": "4/10",
+        "multi_step_planning": "5/10",
+        "natural_hinglish": "5/10",
+        "negation": "0/10",
+        "tool_abstention": "1/10",
+        "user_preferences": "7/10"
+      },
+      "p50_ms": 214.3,
+      "p95_ms": 395.5,
+      "avg_load_ms": 4.3,
+      "avg_tps": 96.8,
+      "shadow_only": true
+    }
+  }
+}
