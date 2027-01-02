@@ -6,7 +6,8 @@
 
 [![Korusuke CI](https://github.com/Ayush-00-hui/KORUSUKE/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayush-00-hui/KORUSUKE/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-3776ab)
-![Tests](https://img.shields.io/badge/tests-180%20main%20%7C%2011%20voice__lab-2ea44f)
+![Tests](https://img.shields.io/badge/tests-411%20main%20%7C%2013%2F14%20voice__lab-2ea44f)
+![Status](https://img.shields.io/badge/release%20gate-PARTIAL%20(R20.3)-yellow)
 ![Inference](https://img.shields.io/badge/inference-local--first%20Ollama-00d4ff)
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%20Pi%205%20target-555555)
 
@@ -19,6 +20,8 @@
 ---
 
 ## Overview
+
+> **Current Status (through Phase R20.3 — 2027-01-02):** Development, runtime trust repair, non-blocking memory retrieval (`9.6 s → 1.14 ms`), strict 180-case independent evaluation (`R20.2`), and reversible sticky-7B brain trial (`R20.3`: `S2_QUALITY_7B_STICKY_2048` warm P50 `1,042.7 ms`, P95 `2,713.2 ms` — `4.1×` faster P95 vs `LIGHTWEIGHT`) are complete (`411/411` pytest passed). **Full production acceptance remains `PARTIAL`** because owner-present physical voice (`V01..V32`, `U01..U20`), blinded personality (`P01..P08`, `R20_2_BLIND_PAIRS.md`), and interactive Windows UIA/browser-tab tests (`W08..W12`) are still pending. See [`R20_3_FINAL_REVIEW.md`](docs/reports/R20_3_FINAL_REVIEW.md) and [`CAPABILITY_MATRIX.md`](docs/CAPABILITY_MATRIX.md).
 
 KORUSUKE is designed as a **local-first, zero-mandatory-cloud** personal computer and robot companion built around three cooperating layers:
 
