@@ -12,7 +12,7 @@ from typing import Any, Callable
 from korusuke.ai.base import TokenCallback
 from korusuke.ai.model_manager import TieredModelRouter, VRAMOrchestrator
 from korusuke.conversation import ConversationEngine
-from korusuke.core.action_state import ActionLifecycleStatus, classify_task_result_status
+from korusuke.core.action_state import ActionLifecycleStatus, TurnActionTracker, classify_task_result_status
 from korusuke.core.empathy import AffectiveEmpathyEngine
 from korusuke.core.event_bus import EventBus, EventTopics
 from korusuke.core.feedback import FeedbackManager
@@ -20,7 +20,7 @@ from korusuke.core.memory_intel import (
     extract_language_intent,
     extract_memory_intent,
     localize_deterministic_reply,
-    recall_structured_memory,
+    recall_structured_memory_detailed,
     verify_memory_persisted,
 )
 from korusuke.core.mode_selector import (
@@ -141,6 +141,10 @@ class HybridIntelligenceRouter:
         self._guest_histories: dict[str, list[Any]] = {}
         self._sessions_lock = threading.RLock()
         self._turn_tls = threading.local()
+        self._active_cancel_lock = threading.Lock()
+        self._active_cancel_ev: threading.Event | None = None
+        self.last_escalated: bool = False
+        self.last_action_tracker: TurnActionTracker | None = None
 
     def _get_session_state(self, session_id: str, guest_mode: bool) -> WorkingMemory:
         if not guest_mode:
@@ -258,6 +262,53 @@ class HybridIntelligenceRouter:
         turn_context: TurnContext | None = None,
     ) -> TurnResult:
         raw_input = text.strip()
+        is_nested = bool(_routine_stack)
+        # R18.4: Authoritative per-turn TurnActionTracker bound at ToolRegistry dispatch boundary
+        turn_tracker = TurnActionTracker(turn_id=(turn_context.turn_id if turn_context is not None else "")) if not is_nested else self.tools.get_turn_action_tracker()
+        eff_cancel = cancel_event or (turn_context.cancel_event if turn_context is not None else None) or threading.Event()
+        if not is_nested:
+            self.last_escalated = False
+            self.last_action_tracker = turn_tracker
+            if hasattr(self.tools, "set_turn_action_tracker"):
+                self.tools.set_turn_action_tracker(turn_tracker, eff_cancel)
+            with self._active_cancel_lock:
+                self._active_cancel_ev = eff_cancel
+        try:
+            return self._route_inner(
+                raw_input,
+                on_token=on_token,
+                cancel_event=eff_cancel,
+                on_progress=on_progress,
+                on_tool_phase=on_tool_phase,
+                _routine_stack=_routine_stack,
+                turn_context=turn_context,
+            )
+        finally:
+            if not is_nested:
+                if hasattr(self.tools, "set_turn_action_tracker"):
+                    self.tools.set_turn_action_tracker(None, None)
+                with self._active_cancel_lock:
+                    if self._active_cancel_ev is eff_cancel:
+                        self._active_cancel_ev = None
+
+    def cancel_active_turn(self) -> None:
+        """Propagate emergency/barge-in cancellation to active generation and pre-dispatch guard."""
+        with self._active_cancel_lock:
+            if self._active_cancel_ev is not None:
+                self._active_cancel_ev.set()
+        if hasattr(self.conversation, "cancel_active"):
+            self.conversation.cancel_active()
+
+    def _route_inner(
+        self,
+        raw_input: str,
+        on_token: TokenCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        on_progress: Callable[[str], None] | None = None,
+        on_tool_phase: Callable[[], None] | None = None,
+        _routine_stack: set[str] | None = None,
+        turn_context: TurnContext | None = None,
+    ) -> TurnResult:
         if turn_context is not None:
             if turn_context.is_cancelled() or (cancel_event is not None and cancel_event.is_set()):
                 return self._finalize_turn(
@@ -664,6 +715,10 @@ class HybridIntelligenceRouter:
             after_fg = _read_active_app()
             after_title = str(after_fg.get("title") or "")
             tab_changed = bool(before_title and after_title and before_title != after_title)
+            if isinstance(hk_res.data, dict):
+                hk_res.data["tab_changed"] = tab_changed
+                hk_res.data["postcondition_verified"] = tab_changed
+                hk_res.data["action_state"] = classify_task_result_status(hk_res).value
             lang_p = active_wm.preferred_language
             hk_labels = {
                 "prev_tab": ("Pichle tab par switch kar diya.", "पिछले टैब पर स्विच कर दिया गया।", "Switched to the previous tab."),
@@ -1137,13 +1192,31 @@ class HybridIntelligenceRouter:
                     guest_mode=guest_mode,
                     session_id=active_sid,
                 )
-            matched_key, matched_val, _score, _mode = recall_structured_memory(
+            m_rec_res = recall_structured_memory_detailed(
                 _mem_intent.key,
                 self.memory.list_memories(verified_only=True),
                 self.memory.get_all_info(),
             )
+            lang_p = active_wm.preferred_language
+            if m_rec_res.match_mode == "ambiguous" and m_rec_res.ambiguous_candidates:
+                opts = ", ".join(c.replace("_", " ") for c in m_rec_res.ambiguous_candidates)
+                if lang_p == "hinglish":
+                    amb_rep = f"Mere paas isse milte-julte kai entries hain: {opts}. Kaunsa wala chahiye?"
+                elif lang_p == "hi":
+                    amb_rep = f"मेरे पास इससे मिलते-जुलते कई विकल्प हैं: {opts}। आपको कौन सा चाहिए?"
+                else:
+                    amb_rep = f"I found multiple close matches: {opts}. Which one do you mean?"
+                self.emotion.set_emotion(Emotion.CURIOUS, duration_seconds=6.0)
+                return self._finalize_turn(
+                    raw_input,
+                    TurnResult(user_text=cleaned, reply=amb_rep, emotion=Emotion.CURIOUS, provider="memory", route="clarification"),
+                    CognitiveMode.CLARIFICATION,
+                    wm=active_wm,
+                    guest_mode=guest_mode,
+                    session_id=active_sid,
+                )
+            matched_key, matched_val = m_rec_res.key, m_rec_res.value
             if matched_val:
-                lang_p = active_wm.preferred_language
                 nice_k = matched_key.replace("_", " ")
                 if lang_p == "hinglish":
                     rep = f"Tumhara {nice_k} `{matched_val}` tha."
@@ -1759,6 +1832,42 @@ class HybridIntelligenceRouter:
             session_history=guest_hist,
             session_working_memory=active_wm,
         )
+        # R18.4 Adaptive Escalation: if the fast 3B model returned an empty/degenerate/invalid reply
+        # (and Ollama is active and not cancelled), escalate once to the deep reasoning model.
+        _reply_bare = (llm_res.reply or "").strip()
+        _needs_escalation = (
+            self.conversation.provider_name == "ollama"
+            and self.last_model_tier == "fast"
+            and llm_res.route != "fallback_mock"
+            and not (cancel_event is not None and cancel_event.is_set())
+            and (
+                not _reply_bare
+                or (_reply_bare.startswith("{") and not _reply_bare.endswith("}"))
+                or (len(_reply_bare) < 3 and not llm_res.task_results)
+            )
+        )
+        if _needs_escalation:
+            deep_m = self.tier_router._match_installed(self.tier_router.DEEP_CANDIDATES, getattr(prov, "list_models", lambda: [])())
+            cur_used = chosen_override or getattr(prov, "model", "")
+            if deep_m and deep_m.lower() != cur_used.lower():
+                fit_d, _, _ = self.vram_orchestrator.ensure_fit(prov, deep_m)
+                if fit_d:
+                    self.last_escalated = True
+                    self.last_model_tier = "deep"
+                    llm_res = self.conversation.process_turn(
+                        cleaned,
+                        on_token=on_token,
+                        cancel_event=cancel_event,
+                        on_tool_progress=on_progress,
+                        on_tool_phase=on_tool_phase,
+                        allow_tools=allow_tools_now,
+                        model_override=deep_m,
+                        isolate_memory=guest_mode,
+                        empathy_note=guidance.prompt_note,
+                        turn_language_override=_turn_lang_override,
+                        session_history=guest_hist,
+                        session_working_memory=active_wm,
+                    )
         if llm_res.route == "fallback_mock":
             final_mode = CognitiveMode.OFFLINE
         elif llm_res.task_results:

@@ -86,7 +86,7 @@ class TaskResult(BaseModel):
     ok: bool
     task: str
     message: str
-    status: Literal["executed", "pending_confirmation", "rejected", "failed"] = "executed"
+    status: Literal["executed", "pending_confirmation", "rejected", "failed", "cancelled"] = "executed"
     permission: PermissionLevel = PermissionLevel.LOW_RISK
     confirmation_id: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)

@@ -636,7 +636,7 @@ class ConversationEngine:
             emotion=final_emotion,
             task_results=task_results,
             provider=ai_resp.provider,
-            route="llm_tools" if task_results else ("fallback_mock" if error_msg else "llm"),
+            route="llm_tools" if task_results else (("fallback_mock" if self._fallback_to_mock else "provider_offline") if error_msg else "llm"),
             latency_ms=ai_resp.latency_ms,
             ttft_ms=ai_resp.ttft_ms,
             tokens_per_second=ai_resp.tokens_per_second,

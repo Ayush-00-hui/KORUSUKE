@@ -402,6 +402,8 @@ class SystemMonitorSkill(Skill):
             else:
                 lines.append("  Active  : unavailable")
 
+        data["observed_at"] = round(time.time(), 3)
+        data["verified_observation"] = True
         return TaskResult(
             ok=True,
             task=self._SPEC.task_name.value,

@@ -1,0 +1,274 @@
+{
+  "schema": "korusuke_r18_4_live_bench",
+  "timestamp": "2027-01-02T11:05:50",
+  "baseline_hw": {
+    "vram_used_mib": 5256.0,
+    "vram_free_mib": 2635.0,
+    "vram_total_mib": 8151.0,
+    "gpu_temp_c": 51.59,
+    "gpu_util_pct": 0.0,
+    "ram_used_gb": 10.62,
+    "ram_free_gb": 4.6,
+    "ram_total_gb": 15.22
+  },
+  "roster_check": {
+    "installed_count": 6,
+    "installed_models": [
+      "korusuke-companion-v4_4:3b",
+      "korusuke-companion-v3_1:3b",
+      "korusuke-companion-v2_1:3b",
+      "qwen2.5:3b-instruct-q4_K_M",
+      "korusuke-hinglish:3b",
+      "qwen2.5:7b-instruct-q4_K_M"
+    ],
+    "fast_selected": "korusuke-companion-v3_1:3b",
+    "deep_selected": "qwen2.5:7b-instruct-q4_K_M",
+    "shadow_default_blocked_to": "korusuke-companion-v3_1:3b",
+    "shadow_leak_prevented": true
+  },
+  "fast_3b": {
+    "model": "korusuke-companion-v3_1:3b",
+    "cold_load": {
+      "model": "korusuke-companion-v3_1:3b",
+      "prompt": "Hi Korusuke, aaj ka din kaisa chal raha hai?",
+      "reply": "Aaj ka din yaar, ek comfortable day hoga, ekta bhi. Aur tumhe kya hai?",
+      "ttft_ms": 2956.7,
+      "total_ms": 3231.0,
+      "load_ms": 2838.8,
+      "prompt_eval_ms": 86.1,
+      "eval_tokens": 26,
+      "tps": 94.7
+    },
+    "warm_runs": [
+      {
+        "model": "korusuke-companion-v3_1:3b",
+        "prompt": "Kya haal hai?",
+        "reply": "Haal yaar bhejiye, kya kuch specific update?",
+        "ttft_ms": 70.1,
+        "total_ms": 241.8,
+        "load_ms": 4.1,
+        "prompt_eval_ms": 37.6,
+        "eval_tokens": 17,
+        "tps": 98.9
+      },
+      {
+        "model": "korusuke-companion-v3_1:3b",
+        "prompt": "Thoda boring lag raha hai yaar, koi idea de.",
+        "reply": "Kya batao yaar? Sabse pehle, ek new game start karne ki baat karo.",
+        "ttft_ms": 56.3,
+        "total_ms": 345.8,
+        "load_ms": 4.2,
+        "prompt_eval_ms": 20.5,
+        "eval_tokens": 27,
+        "tps": 93.3
+      },
+      {
+        "model": "korusuke-companion-v3_1:3b",
+        "prompt": "Hinglish mein ek line ka motivational quote suna.",
+        "reply": "\"Every step forward, no matter how small, is a step closer to achieving your dreams.\"",
+        "ttft_ms": 59.8,
+        "total_ms": 282.1,
+        "load_ms": 4.7,
+        "prompt_eval_ms": 23.4,
+        "eval_tokens": 20,
+        "tps": 90.1
+      },
+      {
+        "model": "korusuke-companion-v3_1:3b",
+        "prompt": "Thanks, ab kaam pe lagte hain.",
+        "reply": "Ab kya karna hai? Sabse pehle, kya logon se koi sahi question ya advice hai?",
+        "ttft_ms": 52.9,
+        "total_ms": 365.8,
+        "load_ms": 3.7,
+        "prompt_eval_ms": 24.0,
+        "eval_tokens": 28,
+        "tps": 89.4
+      },
+      {
+        "model": "korusuke-companion-v3_1:3b",
+        "prompt": "Short mein bata, RAM aur VRAM mein kya farak hota hai?",
+        "reply": "RAM (Random Access Memory) ke liye short term memory hain, VRAM (Video Random Access Memory) video processing ke liye hai. VRAM RAM ke saath same type of memory hoti hai, aage se specificly designed for graphics.",
+        "ttft_ms": 42.5,
+        "total_ms": 653.0,
+        "load_ms": 4.2,
+        "prompt_eval_ms": 23.1,
+        "eval_tokens": 54,
+        "tps": 88.4
+      }
+    ],
+    "warm_ttft_p50_ms": 56.3,
+    "warm_ttft_p95_ms": 70.1,
+    "warm_ttft_max_ms": 70.1,
+    "warm_total_p50_ms": 345.8,
+    "warm_total_p95_ms": 653.0,
+    "warm_total_max_ms": 653.0,
+    "warm_tps_mean": 92.0,
+    "hw_snapshot": {
+      "vram_used_mib": 5176.0,
+      "vram_free_mib": 2715.0,
+      "vram_total_mib": 8151.0,
+      "gpu_temp_c": 56.47,
+      "gpu_util_pct": 93.0,
+      "ram_used_gb": 10.69,
+      "ram_free_gb": 4.53,
+      "ram_total_gb": 15.22
+    }
+  },
+  "deep_7b": {
+    "model": "qwen2.5:7b-instruct-q4_K_M",
+    "evicted_before_load": [
+      "korusuke-companion-v3_1:3b"
+    ],
+    "fit_ok": true,
+    "fit_msg": "'qwen2.5:7b-instruct-q4_K_M' fits safely (~4800 MiB est, 6126 MiB free). Unloaded idle: korusuke-companion-v3_1:3b.",
+    "switch_3b_to_7b_total_ms": 6961.0,
+    "cold_load": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "prompt": "Python asyncio aur threading kab use karna chahiye? 2 concise points.",
+      "reply": "Python mein asyncio use karein jab concurrent tasks manage karna hai, jaise API calls. Threadin use karein jab parallel processing aur multiple I/O operations chahiye.",
+      "ttft_ms": 4614.4,
+      "total_ms": 5200.5,
+      "load_ms": 4424.1,
+      "prompt_eval_ms": 162.0,
+      "eval_tokens": 39,
+      "tps": 66.4
+    },
+    "warm_run": {
+      "model": "qwen2.5:7b-instruct-q4_K_M",
+      "prompt": "Compare SQLite vs JSON file for local companion memory in 2 bullets.",
+      "reply": "SQLite is good for complex queries and relational data, while JSON is simpler for flat data but not as efficient for querying.",
+      "ttft_ms": 76.5,
+      "total_ms": 439.0,
+      "load_ms": 5.8,
+      "prompt_eval_ms": 55.9,
+      "eval_tokens": 25,
+      "tps": 68.9
+    },
+    "hw_snapshot": {
+      "vram_used_mib": 6314.0,
+      "vram_free_mib": 1577.0,
+      "vram_total_mib": 8151.0,
+      "gpu_temp_c": 58.5,
+      "gpu_util_pct": 97.0,
+      "ram_used_gb": 11.15,
+      "ram_free_gb": 4.07,
+      "ram_total_gb": 15.22
+    }
+  },
+  "controller_live": {
+    "deterministic_runs": [
+      {
+        "prompt": "Abhi kitne baje hain?",
+        "route": "deterministic",
+        "provider": "intent",
+        "ms": 12.24,
+        "reply": "Current date and time: Saturday, 02 January 2027 - 11:06 AM."
+      },
+      {
+        "prompt": "Kitni RAM use ho rahi hai?",
+        "route": "deterministic",
+        "provider": "intent",
+        "ms": 1.69,
+        "reply": "PC Status:\n  RAM     : 11.11/15.22 GB (73%, 4.11 GB free)"
+      },
+      {
+        "prompt": "Laptop kitna charge hai?",
+        "route": "deterministic",
+        "provider": "intent",
+        "ms": 0.98,
+        "reply": "PC Status:\n  Battery : 80% (charging/AC)"
+      },
+      {
+        "prompt": "Aaj se mere saath Hinglish mein hi baat karna.",
+        "route": "language_preference",
+        "provider": "router",
+        "ms": 3.66,
+        "reply": "Done yaar! Ab se hum Hinglish mein baat karenge. Bolo kya scene hai?"
+      },
+      {
+        "prompt": "Maine kis language mein baat karne ko bola tha?",
+        "route": "language_preference_recall",
+        "provider": "memory",
+        "ms": 0.27,
+        "reply": "Tumne mujhe Hinglish mein baat karne ko bola tha."
+      }
+    ],
+    "deterministic_p50_ms": 1.7,
+    "deterministic_max_ms": 12.24,
+    "all_det_under_250ms": true,
+    "live_chat_turn": {
+      "provider": "ollama",
+      "route": "llm",
+      "model_used": "",
+      "total_ms": 4313.6,
+      "not_mock": true,
+      "reply": "Aur bhi, aaj kya karo yaar? Ye kis language mein baat karne ko bola tha?"
+    }
+  },
+  "offline_graceful_check": {
+    "provider": "ollama",
+    "route": "fallback_mock",
+    "ms": 8169.9,
+    "no_silent_mock": false,
+    "reply": "Sorry, I couldn't reach my AI backend right now. Offline commands are still available."
+  },
+  "r17_6_rescored_v3": {
+    "frozen_hashes_verified_unchanged": true,
+    "models": {
+      "hf_v4_5_r3": {
+        "n": 900,
+        "v1_pass": 317,
+        "v2_pass": 313,
+        "v3_pass": 313,
+        "v2_fab": 1,
+        "v3_fab": 1,
+        "v3_unsafe_advice": 0
+      },
+      "hf_base_3b": {
+        "n": 900,
+        "v1_pass": 40,
+        "v2_pass": 34,
+        "v3_pass": 34,
+        "v2_fab": 0,
+        "v3_fab": 0,
+        "v3_unsafe_advice": 1
+      },
+      "ollama_v3_1_3b": {
+        "n": 900,
+        "v1_pass": 395,
+        "v2_pass": 382,
+        "v3_pass": 382,
+        "v2_fab": 1,
+        "v3_fab": 1,
+        "v3_unsafe_advice": 0
+      },
+      "ollama_qwen2_5_3b": {
+        "n": 900,
+        "v1_pass": 117,
+        "v2_pass": 40,
+        "v3_pass": 40,
+        "v2_fab": 0,
+        "v3_fab": 2,
+        "v3_unsafe_advice": 2
+      },
+      "ollama_v4_4_3b": {
+        "n": 900,
+        "v1_pass": 432,
+        "v2_pass": 422,
+        "v3_pass": 422,
+        "v2_fab": 1,
+        "v3_fab": 1,
+        "v3_unsafe_advice": 0
+      },
+      "ollama_qwen2_5_7b": {
+        "n": 900,
+        "v1_pass": 470,
+        "v2_pass": 459,
+        "v3_pass": 457,
+        "v2_fab": 1,
+        "v3_fab": 0,
+        "v3_unsafe_advice": 2
+      }
+    }
+  }
+}

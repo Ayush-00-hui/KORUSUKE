@@ -195,7 +195,7 @@ class TaskExecutionEngine:
             ok=True,
             task=TaskName.GET_DATETIME.value,
             message=f"Current date and time: {formatted}",
-            data={"iso": now.isoformat(timespec="seconds"), "formatted": formatted},
+            data={"iso": now.isoformat(timespec="seconds"), "formatted": formatted, "verified_observation": True},
         )
 
     def _add_reminder(self, args: dict) -> TaskResult:

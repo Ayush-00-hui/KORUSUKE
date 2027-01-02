@@ -332,6 +332,9 @@ class VRAMOrchestrator:
         for prof in DEFAULT_MODEL_PROFILES:
             if prof.name.lower() == low:
                 return prof.approx_vram_mb
+        # Q8_0 fine-tuned 3B companion models (V2.1 / V3.1 / V4.4) use ~3.1-3.3 GB VRAM
+        if low.startswith("korusuke-companion-") and ":3b" in low:
+            return 3280
         m = self._PARAM_RE.search(low)
         if m:
             params_b = float(m.group(1))

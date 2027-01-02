@@ -121,6 +121,15 @@ class ToolRegistry:
         self._consumed_pc_ids: set[str] = set()
         self._workspace_store: Any = None
         self._lock = threading.RLock()
+        self._turn_tls = threading.local()
+
+    def set_turn_action_tracker(self, tracker: Any | None, cancel_event: threading.Event | None = None) -> None:
+        """Bind a per-turn `TurnActionTracker` and cancel event to the authoritative dispatch boundary."""
+        self._turn_tls.tracker = tracker
+        self._turn_tls.cancel_event = cancel_event
+
+    def get_turn_action_tracker(self) -> Any | None:
+        return getattr(self._turn_tls, "tracker", None)
 
     def list_specs(self) -> list[ToolSpec]:
         apps = ", ".join(self.tasks.approved_app_names) or "none"
@@ -371,6 +380,37 @@ class ToolRegistry:
         # Never trust AI-injected confirmation flags.
         user_confirmed = bool(_user_confirmed) and source != "ai"
 
+        # R18.4: Authoritative pre-dispatch TurnActionTracker guard (duplicate/alias/cancel/lifecycle enforcement!)
+        tracker = getattr(self._turn_tls, "tracker", None)
+        t_cancel = getattr(self._turn_tls, "cancel_event", None)
+        action_id = ""
+        if tracker is not None:
+            allowed, action_id, lc_st, block_msg = tracker.begin(
+                tool,
+                args,
+                cancel_event=t_cancel,
+                allow_confirmed_retry=user_confirmed,
+            )
+            if not allowed:
+                res = TaskResult(
+                    ok=False,
+                    task=tool,
+                    status="cancelled",
+                    message=block_msg,
+                    data={"action_state": lc_st.value, "duplicate_blocked": "duplicate" in block_msg.lower()},
+                )
+                self.memory.log_action(tool, source, "cancelled", block_msg)
+                return res
+
+        def _finalize_exec(result: TaskResult) -> TaskResult:
+            if tracker is not None and action_id:
+                final_st = tracker.finish(action_id, result, cancelled=bool(t_cancel is not None and t_cancel.is_set()))
+                if result.data is None:
+                    result.data = {}
+                if isinstance(result.data, dict):
+                    result.data["action_state"] = final_st.value
+            return result
+
         task_name_map = {t.value: t for t in TaskName}
         if tool in task_name_map:
             if tool == "web_search":
@@ -388,6 +428,7 @@ class ToolRegistry:
                     TaskCommand(name=task_name_map[tool], args=args, source=source),  # type: ignore[arg-type]
                     user_confirmed=user_confirmed,
                 )
+            res = _finalize_exec(res)
             self.memory.log_action(tool, source, res.status, res.message)
             return res
 
@@ -435,13 +476,13 @@ class ToolRegistry:
             "control_center_status": lambda a, s, c: self._exec_control_center_status(),
         }
         if tool.startswith("mcp."):
-            res = self._exec_mcp_tool(tool, args, source, user_confirmed=user_confirmed)
+            res = _finalize_exec(self._exec_mcp_tool(tool, args, source, user_confirmed=user_confirmed))
             self.memory.log_action(tool, source, res.status, res.message)
             return res
 
         handler = handler_map.get(tool)
         if handler is None:
-            res = TaskResult(ok=False, task=tool, status="rejected", permission=PermissionLevel.PROHIBITED, message=f"Tool '{tool}' is not allowlisted.")
+            res = _finalize_exec(TaskResult(ok=False, task=tool, status="rejected", permission=PermissionLevel.PROHIBITED, message=f"Tool '{tool}' is not allowlisted."))
             self.memory.log_action(tool, source, "rejected", res.message)
             return res
 
@@ -450,6 +491,7 @@ class ToolRegistry:
         except Exception as exc:
             logger.exception("Tool '%s' failed", tool)
             res = TaskResult(ok=False, task=tool, status="failed", message=f"Tool '{tool}' failed: {exc}")
+        res = _finalize_exec(res)
         self.memory.log_action(tool, source, res.status, res.message)
         return res
 
@@ -1117,9 +1159,20 @@ class ToolRegistry:
         if key.lower() in {"main_project", "main project"}:
             projects_map = {k.lower(): v for k, v in self._projects_getter().items()}
             self.memory.save_project(safe_val, path=projects_map.get(safe_val.lower(), ""), is_main=True)
+            mp = self.memory.get_main_project()
+            persisted = bool(mp and str(mp.get("name") or "").strip().lower() == safe_val.strip().lower())
         else:
             self.memory.save_info(key, safe_val)
-        return TaskResult(ok=True, task="save_memory", message=f"Understood. I'll remember {key}: {safe_val}.")
+            from korusuke.core.memory_intel import verify_memory_persisted
+
+            persisted = verify_memory_persisted(self.memory, key, safe_val)
+        return TaskResult(
+            ok=persisted,
+            task="save_memory",
+            status="executed" if persisted else "failed",
+            message=(f"Understood. I'll remember {key}: {safe_val}." if persisted else f"Failed to verify saving '{key}' in database."),
+            data={"persistence_verified": persisted, "verified_observation": persisted, "key": key},
+        )
 
     def _exec_recall_memory(self, args: dict[str, Any], source: str) -> TaskResult:
         query = str(args.get("query") or "").strip()
@@ -1133,7 +1186,18 @@ class ToolRegistry:
         if not key:
             return TaskResult(ok=False, task="forget_memory", status="rejected", message="Memory key is required.")
         removed = self.memory.delete_info(key) or self.memory.delete_preference(key) or self.memory.delete_project(key)
-        return TaskResult(ok=removed, task="forget_memory", status="executed" if removed else "failed", message=f"Forgot '{key}'." if removed else f"No memory found for '{key}'.")
+        still_present = False
+        if removed:
+            kl = key.lower()
+            still_present = any(str(k).strip().lower() == kl for k in self.memory.get_all_info().keys())
+        verified_del = bool(removed and not still_present)
+        return TaskResult(
+            ok=verified_del,
+            task="forget_memory",
+            status="executed" if verified_del else "failed",
+            message=f"Forgot '{key}'." if verified_del else f"No memory found for '{key}'.",
+            data={"persistence_verified": verified_del, "verified_observation": verified_del, "key": key},
+        )
 
     def _exec_clipboard_control(self, args: dict[str, Any]) -> TaskResult:
         from korusuke.agent.laptop_power_tools import clipboard_action

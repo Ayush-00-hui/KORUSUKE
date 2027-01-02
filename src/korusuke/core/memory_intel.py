@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -75,13 +76,19 @@ def _infer_entity_type(key: str, value: str) -> str:
 
 
 def _normalize_key(raw_key: str) -> str:
-    k = re.sub(r"[^a-zA-Z0-9\s_-]+", " ", raw_key or "").strip().lower()
-    k = re.sub(r"\s+", "_", k).strip("_")
-    return k
+    txt = unicodedata.normalize("NFC", (raw_key or "").strip().lower())
+    # Preserve letters (Latin + Devanagari/Unicode marks), digits, underscores, hyphens, spaces
+    cleaned = "".join(
+        ch for ch in txt
+        if ch.isalnum() or unicodedata.category(ch).startswith("M") or ch in {" ", "_", "-"}
+    )
+    cleaned = re.sub(r"[\s-]+", "_", cleaned.strip())
+    return re.sub(r"_+", "_", cleaned).strip("_")
 
 
 def _content_tokens(text: str) -> set[str]:
-    toks = re.findall(r"[a-z0-9]+", (text or "").lower())
+    norm = unicodedata.normalize("NFC", (text or "").lower())
+    toks = re.findall(r"[\w\u0900-\u097F]+", norm)
     return {t for t in toks if t not in _STOP_TOKENS and len(t) >= 2}
 
 
@@ -208,10 +215,11 @@ def extract_memory_intent(raw_input: str) -> StructuredMemoryIntent:
     if "language" in low or "bhasha" in low:
         return StructuredMemoryIntent(kind="none", source_lang=src_lang)
 
-    # 1. Explicit forget ("forget my X", "mera X bhool jao", "X hata do")
+    # 1. Explicit forget ("forget my X", "mera X bhool jao", "मेरा X भूल जाओ")
+    _KEY_CLASS = r"[^\n?.!:,=]{2,48}"
     m_fg = re.match(
-        r"^\s*(?:please\s+)?(?:forget|remove|erase)\s+(?:my\s+)?([a-zA-Z0-9_ -]{2,40})\s*[.!?]*$"
-        r"|^\s*(?:mera|meri|mere|my)\s+([a-zA-Z0-9_ -]{2,40}?)\s+(?:bhool\s+jao|hata\s+do|delete\s+kar(?:\s+do|o)?)\s*[.!?]*$",
+        rf"^\s*(?:please\s+)?(?:forget|remove|erase)\s+(?:my\s+|the\s+saved\s+)({_KEY_CLASS}?)\s*[.!?।]*$"
+        rf"|^\s*(?:mera|meri|mere|my|मेरा|मेरी|मेरे)\s+({_KEY_CLASS}?)\s+(?:bhool\s+jao|hata\s+do|delete\s+kar(?:\s+do|o)?|भूल\s+जाओ|हटा\s+दो)\s*[.!?।]*$",
         txt,
         re.IGNORECASE,
     )
@@ -221,11 +229,11 @@ def extract_memory_intent(raw_input: str) -> StructuredMemoryIntent:
         if key:
             return StructuredMemoryIntent(kind="forget_memory", key=key, confidence=0.95, source_lang=src_lang)
 
-    # 2. Explicit correction ("update/change/correct my X to Y", "nahi, mera X ab Y hai", "mera X change ho gaya hai, ab Y hai")
+    # 2. Explicit correction ("update/change/correct my X to Y", "nahi, mera X ab Y hai", "मेरा X अब Y है")
     m_cor = re.match(
-        r"^\s*(?:please\s+|no\s*,?\s*|nahi\s*,?\s*|actually\s*,?\s*)?(?:update|change|correct)\s+(?:my\s+)?([a-zA-Z0-9_ -]{2,36}?)\s+to\s+([^.!?\n]+)[.!?]*$"
-        r"|^\s*(?:nahi|no|actually)[,\s]+(?:mera|meri|mere|my)\s+([a-zA-Z0-9_ -]{2,36}?)\s+(?:ab\s+)?(?:is|=|:)\s*([^.!?\n]+)[.!?]*$"
-        r"|^\s*(?:nahi|no|actually)?[,\s]*(?:mera|meri|mere|my)\s+([a-zA-Z0-9_ -]{2,36}?)\s+(?:change\s+ho\s+gaya(?:\s+hai)?[,\s]+)?ab\s+([^\s.!?\n][^.!?\n]*?)\s+hai\s*[.!?]*$",
+        rf"^\s*(?:please\s+|no\s*,?\s*|nahi\s*,?\s*|actually\s*,?\s*|नहीं\s*,?\s*)?(?:update|change|correct)\s+(?:my\s+)({_KEY_CLASS}?)\s+to\s+([^.!?\n।]+)[.!?।]*$"
+        rf"|^\s*(?:nahi|no|actually|नहीं)[,\s]+(?:mera|meri|mere|my|मेरा|मेरी|मेरे)\s+({_KEY_CLASS}?)\s+(?:ab\s+|अब\s+)?(?:is|=|:)\s*([^.!?\n।]+)[.!?।]*$"
+        rf"|^\s*(?:nahi|no|actually|नहीं)?[,\s]*(?:mera|meri|mere|my|मेरा|मेरी|मेरे)\s+({_KEY_CLASS}?)\s+(?:change\s+ho\s+gaya(?:\s+hai)?[,\s]+|बदल\s+गया(?:\s+है)?[,\s]+)?(?:ab|अब)\s+([^\s.!?\n।][^.!?\n।]*?)\s+(?:hai|है)\s*[.!?।]*$",
         txt,
         re.IGNORECASE,
     )
@@ -233,86 +241,95 @@ def extract_memory_intent(raw_input: str) -> StructuredMemoryIntent:
         groups = [g for g in m_cor.groups() if g is not None]
         if len(groups) >= 2:
             key = _normalize_key(groups[0])
-            val = groups[1].strip(" .!?\"'")
-            if key and val and val.lower() not in {"kya", "what"}:
+            val = groups[1].strip(" .!?।\"'")
+            if key and val and val.lower() not in {"kya", "what", "क्या"}:
                 return StructuredMemoryIntent(
                     kind="correct_memory", key=key, value=val,
                     entity_type=_infer_entity_type(key, val), confidence=0.93, source_lang=src_lang,
                 )
 
-    # 3. Explicit recall ("what is/was my X?", "mera X kya tha/hai?", "batao mera X kya tha", "yaad hai mera X?")
+    # 3. Explicit recall — REQUIRE possessive/personal markers so general questions
+    #    like "what is photosynthesis?" or "what is TCP?" are NEVER treated as memory lookups!
     m_rec = re.match(
-        r"^\s*(?:turn\s+\d+\s*:\s*)?(?:"
-        r"(?:what(?:'s|\s+is|\s+was)|tell\s+me\s+(?:what\s+)?|do\s+you\s+remember\s+(?:what\s+)?|remind\s+me\s+(?:what\s+)?)"
-        r"(?:my\s+)?([a-zA-Z0-9_ -]{2,36}?)(?:\s+(?:is|was|again|please|now))?\s*[?.!]*$"
-        r"|(?:batao|bata|yaad\s+hai)?[,\s]*(?:mera|meri|mere|my)\s+([a-zA-Z0-9_ -]{2,36}?)\s+(?:kya|konsa|kaunsa|kaunsi)\s*(?:tha|thi|hai|h|hota)?\s*[?.!]*$"
-        r"|(?:yaad\s+hai)\s+(?:mera|meri|mere|my)\s+([a-zA-Z0-9_ -]{2,36}?)\s*[?.!]*$"
-        r")",
+        rf"^\s*(?:turn\s+\d+\s*:\s*)?(?:"
+        rf"(?:what(?:'s|\s+is|\s+was)|tell\s+me\s+(?:what\s+)?|do\s+you\s+remember\s+(?:what\s+)?|remind\s+me\s+(?:what\s+)?)"
+        rf"\s+(?:my|our)\s+({_KEY_CLASS}?)(?:\s+(?:is|was|again|please|now))?\s*[?.!]*$"
+        rf"|(?:batao|bata|yaad\s+hai|बताओ|याद\s+है)?[,\s]*(?:mera|meri|mere|apna|apni|apne|my|मेरा|मेरी|मेरे)\s+({_KEY_CLASS}?)\s+(?:kya|konsa|kaunsa|kaunsi|क्या|कौन\s*सा|कौन\s*सी)\s*(?:tha|thi|hai|h|hota|था|थी|है)?\s*[?.!।]*$"
+        rf"|(?:yaad\s+hai|याद\s+है)\s+(?:mera|meri|mere|my|मेरा|मेरी|मेरे)\s+({_KEY_CLASS}?)\s*[?.!।]*$"
+        rf")",
         txt,
         re.IGNORECASE,
     )
     if m_rec:
         raw_k = next((g for g in m_rec.groups() if g), "").strip()
-        # Strip trailing interrogative junk if captured
-        raw_k = re.sub(r"\s+(?:kya|tha|thi|hai|was|is|again|please)$", "", raw_k, flags=re.IGNORECASE).strip()
+        raw_k = re.sub(r"\s+(?:kya|tha|thi|hai|was|is|again|please|क्या|था|थी|है)$", "", raw_k, flags=re.IGNORECASE).strip()
         key = _normalize_key(raw_k)
         skip_keys = {
             "name", "age", "time", "date", "battery", "mood", "plan", "agenda",
             "ram", "cpu", "gpu", "disk", "storage", "laptop", "charge", "internet", "wifi",
+            "naam", "नाम",
         }
         if key and key not in skip_keys and len(key) >= 2:
             return StructuredMemoryIntent(kind="recall_memory", key=key, confidence=0.9, source_lang=src_lang)
 
-    # 4. Explicit save (English SVO + Hindi/Hinglish SOV!)
+    # 4. Explicit save (English SVO + Unicode Hindi/Hinglish SOV with multi-word value support!)
     if "?" in txt or low.startswith(("remember what", "remember which", "remember who", "remember how", "remember when", "remember where")):
         return StructuredMemoryIntent(kind="none", source_lang=src_lang)
 
     # 4a. English SVO: "remember that my X is Y", "save my X: Y", "note down X = Y"
     m_en = re.match(
-        r"^\s*(?:please\s+)?(?:remember|note(?:\s+down)?|save|store|keep\s+in\s+mind)\s+"
-        r"(?:that\s+)?(?:my\s+|the\s+)?([a-zA-Z0-9_ -]{2,36}?)\s+(?:is|=|:)\s*([^.!?\n]+)[.!?]*$",
+        rf"^\s*(?:please\s+)?(?:remember|note(?:\s+down)?|save|store|keep\s+in\s+mind)\s+"
+        rf"(?:that\s+)?(?:my\s+|the\s+)?({_KEY_CLASS}?)\s+(?:is|=|:)\s*([^.!?\n।]+)[.!?।]*$",
         txt,
         re.IGNORECASE,
     )
     if m_en:
         key = _normalize_key(m_en.group(1))
-        val = m_en.group(2).strip(" .!?\"'")
+        val = m_en.group(2).strip(" .!?।\"'")
         if key and val:
             return StructuredMemoryIntent(
                 kind="save_memory", key=key, value=val,
                 entity_type=_infer_entity_type(key, val), confidence=0.94, source_lang=src_lang,
             )
 
-    # 4b. Hindi/Hinglish SOV: "Yaad rakh mera fictional robot tag NOVA-409 hai."
-    #     Also handles "Note kar le ki meri bike ka number MH12AB1234 hai."
+    # 4b. Unicode Hindi/Hinglish SOV:
+    #     "Yaad rakh mera fictional robot tag NOVA-409 hai."
+    #     "Yaad rakh mera favourite song Tum Hi Ho hai."
+    #     "याद रख मेरा पसंदीदा गाना तुम ही हो है।"
     m_hi = re.match(
-        r"^\s*(?:please\s+)?(?:yaad\s+rakh(?:na|o|iye)?|note\s+kar(?:\s+le|\s+lo|\s+lena)?|save\s+kar(?:\s+le|\s+lo|\s+lena)?)\s+"
-        r"(?:ki\s+|ke\s+)?(?:mera|meri|mere|my)?\s*(.+?)\s+(?:hai|h)\s*[.!?]*$",
+        r"^\s*(?:please\s+)?(?:yaad\s+rakh(?:na|o|iye)?|note\s+kar(?:\s+le|\s+lo|\s+lena)?|save\s+kar(?:\s+le|\s+lo|\s+lena)?|याद\s+रख(?:ना|ो|िए)?)\s+"
+        r"(?:ki\s+|ke\s+|कि\s+)?(?:mera|meri|mere|my|मेरा|मेरी|मेरे)?\s*(.+?)\s+(?:hai|h|है)\s*[.!?।]*$",
         txt,
         re.IGNORECASE,
     )
     if m_hi:
-        body = m_hi.group(1).strip(" .!?\"'")
-        # Explicit delimiter wins first ("tag : NOVA-409" or "tag is NOVA-409")
+        body = m_hi.group(1).strip(" .!?।\"'")
         m_del = re.match(r"^(.+?)\s*(?::|=|\bis\b)\s*(.+)$", body, re.IGNORECASE)
         if m_del:
             raw_k, val = m_del.group(1).strip(), m_del.group(2).strip()
         else:
-            # SOV split: trailing identifier/value token(s) after key phrase!
             parts = body.split()
             if len(parts) >= 2:
-                # If last token looks like an identifier/code/number (e.g., NOVA-409, 42, 9876543210), split before it!
-                if re.search(r"[\d_-]|[A-Z]{2,}", parts[-1]) or len(parts) <= 3:
+                # Preserve known multi-word values when the key head matches common noun slots
+                key_heads = {"song", "gaana", "gana", "movie", "film", "city", "shehar", "project", "game", "book", "kitab", "food", "khana", "dish", "name", "naam", "college", "school", "company", "गाना", "फिल्म", "शहर", "किताब", "खाना", "नाम"}
+                split_idx = None
+                for idx, tok in enumerate(parts[:-1]):
+                    if tok.lower().strip(",:;") in key_heads:
+                        split_idx = idx + 1
+                        break
+                if split_idx is not None:
+                    raw_k = " ".join(parts[:split_idx])
+                    val = " ".join(parts[split_idx:])
+                elif re.search(r"[\d_-]|[A-Z]{2,}", parts[-1]) or len(parts) <= 3:
                     raw_k = " ".join(parts[:-1])
                     val = parts[-1]
                 else:
-                    # Fallback: split off last 2 tokens for short phrases
                     raw_k = " ".join(parts[:-2])
                     val = " ".join(parts[-2:])
             else:
                 raw_k, val = "", ""
         key = _normalize_key(raw_k)
-        val = val.strip(" .!?\"'")
+        val = val.strip(" .!?।\"'")
         if key and val:
             return StructuredMemoryIntent(
                 kind="save_memory", key=key, value=val,
@@ -322,24 +339,35 @@ def extract_memory_intent(raw_input: str) -> StructuredMemoryIntent:
     return StructuredMemoryIntent(kind="none", source_lang=src_lang)
 
 
-def recall_structured_memory(
+@dataclass(frozen=True)
+class MemoryRecallResult:
+    key: str
+    value: str
+    confidence: float
+    match_mode: str  # "exact_key" | "normalized_substring" | "token_overlap" | "ambiguous" | "none"
+    ambiguous_candidates: tuple[str, ...] = ()
+
+
+def recall_structured_memory_detailed(
     query_key: str,
     verified_memories: list[dict[str, Any]],
     info_map: dict[str, Any] | None = None,
     *,
     min_score: float = 0.5,
-) -> tuple[str, str, float, str]:
-    """Bounded semantic + exact-key memory retrieval returning `(key, value, confidence, match_mode)`.
+    ambiguity_margin: float = 0.12,
+) -> MemoryRecallResult:
+    """Bounded semantic + exact-key memory retrieval with explicit ambiguity detection.
 
     Priority:
-      1. Exact normalized key match (`score = 1.0`)
-      2. Token-overlap F1 between query & candidate key (`score >= min_score`)
-      3. Safe substring match when normalized query >= 5 chars (`score = 0.72`)
+      1. Exact normalized key match (`score = 1.0`, always unambiguous).
+      2. Token-overlap F1 / normalized substring (`score >= min_score`).
+      3. If two distinct candidate keys are within `ambiguity_margin`, return
+         `match_mode="ambiguous"` with competing keys so the caller clarifies instead of guessing!
     """
-    q_norm = re.sub(r"[^a-z0-9]+", "", (query_key or "").lower())
+    q_norm = _normalize_key(query_key).replace("_", "")
     if not q_norm:
-        return "", "", 0.0, "none"
-    q_toks = _content_tokens(query_key.replace("_", " "))
+        return MemoryRecallResult("", "", 0.0, "none")
+    q_toks = _content_tokens((query_key or "").replace("_", " "))
 
     candidates: list[tuple[str, str]] = []
     seen_k: set[str] = set()
@@ -356,12 +384,11 @@ def recall_structured_memory(
             candidates.append((mks, mvs))
             seen_k.add(mks.lower())
 
-    best: tuple[str, str, float, str] = ("", "", 0.0, "none")
+    scored: list[tuple[float, str, str, str]] = []
     for mk, mv in candidates:
-        mk_norm = re.sub(r"[^a-z0-9]+", "", mk.lower())
+        mk_norm = _normalize_key(mk).replace("_", "")
         if mk_norm == q_norm:
-            return mk, mv, 1.0, "exact_key"
-        # Substring fallback for longer distinctive keys
+            return MemoryRecallResult(mk, mv, 1.0, "exact_key")
         score = 0.0
         mode = "none"
         if len(q_norm) >= 5 and (q_norm in mk_norm or mk_norm in q_norm):
@@ -376,9 +403,30 @@ def recall_structured_memory(
                     if f1 > score:
                         score = round(f1, 3)
                         mode = "token_overlap"
-        if score >= min_score and score > best[2]:
-            best = (mk, mv, score, mode)
-    return best
+        if score >= min_score:
+            scored.append((score, mk, mv, mode))
+
+    if not scored:
+        return MemoryRecallResult("", "", 0.0, "none")
+
+    scored.sort(key=lambda item: (-item[0], item[1].lower()))
+    top_score, top_k, top_v, top_mode = scored[0]
+    if len(scored) >= 2 and (top_score - scored[1][0]) < ambiguity_margin:
+        competing = tuple(k for s, k, _, _ in scored[:4] if (top_score - s) < ambiguity_margin)
+        return MemoryRecallResult("", "", top_score, "ambiguous", competing)
+    return MemoryRecallResult(top_k, top_v, top_score, top_mode)
+
+
+def recall_structured_memory(
+    query_key: str,
+    verified_memories: list[dict[str, Any]],
+    info_map: dict[str, Any] | None = None,
+    *,
+    min_score: float = 0.5,
+) -> tuple[str, str, float, str]:
+    """Backward-compatible wrapper returning `(key, value, confidence, match_mode)`."""
+    res = recall_structured_memory_detailed(query_key, verified_memories, info_map, min_score=min_score)
+    return res.key, res.value, res.confidence, res.match_mode
 
 
 def verify_memory_persisted(memory_mgr: Any, key: str, expected_value: str) -> bool:
