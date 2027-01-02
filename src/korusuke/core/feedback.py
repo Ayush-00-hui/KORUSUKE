@@ -22,7 +22,20 @@ _FACTUAL_UPDATE_RE = re.compile(
     re.IGNORECASE,
 )
 _TASK_CORRECTION_RE = re.compile(
-    r"\b(?:nahi[,\s]+mera\s+matlab\s+.+\s+tha|no[,\s]+i\s+meant\s+.+|pehle\s+wala\s+tareeka\s+galat\s+tha)\b",
+    r"\b(?:nahi[,\s]+mera\s+matlab\s+.+(?:\s+tha)?|no[,\s]+i\s+meant\s+.+|"
+    r"maine\s+bola\s+tha\s+.+|pehle\s+wala\s+tareeka\s+galat\s+tha)\b",
+    re.IGNORECASE,
+)
+_PREFER_BROWSER_RE = re.compile(
+    r"\b(?:next\s+time|aage\s+se|hamesha|always)\s+(brave|chrome|edge|msedge|firefox)\s+(?:use|kholna|karna|chala)\b",
+    re.IGNORECASE,
+)
+_WORKFLOW_SAVE_HINT_RE = re.compile(
+    r"\b(?:ye\s+wala\s+workflow\s+yaad\s+rakhna|save\s+this\s+workflow|remember\s+this\s+workflow)\b",
+    re.IGNORECASE,
+)
+_STYLE_REJECT_RE = re.compile(
+    r"\b(?:is\s+tarah\s+ka\s+reply\s+mat\s+dena|aise\s+reply\s+mat\s+karna|don'?t\s+respond\s+like\s+this(?:\s+next\s+time)?)\b",
     re.IGNORECASE,
 )
 _TEMP_INSTR_RE = re.compile(
@@ -179,8 +192,46 @@ class FeedbackManager:
                     kind="workflow_rule",
                 )
 
-        # 3. Negative correction: "That answer was wrong" / "Don't respond like this next time"
-        if _WRONG_ANSWER_RE.search(cleaned):
+        # 2.5 R18.8: Explicit persistent browser preference ("Next time Brave use karna.")
+        m_brw = _PREFER_BROWSER_RE.search(cleaned)
+        if m_brw:
+            brw = m_brw.group(1).strip().lower()
+            if brw == "edge":
+                brw = "msedge"
+            self.memory.set_preference("default_browser", brw, source="user_feedback")
+            self.memory.record_feedback_sample(
+                user_request=last_user_request or cleaned,
+                model_response=last_model_response,
+                selected_tools=last_tools,
+                user_correction=cleaned,
+                expected_behavior=f"Prefer browser '{brw}' by default.",
+                opted_in=self.opt_in_dataset,
+            )
+            return FeedbackHandlingResult(
+                True,
+                f"Noted — I've saved '{brw}' as your preferred browser for future requests.",
+                kind="preference",
+            )
+
+        # 2.6 R18.8: Workflow candidate flagged by owner ("Ye wala workflow yaad rakhna.")
+        if _WORKFLOW_SAVE_HINT_RE.search(cleaned):
+            self.memory.record_feedback_sample(
+                user_request=last_user_request or cleaned,
+                model_response=last_model_response,
+                selected_tools=last_tools,
+                verified_outcome="awaiting_owner_approval",
+                user_correction=cleaned,
+                expected_behavior="Save candidate workflow in unapproved state awaiting owner review.",
+                opted_in=self.opt_in_dataset,
+            )
+            return FeedbackHandlingResult(
+                True,
+                "Noted as a candidate workflow — it stays unapproved until you review and approve it.",
+                kind="workflow_candidate",
+            )
+
+        # 3. Negative correction / style rejection ("That answer was wrong" / "Is tarah ka reply mat dena.")
+        if _WRONG_ANSWER_RE.search(cleaned) or _STYLE_REJECT_RE.search(cleaned) or _TASK_CORRECTION_RE.search(cleaned):
             self.memory.record_feedback_sample(
                 user_request=last_user_request or cleaned,
                 model_response=last_model_response,
