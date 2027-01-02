@@ -36,17 +36,19 @@ def test_r18_4_action_lifecycle_strict_evidence_rules():
     assert classify_task_result_status(
         TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "mocked": True})
     ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
-    assert classify_task_result_status(
-        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k"})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
-    assert classify_task_result_status(
-        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k", "persistence_verified": True})
-    ) == ActionLifecycleStatus.VERIFIED
-    # Live system_status WITH fresh observed_at + verified_observation IS VERIFIED
     import time as _time
 
+    _now = _time.time()
+    unv_states = {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}
     assert classify_task_result_status(
-        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": _time.time(), "verified_observation": True})
+        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k"})
+    ) in unv_states
+    assert classify_task_result_status(
+        TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k", "persistence_verified": True, "verified_observation": True, "observed_at": _now})
+    ) == ActionLifecycleStatus.VERIFIED
+    # Live system_status WITH fresh observed_at + verified_observation IS VERIFIED
+    assert classify_task_result_status(
+        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": _now, "verified_observation": True})
     ) == ActionLifecycleStatus.VERIFIED
     # Model-generated proof fields MUST be rejected
     assert classify_task_result_status(
@@ -55,16 +57,16 @@ def test_r18_4_action_lifecycle_strict_evidence_rules():
     # Defect 3: reused_window alone NEVER proves browser navigation or playback
     assert classify_task_result_status(
         TaskResult(ok=True, task="browser_action", message="ok", data={"reused_window": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    ) in unv_states
     assert classify_task_result_status(
         TaskResult(ok=True, task="spotify_control", message="ok", data={"action": "play", "reused_window": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    ) in unv_states
     assert classify_task_result_status(
         TaskResult(ok=True, task="window_control", message="ok", data={"reused_window": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
-    # Real browser navigation proof IS VERIFIED
+    ) in unv_states
+    # Real browser navigation proof WITH fresh trusted observation IS VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="browser_action", message="ok", data={"title_verified": True, "window_verified": True})
+        TaskResult(ok=True, task="browser_action", message="ok", data={"title_verified": True, "window_verified": True, "verified_observation": True, "observed_at": _now})
     ) == ActionLifecycleStatus.VERIFIED
 
 

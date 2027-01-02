@@ -70,31 +70,33 @@ def test_r18_7_confirmed_retry_never_bypasses_in_flight_barrier():
 
 
 def test_r18_7_window_verified_does_not_prove_tab_click_min_or_save():
+    now = time.time()
+    unv_states = {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}
     # Defect 7: mere window_verified=True MUST NOT prove minimize, tab close, click, or file save!
     assert classify_task_result_status(
         TaskResult(ok=True, task="window_control", message="ok", data={"action": "minimize", "window_verified": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    ) in unv_states
     assert classify_task_result_status(
         TaskResult(ok=True, task="hotkey_action", message="ok", data={"hotkey": "close_tab", "window_verified": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    ) in unv_states
     assert classify_task_result_status(
         TaskResult(ok=True, task="uia_action", message="ok", data={"action": "click", "window_verified": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
+    ) in unv_states
     assert classify_task_result_status(
         TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "window_verified": True})
-    ) == ActionLifecycleStatus.PARTIALLY_COMPLETED
-    # Proper task-specific proofs DO verify
+    ) in unv_states
+    # Proper task-specific proofs WITH fresh trusted observation DO verify
     assert classify_task_result_status(
-        TaskResult(ok=True, task="window_control", message="ok", data={"action": "minimize", "state_verified": True})
+        TaskResult(ok=True, task="window_control", message="ok", data={"action": "minimize", "state_verified": True, "verified_observation": True, "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="hotkey_action", message="ok", data={"hotkey": "close_tab", "tab_changed": True})
+        TaskResult(ok=True, task="hotkey_action", message="ok", data={"hotkey": "close_tab", "tab_changed": True, "verified_observation": True, "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="uia_action", message="ok", data={"action": "click", "control_verified": True})
+        TaskResult(ok=True, task="uia_action", message="ok", data={"action": "click", "control_verified": True, "verified_observation": True, "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
     assert classify_task_result_status(
-        TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "file_verified": True})
+        TaskResult(ok=True, task="file_manage", message="ok", data={"action": "create_document", "file_verified": True, "verified_observation": True, "observed_at": now})
     ) == ActionLifecycleStatus.VERIFIED
 
 

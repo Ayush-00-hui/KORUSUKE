@@ -264,13 +264,21 @@ class HybridIntelligenceRouter:
         raw_input = text.strip()
         is_nested = bool(_routine_stack)
         # R18.4: Authoritative per-turn TurnActionTracker bound at ToolRegistry dispatch boundary
-        turn_tracker = TurnActionTracker(turn_id=(turn_context.turn_id if turn_context is not None else "")) if not is_nested else self.tools.get_turn_action_tracker()
+        turn_tracker = (
+            TurnActionTracker(
+                turn_id=(turn_context.turn_id if turn_context is not None else ""),
+                session_id=(turn_context.session_id if turn_context is not None else "owner"),
+                principal_id=(turn_context.principal_id if turn_context is not None else "owner"),
+            )
+            if not is_nested
+            else self.tools.get_turn_action_tracker()
+        )
         eff_cancel = cancel_event or (turn_context.cancel_event if turn_context is not None else None) or threading.Event()
         if not is_nested:
             self.last_escalated = False
             self.last_action_tracker = turn_tracker
             if hasattr(self.tools, "set_turn_action_tracker"):
-                self.tools.set_turn_action_tracker(turn_tracker, eff_cancel)
+                self.tools.set_turn_action_tracker(turn_tracker, eff_cancel, user_intent=raw_input)
             with self._active_cancel_lock:
                 self._active_cancel_ev = eff_cancel
         try:

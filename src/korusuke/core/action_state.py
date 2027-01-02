@@ -1,14 +1,15 @@
-"""Phase R18.2 / R18.4 / R18.7 — Authoritative Action Lifecycle States & Side-Effect Guard.
+"""Phase R18.2 / R18.4 / R18.7 / R19.1 — Authoritative Action Lifecycle, Single-Use Confirmation & Semantic Consistency.
 
-Enforces lifecycle transitions BEFORE dispatch, DURING execution, and AFTER observation:
-  - `planned`: proposed/queued or awaiting confirmation (not yet executed)
-  - `executing`: dispatched and in progress (locks out ALL overlapping calls — even confirmed retries!)
-  - `verified`: independently confirmed by fresh, trusted, task-appropriate postcondition evidence
-                (NEVER inferred from `res.ok`, `reused_window`, mere `window_verified` for tab/click/min/save,
-                 stale timestamps, mocked data, or model-generated claims!)
-  - `partially_completed`: subset succeeded, mocked/simulated, or dispatched without full postcondition proof
-  - `failed`: tool/authorization/precondition rejected, timed out, or raised error
-  - `cancelled`: aborted by user, superseded request, or emergency stop
+Enforces:
+  1. Server-owned single-use `ConfirmationTicket` bound to session, principal, action_id,
+     canonical tool, exact args fingerprint, target, plan version, expiry, and cancellation.
+     `allow_confirmed_retry=True` alone can NEVER replay an executed or in-flight side effect!
+  2. Strict fresh, trusted, finite observation timestamps (`is_fresh_trusted_observation()`
+     now REJECTS missing `observed_at`!) and per-task target-matching postcondition proof.
+  3. Default-closed operation-level side-effect classification covering ALL tools incl. `mcp.*`.
+  4. Atomic action IDs (`_seq += 1` inside `_lock`) and `abort()`/`reconcile()` ledger consistency.
+  5. Intent-to-action semantic consistency guard (`check_intent_action_consistency()`) blocking
+     contradictory proposals (e.g. 'file bhej do' -> `file_manage(delete)`) BEFORE confirmation!
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 import uuid
@@ -30,6 +32,7 @@ class ActionLifecycleStatus(str, Enum):
     PLANNED = "planned"
     EXECUTING = "executing"
     VERIFIED = "verified"
+    DISPATCHED_UNVERIFIED = "dispatched_unverified"
     PARTIALLY_COMPLETED = "partially_completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -57,7 +60,6 @@ _ALWAYS_READ_ONLY_TOOLS = frozenset({
     "vision_inspect",
 })
 
-# Operation-level read-only actions for dual-mode tools (everything else = side-effect!)
 _READ_ONLY_ACTIONS: dict[str, frozenset[str]] = {
     "browser_action": frozenset({"read_page", "verify_dom"}),
     "window_control": frozenset({"list"}),
@@ -69,6 +71,18 @@ _READ_ONLY_ACTIONS: dict[str, frozenset[str]] = {
     "music_control": frozenset({"list"}),
     "uia_action": frozenset({"inspect"}),
 }
+
+_SEND_INTENT_RE = re.compile(r"\b(?:send|share|forward|email|whatsapp|bhej|bhejo|bhejna)\b", re.IGNORECASE)
+_DELETE_INTENT_RE = re.compile(r"\b(?:delete|remove|erase|trash|recycle|wipe|hata|hatao|mita|mitao|डिलीट|हटा|मिटा)\b", re.IGNORECASE)
+_OPEN_INTENT_RE = re.compile(r"\b(?:open|launch|start|switch\s+to|focus|khol|kholo|chalao|खोल|खोलो)\b", re.IGNORECASE)
+_CLOSE_INTENT_RE = re.compile(r"\b(?:close|exit|quit|kill|terminate|minimize|band|बंद)\b", re.IGNORECASE)
+_COPY_INTENT_RE = re.compile(r"\b(?:copy|duplicate|backup|clone)\b", re.IGNORECASE)
+_MOVE_INTENT_RE = re.compile(r"\b(?:move|cut|relocate|transfer|shift)\b", re.IGNORECASE)
+_NEG_VERB_RE = re.compile(
+    r"\b(?:don'?t|do\s+not|never|mat)\s+(?:open|launch|close|delete|remove|send|move|copy|kill|terminate|kholo|band|bhej)\b"
+    r"|\b(?:open|close|delete|remove|send|move|copy|kholo|band|bhej)\s+mat(?:\s+karo|\s+kro|\s+karna|\s+dena)?\b",
+    re.IGNORECASE,
+)
 
 
 def canonicalize_tool_call(tool: str, args: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
@@ -109,7 +123,6 @@ def is_side_effect_action(tool: str, args: dict[str, Any] | None) -> bool:
     if ro_set is not None:
         act = str(canon_args.get("action") or "").strip().lower()
         return act not in ro_set
-    # MCP tools and all unenumerated tools default to side-effecting (safe fail-closed!)
     return True
 
 
@@ -118,10 +131,70 @@ def action_fingerprint(tool: str, args: dict[str, Any] | None) -> str:
     clean_args = {
         k: (v.strip().lower() if isinstance(v, str) and k in {"app", "browser", "action", "hotkey", "key", "element"} else v)
         for k, v in canon_args.items()
-        if k not in {"confirmed", "approved", "bypass_policy", "turn_id"}
+        if k not in {"confirmed", "approved", "bypass_policy", "turn_id", "confirmation_ticket"}
     }
     payload = json.dumps({"tool": canon_tool, "args": clean_args}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _extract_target(args: dict[str, Any] | None) -> str:
+    a = args or {}
+    for k in ("path", "src", "target", "app", "browser", "url", "recipient", "key", "project", "element"):
+        v = str(a.get(k) or "").strip().lower()
+        if v:
+            return f"{k}:{v}"
+    return ""
+
+
+def check_intent_action_consistency(
+    user_text: str,
+    tool: str,
+    args: dict[str, Any] | None,
+    *,
+    source: str = "ai",
+) -> tuple[bool, str]:
+    """Reject contradictory or untrusted tool proposals BEFORE confirmation or execution."""
+    src_low = (source or "").strip().lower()
+    if src_low in {"web_content", "document", "tool_output", "ocr", "untrusted"} and is_side_effect_action(tool, args):
+        return False, f"Blocked side-effecting tool '{tool}' originating from untrusted source '{src_low}'."
+
+    txt = (user_text or "").strip()
+    if not txt or src_low == "system":
+        return True, ""
+
+    canon_tool, canon_args = canonicalize_tool_call(tool, args)
+    act = str(canon_args.get("action") or "").strip().lower()
+    hk = str(canon_args.get("hotkey") or "").strip().lower()
+
+    # Strip quoted spans so quoted examples never authorize destructive ops
+    unquoted = re.sub(r"['\"`][^'\"`]{1,160}['\"`]", " ", txt).strip()
+
+    # 1. Negated command guard
+    if is_side_effect_action(canon_tool, canon_args) and _NEG_VERB_RE.search(unquoted):
+        return False, f"Blocked '{canon_tool}' because user request appears negated."
+
+    # 2. Send vs Delete contradiction ("Woh wala file bhej do usko" -> file_manage(delete))
+    is_delete_op = (
+        (canon_tool == "file_manage" and act in {"delete", "remove", "recycle"})
+        or canon_tool in {"delete_reminder", "forget_memory", "reset_memory"}
+    )
+    if is_delete_op and _SEND_INTENT_RE.search(unquoted) and not _DELETE_INTENT_RE.search(unquoted):
+        return False, "Blocked contradictory delete action: user requested sending/sharing, not deleting."
+
+    # 3. Open vs Close contradiction
+    is_close_op = (
+        (canon_tool == "window_control" and act in {"close", "minimize"})
+        or (canon_tool == "process_manager" and act == "terminate")
+        or (canon_tool == "hotkey_action" and hk == "close_tab")
+    )
+    if is_close_op and _OPEN_INTENT_RE.search(unquoted) and not _CLOSE_INTENT_RE.search(unquoted):
+        return False, "Blocked contradictory close/terminate action: user requested opening/switching, not closing."
+
+    # 4. Copy vs Move contradiction
+    if canon_tool == "file_manage" and act == "move" and _COPY_INTENT_RE.search(unquoted) and not _MOVE_INTENT_RE.search(unquoted):
+        return False, "Blocked contradictory move action: user requested copying, not moving."
+
+    return True, ""
 
 
 def is_fresh_trusted_observation(
@@ -130,7 +203,7 @@ def is_fresh_trusted_observation(
     now: float | None = None,
     max_age_seconds: float = 30.0,
 ) -> bool:
-    """Validate fresh, finite, non-mocked, trusted observation timestamp."""
+    """Strict R19.1 check: REQUIRES finite numeric `observed_at` within window AND `verified_observation is True`."""
     if not isinstance(data, dict):
         return False
     if data.get("simulated") or data.get("mocked") or data.get("untrusted_claim"):
@@ -140,17 +213,25 @@ def is_fresh_trusted_observation(
     if data.get("verified_observation") is not True:
         return False
     obs_ts = data.get("observed_at")
-    if obs_ts is None:
-        return True  # verified_observation=True explicitly set without timestamp field
-    if not isinstance(obs_ts, (int, float)) or isinstance(obs_ts, bool) or not math.isfinite(obs_ts):
+    # R19.1 fix: missing timestamp is NO LONGER accepted!
+    if obs_ts is None or isinstance(obs_ts, bool) or not isinstance(obs_ts, (int, float)) or not math.isfinite(obs_ts):
         return False
     cur = time.time() if now is None else float(now)
-    # Reject stale timestamps (> max_age_seconds old) or implausible future timestamps (> 5s ahead)
     return (cur - float(obs_ts)) <= max(1.0, max_age_seconds) and float(obs_ts) <= (cur + 5.0)
 
 
+def _target_matches(data: dict[str, Any]) -> bool:
+    """If both expected and observed target identifiers exist, ensure they match!"""
+    for ek, ok in (("expected_app", "app"), ("expected_window", "window_title"), ("expected_path", "path")):
+        ev = str(data.get(ek) or "").strip().lower()
+        ov = str(data.get(ok) or "").strip().lower()
+        if ev and ov and ev not in ov and ov not in ev:
+            return False
+    return True
+
+
 def classify_task_result_status(result: TaskResult, *, cancelled: bool = False) -> ActionLifecycleStatus:
-    """Truthfully classify a `TaskResult` using strict per-task postcondition evidence."""
+    """Truthfully classify a `TaskResult` requiring fresh trusted observation & target match."""
     if cancelled:
         return ActionLifecycleStatus.CANCELLED
     st = str(result.status or "").lower()
@@ -163,61 +244,78 @@ def classify_task_result_status(result: TaskResult, *, cancelled: bool = False) 
 
     d = result.data if isinstance(result.data, dict) else {}
 
-    # Rule 1: ANY mocked/simulated/untrusted result is strictly capped below VERIFIED
     if d.get("simulated") or d.get("mocked") or d.get("untrusted_claim"):
         return ActionLifecycleStatus.PARTIALLY_COMPLETED
     if str(d.get("proof_source") or "").strip().lower() in {"model", "llm", "assistant", "untrusted"}:
         return ActionLifecycleStatus.PARTIALLY_COMPLETED
+    if not _target_matches(d):
+        return ActionLifecycleStatus.FAILED
 
+    fresh = is_fresh_trusted_observation(d)
     task_name = str(result.task or "").strip().lower()
 
-    # Rule 2: Window existence ONLY proves launch (`open_discovered_app`/`open_app`), NEVER tab close/click/minimize/save!
     if task_name in {"open_discovered_app", "open_app"}:
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("window_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (d.get("window_verified") is True and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "browser_action":
         if str(d.get("outcome_kind") or "") == "playback_unverified" and not d.get("playback_verified"):
             return ActionLifecycleStatus.PARTIALLY_COMPLETED
         nav_ok = bool(d.get("title_verified") is True or d.get("dom_verified") is True or d.get("postcondition_verified") is True)
-        return ActionLifecycleStatus.VERIFIED if nav_ok else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (nav_ok and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "spotify_control":
         act = str(d.get("action") or "").strip().lower()
         if act in {"play", "resume", "next", "prev", "previous"}:
-            return ActionLifecycleStatus.VERIFIED if bool(d.get("playback_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("playback_verified") is True or d.get("postcondition_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+            return ActionLifecycleStatus.VERIFIED if (d.get("playback_verified") is True and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+        return ActionLifecycleStatus.VERIFIED if (bool(d.get("playback_verified") is True or d.get("postcondition_verified") is True) and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
-    if task_name in {"window_control"}:
+    if task_name == "window_control":
         act = str(d.get("action") or "").strip().lower()
         if act == "list":
-            return ActionLifecycleStatus.VERIFIED if is_fresh_trusted_observation(d) else ActionLifecycleStatus.PARTIALLY_COMPLETED
-        # Mere `window_verified=True` does NOT prove a window was minimized/closed/maximized!
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("state_verified") is True or d.get("postcondition_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+            return ActionLifecycleStatus.VERIFIED if fresh else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (bool(d.get("state_verified") is True or d.get("postcondition_verified") is True) and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "hotkey_action":
-        # Requires explicit observed state change (`tab_changed` / `postcondition_verified`), NEVER `window_verified` alone!
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("tab_changed") is True or d.get("postcondition_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (bool(d.get("tab_changed") is True or d.get("postcondition_verified") is True) and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "uia_action":
         act = str(d.get("action") or "").strip().lower()
         if act == "inspect":
-            return ActionLifecycleStatus.VERIFIED if is_fresh_trusted_observation(d) else ActionLifecycleStatus.PARTIALLY_COMPLETED
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("control_verified") is True or d.get("postcondition_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+            return ActionLifecycleStatus.VERIFIED if fresh else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (bool(d.get("control_verified") is True or d.get("postcondition_verified") is True) and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "file_manage":
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("file_verified") is True or d.get("postcondition_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (bool(d.get("file_verified") is True or d.get("postcondition_verified") is True) and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name in {"save_memory", "forget_memory"}:
-        return ActionLifecycleStatus.VERIFIED if bool(d.get("persistence_verified") is True) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        # Require explicit DB re-read AND fresh trusted observation timestamp!
+        return ActionLifecycleStatus.VERIFIED if (d.get("persistence_verified") is True and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
 
     if task_name == "system_status":
         has_payload = any(k in d for k in ("cpu_percent", "ram", "gpu", "battery", "disk", "uptime", "network", "active_app"))
-        return ActionLifecycleStatus.VERIFIED if (is_fresh_trusted_observation(d) and has_payload) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if (fresh and has_payload) else ActionLifecycleStatus.PARTIALLY_COMPLETED
 
     if task_name in {"date_time", "get_datetime", "tell_time", "tell_date"}:
-        return ActionLifecycleStatus.VERIFIED if is_fresh_trusted_observation(d) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+        return ActionLifecycleStatus.VERIFIED if fresh else ActionLifecycleStatus.PARTIALLY_COMPLETED
 
-    return ActionLifecycleStatus.VERIFIED if bool(d.get("postcondition_verified") is True and is_fresh_trusted_observation(d)) else ActionLifecycleStatus.PARTIALLY_COMPLETED
+    return ActionLifecycleStatus.VERIFIED if (d.get("postcondition_verified") is True and fresh) else ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+
+
+@dataclass
+class ConfirmationTicket:
+    """Server-owned, single-use confirmation bound strictly to session, principal, args, target & plan version."""
+
+    ticket_id: str
+    session_id: str
+    principal_id: str
+    action_id: str
+    canonical_tool: str
+    args_fingerprint: str
+    target: str
+    plan_version: int
+    expires_at: float
+    consumed: bool = False
+    cancelled: bool = False
 
 
 @dataclass
@@ -235,24 +333,116 @@ class TrackedAction:
 
 
 class TurnActionTracker:
-    """Thread-safe per-turn pre-dispatch duplicate guard & enforced lifecycle ledger."""
+    """Thread-safe per-turn pre-dispatch guard with single-use confirmation tickets & reconciliation."""
 
-    def __init__(self, *, turn_id: str = "") -> None:
+    def __init__(self, *, turn_id: str = "", session_id: str = "owner", principal_id: str = "owner", plan_version: int = 1) -> None:
         self.turn_id = turn_id or uuid.uuid4().hex[:8]
+        self.session_id = (session_id or "owner").strip().lower()
+        self.principal_id = (principal_id or "owner").strip().lower()
+        self.plan_version = int(plan_version)
         self._lock = threading.RLock()
         self._seq: int = 0
-        self._seen_fps: set[str] = set()
+        self._seen_fps: set[str] = set()  # VERIFIED / completed side effects — NEVER replayable!
+        self._unreconciled_fps: set[str] = set()  # PARTIAL / DISPATCHED_UNVERIFIED — require reconcile()!
         self._in_flight_fps: set[str] = set()
+        self._tickets: dict[str, ConfirmationTicket] = {}
         self._by_id: dict[str, TrackedAction] = {}
         self.actions: list[TrackedAction] = []
         self.blocked_duplicates: int = 0
+
+    def bump_plan_version(self) -> int:
+        """Invalidate older confirmation tickets whenever the plan changes."""
+        with self._lock:
+            self.plan_version += 1
+            return self.plan_version
+
+    def issue_confirmation_ticket(
+        self,
+        action_id: str,
+        tool: str,
+        args: dict[str, Any] | None,
+        *,
+        ttl_seconds: float = 120.0,
+    ) -> ConfirmationTicket:
+        canon_tool, _ = canonicalize_tool_call(tool, args)
+        fp = action_fingerprint(tool, args)
+        tid = f"cfm_{uuid.uuid4().hex[:12]}"
+        ticket = ConfirmationTicket(
+            ticket_id=tid,
+            session_id=self.session_id,
+            principal_id=self.principal_id,
+            action_id=action_id,
+            canonical_tool=canon_tool,
+            args_fingerprint=fp,
+            target=_extract_target(args),
+            plan_version=self.plan_version,
+            expires_at=time.monotonic() + max(5.0, float(ttl_seconds)),
+        )
+        with self._lock:
+            self._tickets[tid] = ticket
+        return ticket
+
+    def cancel_ticket(self, ticket_id: str) -> bool:
+        with self._lock:
+            t = self._tickets.get(ticket_id)
+            if t is None:
+                return False
+            t.cancelled = True
+            return True
+
+    def _consume_ticket_locked(
+        self,
+        ticket_id: str,
+        canon_tool: str,
+        fp: str,
+        target: str,
+        *,
+        session_id: str,
+        principal_id: str,
+    ) -> tuple[bool, str]:
+        t = self._tickets.get(ticket_id)
+        if t is None:
+            return False, "Unknown confirmation ticket."
+        if t.consumed:
+            return False, "Confirmation ticket already consumed (single-use)."
+        if t.cancelled:
+            return False, "Confirmation ticket was cancelled."
+        if time.monotonic() >= t.expires_at:
+            return False, "Confirmation ticket expired."
+        if t.session_id != (session_id or "").strip().lower() or t.principal_id != (principal_id or "").strip().lower():
+            return False, "Confirmation ticket session/principal mismatch."
+        if t.plan_version != self.plan_version:
+            return False, "Confirmation ticket invalidated by plan version change."
+        if t.canonical_tool != canon_tool or t.args_fingerprint != fp or t.target != target:
+            return False, "Confirmation ticket does not match requested tool/args/target."
+        t.consumed = True
+        return True, ""
+
+    def reconcile_action(self, action_id: str, *, verified_not_executed: bool, reason: str = "") -> bool:
+        """Independently reconcile a partial/unverified action before permitting any retry."""
+        with self._lock:
+            ta = self._by_id.get(action_id)
+            if ta is None or ta.fingerprint not in self._unreconciled_fps:
+                return False
+            if verified_not_executed:
+                self._unreconciled_fps.discard(ta.fingerprint)
+                ta.status = ActionLifecycleStatus.FAILED
+                ta.transitions.append("reconciled_not_executed")
+                ta.message = reason or "Reconciled as not executed."
+                return True
+            self._unreconciled_fps.discard(ta.fingerprint)
+            self._seen_fps.add(ta.fingerprint)
+            ta.status = ActionLifecycleStatus.VERIFIED
+            ta.transitions.append("reconciled_executed")
+            ta.message = reason or "Reconciled as already executed."
+            return True
 
     def is_duplicate(self, tool: str, args: dict[str, Any] | None) -> bool:
         if not is_side_effect_action(tool, args):
             return False
         fp = action_fingerprint(tool, args)
         with self._lock:
-            return fp in self._seen_fps or fp in self._in_flight_fps
+            return fp in self._seen_fps or fp in self._in_flight_fps or fp in self._unreconciled_fps
 
     def begin(
         self,
@@ -261,71 +451,49 @@ class TurnActionTracker:
         *,
         cancel_event: threading.Event | None = None,
         allow_confirmed_retry: bool = False,
+        confirmation_ticket_id: str = "",
+        session_id: str = "",
+        principal_id: str = "",
         source: str = "ai",
     ) -> tuple[bool, str, ActionLifecycleStatus, str]:
-        """Authorize and transition an action `PLANNED -> EXECUTING` before dispatch.
+        """Authorize and transition `PLANNED -> EXECUTING` before dispatch.
 
-        In-flight duplicates are ALWAYS blocked — even when `allow_confirmed_retry=True`!
+        R19.1 hardening:
+          - `allow_confirmed_retry=True` alone is IGNORED for completed, unreconciled, or in-flight actions!
+          - Only a valid, unconsumed, unexpired, matching `confirmation_ticket_id` authorizes a pending confirmation.
         """
         canon_tool, _ = canonicalize_tool_call(tool, args)
         fp = action_fingerprint(tool, args)
+        target = _extract_target(args)
         side_effect = is_side_effect_action(tool, args)
+        eff_sid = session_id or self.session_id
+        eff_pid = principal_id or self.principal_id
 
         with self._lock:
             self._seq += 1
             aid = f"{self.turn_id}:{self._seq}:{fp[:6]}"
 
             if cancel_event is not None and cancel_event.is_set():
-                ta = TrackedAction(
-                    action_id=aid,
-                    tool=tool,
-                    canonical_tool=canon_tool,
-                    args=dict(args or {}),
-                    fingerprint=fp,
-                    status=ActionLifecycleStatus.CANCELLED,
-                    source=source,
-                    transitions=[ActionLifecycleStatus.PLANNED.value, ActionLifecycleStatus.CANCELLED.value],
-                    message="Cancelled before dispatch.",
-                )
-                self._by_id[aid] = ta
-                self.actions.append(ta)
-                return False, aid, ActionLifecycleStatus.CANCELLED, "Action cancelled before dispatch."
+                return self._record_blocked(aid, tool, canon_tool, args, fp, source, "Action cancelled before dispatch.")
 
-            # Defect #2 fix: NEVER bypass an IN-FLIGHT barrier, even for confirmed retries!
+            if confirmation_ticket_id:
+                ok_t, t_err = self._consume_ticket_locked(
+                    confirmation_ticket_id, canon_tool, fp, target, session_id=eff_sid, principal_id=eff_pid
+                )
+                if not ok_t:
+                    return self._record_blocked(aid, tool, canon_tool, args, fp, source, t_err)
+
             if side_effect and fp in self._in_flight_fps:
                 self.blocked_duplicates += 1
-                ta = TrackedAction(
-                    action_id=aid,
-                    tool=tool,
-                    canonical_tool=canon_tool,
-                    args=dict(args or {}),
-                    fingerprint=fp,
-                    status=ActionLifecycleStatus.CANCELLED,
-                    source=source,
-                    transitions=[ActionLifecycleStatus.PLANNED.value, ActionLifecycleStatus.CANCELLED.value],
-                    message=f"Blocked overlapping in-flight call to '{canon_tool}'.",
-                )
-                self._by_id[aid] = ta
-                self.actions.append(ta)
-                return False, aid, ActionLifecycleStatus.CANCELLED, ta.message
+                return self._record_blocked(aid, tool, canon_tool, args, fp, source, f"Blocked overlapping in-flight call to '{canon_tool}'.")
 
-            # Already completed side-effect in this same turn -> block duplicate (unless confirmed retry of a previously PLANNED action)
-            if side_effect and fp in self._seen_fps and not allow_confirmed_retry:
+            if side_effect and fp in self._seen_fps:
                 self.blocked_duplicates += 1
-                ta = TrackedAction(
-                    action_id=aid,
-                    tool=tool,
-                    canonical_tool=canon_tool,
-                    args=dict(args or {}),
-                    fingerprint=fp,
-                    status=ActionLifecycleStatus.CANCELLED,
-                    source=source,
-                    transitions=[ActionLifecycleStatus.PLANNED.value, ActionLifecycleStatus.CANCELLED.value],
-                    message=f"Blocked duplicate non-idempotent call to '{canon_tool}'.",
-                )
-                self._by_id[aid] = ta
-                self.actions.append(ta)
-                return False, aid, ActionLifecycleStatus.CANCELLED, ta.message
+                return self._record_blocked(aid, tool, canon_tool, args, fp, source, f"Blocked replay of already-executed action '{canon_tool}'.")
+
+            if side_effect and fp in self._unreconciled_fps:
+                self.blocked_duplicates += 1
+                return self._record_blocked(aid, tool, canon_tool, args, fp, source, f"Blocked retry of unreconciled partial action '{canon_tool}'. Reconcile state first.")
 
             ta = TrackedAction(
                 action_id=aid,
@@ -343,6 +511,31 @@ class TurnActionTracker:
                 self._in_flight_fps.add(fp)
             return True, aid, ActionLifecycleStatus.EXECUTING, ""
 
+    def _record_blocked(
+        self,
+        aid: str,
+        tool: str,
+        canon_tool: str,
+        args: dict[str, Any] | None,
+        fp: str,
+        source: str,
+        msg: str,
+    ) -> tuple[bool, str, ActionLifecycleStatus, str]:
+        ta = TrackedAction(
+            action_id=aid,
+            tool=tool,
+            canonical_tool=canon_tool,
+            args=dict(args or {}),
+            fingerprint=fp,
+            status=ActionLifecycleStatus.CANCELLED,
+            source=source,
+            transitions=[ActionLifecycleStatus.PLANNED.value, ActionLifecycleStatus.CANCELLED.value],
+            message=msg,
+        )
+        self._by_id[aid] = ta
+        self.actions.append(ta)
+        return False, aid, ActionLifecycleStatus.CANCELLED, msg
+
     def finish(
         self,
         action_id: str,
@@ -350,22 +543,23 @@ class TurnActionTracker:
         *,
         cancelled: bool = False,
     ) -> ActionLifecycleStatus:
-        """Transition `EXECUTING -> VERIFIED | PARTIALLY_COMPLETED | FAILED | CANCELLED | PLANNED`."""
         status = classify_task_result_status(result, cancelled=cancelled)
         with self._lock:
             ta = self._by_id.get(action_id)
             if ta is None:
                 return status
             self._in_flight_fps.discard(ta.fingerprint)
-            if status in {ActionLifecycleStatus.VERIFIED, ActionLifecycleStatus.PARTIALLY_COMPLETED}:
-                self._seen_fps.add(ta.fingerprint)
+            if is_side_effect_action(ta.tool, ta.args):
+                if status == ActionLifecycleStatus.VERIFIED:
+                    self._seen_fps.add(ta.fingerprint)
+                elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}:
+                    self._unreconciled_fps.add(ta.fingerprint)
             ta.status = status
             ta.transitions.append(status.value)
             ta.message = result.message
         return status
 
     def abort(self, action_id: str, reason: str, *, cancelled: bool = False) -> ActionLifecycleStatus:
-        """Ensure action ledgers stay consistent when handlers raise exceptions or time out."""
         final_st = ActionLifecycleStatus.CANCELLED if cancelled else ActionLifecycleStatus.FAILED
         with self._lock:
             ta = self._by_id.get(action_id)
@@ -378,23 +572,29 @@ class TurnActionTracker:
         return final_st
 
     def has_executed_side_effects(self) -> bool:
-        """Used by fast-to-deep escalation to guarantee already-executed actions are NEVER replayed."""
         with self._lock:
             return any(
                 is_side_effect_action(a.tool, a.args)
-                and a.status in {ActionLifecycleStatus.EXECUTING, ActionLifecycleStatus.VERIFIED, ActionLifecycleStatus.PARTIALLY_COMPLETED}
+                and a.status in {
+                    ActionLifecycleStatus.EXECUTING,
+                    ActionLifecycleStatus.VERIFIED,
+                    ActionLifecycleStatus.DISPATCHED_UNVERIFIED,
+                    ActionLifecycleStatus.PARTIALLY_COMPLETED,
+                }
                 for a in self.actions
             )
 
     def record(self, tool: str, args: dict[str, Any] | None, result: TaskResult, *, cancelled: bool = False) -> ActionLifecycleStatus:
-        """Backward-compatible helper recording a completed action outcome."""
         canon_tool, _ = canonicalize_tool_call(tool, args)
         fp = action_fingerprint(tool, args)
         status = classify_task_result_status(result, cancelled=cancelled)
         with self._lock:
             self._seq += 1
-            if status in {ActionLifecycleStatus.VERIFIED, ActionLifecycleStatus.PARTIALLY_COMPLETED}:
-                self._seen_fps.add(fp)
+            if is_side_effect_action(tool, args):
+                if status == ActionLifecycleStatus.VERIFIED:
+                    self._seen_fps.add(fp)
+                elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED}:
+                    self._unreconciled_fps.add(fp)
             aid = f"{self.turn_id}:{self._seq}:{fp[:6]}"
             ta = TrackedAction(
                 action_id=aid,
@@ -423,4 +623,6 @@ class TurnActionTracker:
                 return ActionLifecycleStatus.VERIFIED
             if all(s == ActionLifecycleStatus.FAILED for s in statuses):
                 return ActionLifecycleStatus.FAILED
+            if any(s == ActionLifecycleStatus.DISPATCHED_UNVERIFIED for s in statuses):
+                return ActionLifecycleStatus.DISPATCHED_UNVERIFIED
             return ActionLifecycleStatus.PARTIALLY_COMPLETED

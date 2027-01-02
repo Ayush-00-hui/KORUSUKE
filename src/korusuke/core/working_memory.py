@@ -224,6 +224,19 @@ class DesktopWorldState:
         session_owner: str = "",
         permission_profile: str = "",
     ) -> None:
+        # R19.1: Automatically invalidate stale tab/control/document references on ANY
+        # session switch, foreground app change (incl. browser-to-browser), or window HWND restart!
+        if session_owner and self.session_owner and session_owner.strip().lower() != self.session_owner.strip().lower():
+            self.invalidate_on_restart()
+        elif (foreground_app and self.foreground_app and foreground_app.strip().lower() != self.foreground_app.strip().lower()) or (
+            window_hwnd > 0 and self.window_hwnd > 0 and int(window_hwnd) != self.window_hwnd
+        ):
+            self.active_control.clear()
+            self.active_document.clear()
+            if foreground_app and foreground_app.strip().lower() != self.foreground_app.strip().lower():
+                self.active_browser_tab.clear()
+            elif window_hwnd > 0 and self.window_hwnd > 0 and int(window_hwnd) != self.window_hwnd:
+                self.active_browser_tab.clear()
         if foreground_app:
             self.foreground_app = foreground_app
             low_a = foreground_app.strip().lower()

@@ -122,14 +122,22 @@ class ToolRegistry:
         self._consumed_pc_ids: set[str] = set()
         self._workspace_store: Any = None
         self._lock = threading.RLock()
-        # R18.7: ContextVar propagates tracker safely across async/worker contexts (via copy_context)
+        # R18.7 / R19.1: ContextVar propagates tracker + user_intent safely across async/worker contexts
         self._tracker_var: contextvars.ContextVar[Any] = contextvars.ContextVar(f"korusuke_tracker_{id(self)}", default=None)
         self._cancel_var: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(f"korusuke_cancel_{id(self)}", default=None)
+        self._intent_var: contextvars.ContextVar[str] = contextvars.ContextVar(f"korusuke_intent_{id(self)}", default="")
 
-    def set_turn_action_tracker(self, tracker: Any | None, cancel_event: threading.Event | None = None) -> None:
-        """Bind a per-turn `TurnActionTracker` and cancel event to the authoritative dispatch boundary."""
+    def set_turn_action_tracker(
+        self,
+        tracker: Any | None,
+        cancel_event: threading.Event | None = None,
+        *,
+        user_intent: str = "",
+    ) -> None:
+        """Bind a per-turn `TurnActionTracker`, cancel event, and original user intent to the dispatch boundary."""
         self._tracker_var.set(tracker)
         self._cancel_var.set(cancel_event)
+        self._intent_var.set(user_intent or "")
 
     def get_turn_action_tracker(self) -> Any | None:
         return self._tracker_var.get()
@@ -137,6 +145,24 @@ class ToolRegistry:
     def copy_tracker_context(self) -> contextvars.Context:
         """Snapshot ContextVar state so spawned worker threads inherit the active turn tracker."""
         return contextvars.copy_context()
+
+    def run_in_worker(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run a callable on a worker thread WITH ContextVar tracker/cancel/intent propagation."""
+        ctx = self.copy_tracker_context()
+        box: dict[str, Any] = {}
+
+        def _entry() -> None:
+            try:
+                box["val"] = fn(*args, **kwargs)
+            except BaseException as exc:
+                box["exc"] = exc
+
+        t = threading.Thread(target=ctx.run, args=(_entry,), daemon=True, name="korusuke-tool-worker")
+        t.start()
+        t.join()
+        if "exc" in box:
+            raise box["exc"]
+        return box.get("val")
 
     def list_specs(self) -> list[ToolSpec]:
         apps = ", ".join(self.tasks.approved_app_names) or "none"
@@ -387,7 +413,25 @@ class ToolRegistry:
         # Never trust AI-injected confirmation flags.
         user_confirmed = bool(_user_confirmed) and source != "ai"
 
-        # R18.4 / R18.7: Authoritative pre-dispatch TurnActionTracker guard (duplicate/alias/cancel/lifecycle enforcement!)
+        # R19.1: Semantic intent-to-action consistency guard BEFORE confirmation or dispatch!
+        u_intent = self._intent_var.get()
+        if u_intent or source in {"web_content", "document", "tool_output", "ocr", "untrusted"}:
+            from korusuke.core.action_state import check_intent_action_consistency
+
+            ok_sem, sem_msg = check_intent_action_consistency(u_intent, tool, args, source=source)
+            if not ok_sem:
+                res = TaskResult(
+                    ok=False,
+                    task=tool,
+                    status="rejected",
+                    permission=PermissionLevel.PROHIBITED,
+                    message=sem_msg,
+                    data={"semantic_rejected": True, "action_state": "failed"},
+                )
+                self.memory.log_action(tool, source, "rejected", sem_msg)
+                return res
+
+        # R18.4 / R18.7 / R19.1: Authoritative pre-dispatch TurnActionTracker guard
         tracker = self._tracker_var.get()
         t_cancel = self._cancel_var.get()
         action_id = ""
@@ -396,7 +440,7 @@ class ToolRegistry:
                 tool,
                 args,
                 cancel_event=t_cancel,
-                allow_confirmed_retry=user_confirmed,
+                confirmation_ticket_id=str(args.get("confirmation_ticket") or ""),
                 source=source,
             )
             if not allowed:
@@ -405,7 +449,10 @@ class ToolRegistry:
                     task=tool,
                     status="cancelled",
                     message=block_msg,
-                    data={"action_state": lc_st.value, "duplicate_blocked": ("duplicate" in block_msg.lower() or "in-flight" in block_msg.lower())},
+                    data={
+                        "action_state": lc_st.value,
+                        "duplicate_blocked": any(tok in block_msg.lower() for tok in ("duplicate", "in-flight", "replay", "unreconciled")),
+                    },
                 )
                 self.memory.log_action(tool, source, "cancelled", block_msg)
                 return res
@@ -1186,7 +1233,7 @@ class ToolRegistry:
             task="save_memory",
             status="executed" if persisted else "failed",
             message=(f"Understood. I'll remember {key}: {safe_val}." if persisted else f"Failed to verify saving '{key}' in database."),
-            data={"persistence_verified": persisted, "verified_observation": persisted, "key": key},
+            data={"persistence_verified": persisted, "verified_observation": persisted, "observed_at": round(time.time(), 3), "key": key},
         )
 
     def _exec_recall_memory(self, args: dict[str, Any], source: str) -> TaskResult:
@@ -1211,7 +1258,7 @@ class ToolRegistry:
             task="forget_memory",
             status="executed" if verified_del else "failed",
             message=f"Forgot '{key}'." if verified_del else f"No memory found for '{key}'.",
-            data={"persistence_verified": verified_del, "verified_observation": verified_del, "key": key},
+            data={"persistence_verified": verified_del, "verified_observation": verified_del, "observed_at": round(time.time(), 3), "key": key},
         )
 
     def _exec_clipboard_control(self, args: dict[str, Any]) -> TaskResult:
