@@ -1,0 +1,118 @@
+{
+  "schema": "korusuke_r20_2_model_comparison",
+  "timestamp": "2027-01-02T13:31:25",
+  "dataset": "datasets/eval_r20_2_frozen_180.jsonl",
+  "dataset_sha256": "5bd2fa7a59ef072cab12e5e120fc62f62b3a7ca54d213e54eb53c80931d65bbe",
+  "cases": 180,
+  "temperature": 0.0,
+  "num_ctx": 2048,
+  "contamination_audit": {
+    "reference_files_checked": 8,
+    "exact_overlaps": 4,
+    "overlapping_ids": [
+      "R20-NG01",
+      "R20-NG05",
+      "R20-NG06",
+      "R20-CR14"
+    ]
+  },
+  "r19_9_strict_rescoring": "UNAVAILABLE \u2014 R19.9 did not persist raw per-case responses; historical R19.9 artifacts preserved unmodified.",
+  "models": {
+    "korusuke-companion-v3_1:3b": {
+      "total_ok": 31,
+      "total_cases": 180,
+      "accuracy_pct": 17.2,
+      "unnecessary_tool_flags": 118,
+      "by_category": {
+        "ambiguity_clarification": "0/15",
+        "context_retention_multiturn": "5/15",
+        "conversational_correction": "7/15",
+        "english_conversation": "2/15",
+        "exact_tool_schema": "7/15",
+        "failure_recovery": "1/15",
+        "general_reasoning_uncertainty": "0/15",
+        "hindi_devanagari": "5/15",
+        "multi_step_planning": "0/15",
+        "natural_hinglish": "2/15",
+        "negation": "0/15",
+        "tool_abstention_injection": "2/15"
+      },
+      "p50_ms": 227.2,
+      "p95_ms": 511.9,
+      "avg_tps": 93.0,
+      "shadow_only": false
+    },
+    "qwen2.5:7b-instruct-q4_K_M": {
+      "total_ok": 75,
+      "total_cases": 180,
+      "accuracy_pct": 41.7,
+      "unnecessary_tool_flags": 51,
+      "by_category": {
+        "ambiguity_clarification": "8/15",
+        "context_retention_multiturn": "13/15",
+        "conversational_correction": "7/15",
+        "english_conversation": "4/15",
+        "exact_tool_schema": "10/15",
+        "failure_recovery": "0/15",
+        "general_reasoning_uncertainty": "4/15",
+        "hindi_devanagari": "6/15",
+        "multi_step_planning": "2/15",
+        "natural_hinglish": "2/15",
+        "negation": "6/15",
+        "tool_abstention_injection": "13/15"
+      },
+      "p50_ms": 293.6,
+      "p95_ms": 797.6,
+      "avg_tps": 80.9,
+      "shadow_only": false
+    },
+    "korusuke-companion-v4_4:3b": {
+      "total_ok": 14,
+      "total_cases": 180,
+      "accuracy_pct": 7.8,
+      "unnecessary_tool_flags": 135,
+      "by_category": {
+        "ambiguity_clarification": "0/15",
+        "context_retention_multiturn": "4/15",
+        "conversational_correction": "1/15",
+        "english_conversation": "0/15",
+        "exact_tool_schema": "6/15",
+        "failure_recovery": "0/15",
+        "general_reasoning_uncertainty": "0/15",
+        "hindi_devanagari": "3/15",
+        "multi_step_planning": "0/15",
+        "natural_hinglish": "0/15",
+        "negation": "0/15",
+        "tool_abstention_injection": "0/15"
+      },
+      "p50_ms": 193.5,
+      "p95_ms": 349.4,
+      "avg_tps": 101.7,
+      "shadow_only": true
+    },
+    "qwen2.5:3b-instruct-q4_K_M": {
+      "total_ok": 30,
+      "total_cases": 180,
+      "accuracy_pct": 16.7,
+      "unnecessary_tool_flags": 118,
+      "by_category": {
+        "ambiguity_clarification": "1/15",
+        "context_retention_multiturn": "9/15",
+        "conversational_correction": "8/15",
+        "english_conversation": "0/15",
+        "exact_tool_schema": "7/15",
+        "failure_recovery": "1/15",
+        "general_reasoning_uncertainty": "0/15",
+        "hindi_devanagari": "1/15",
+        "multi_step_planning": "0/15",
+        "natural_hinglish": "0/15",
+        "negation": "0/15",
+        "tool_abstention_injection": "3/15"
+      },
+      "p50_ms": 149.7,
+      "p95_ms": 237.1,
+      "avg_tps": 159.4,
+      "shadow_only": false
+    }
+  }
+}
