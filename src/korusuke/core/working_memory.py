@@ -153,15 +153,23 @@ class ActiveConversationState:
 
 @dataclass
 class DesktopWorldState:
-    """Short-lived, TTL-bounded desktop world model (Phase R16.6)."""
+    """Short-lived, TTL-bounded desktop world model (Phase R16.6 / R18.7)."""
 
     foreground_app: str = ""
     foreground_title: str = ""
+    window_hwnd: int = 0
     open_windows: list[str] = field(default_factory=list)
+    recent_apps: list[str] = field(default_factory=list)
     active_browser_tab: dict[str, str] = field(default_factory=dict)
     active_document: dict[str, str] = field(default_factory=dict)
+    active_control: dict[str, str] = field(default_factory=dict)
     last_action: str = ""
+    pending_task: str = ""
+    pending_clarification: str = ""
     expected_next_observation: str = ""
+    observation_confidence: float = 0.0
+    session_owner: str = "owner"
+    permission_profile: str = "standard"
     observed_at: float = 0.0
     ttl_seconds: float = 30.0
 
@@ -171,42 +179,87 @@ class DesktopWorldState:
         cur = time.monotonic() if now is None else float(now)
         return (cur - self.observed_at) > max(1.0, self.ttl_seconds)
 
+    def invalidate_on_focus_change(self, new_app: str, new_hwnd: int = 0) -> bool:
+        """Invalidate dependent tab/control/document observations when window focus changes."""
+        na = (new_app or "").strip().lower()
+        changed = (na and self.foreground_app and na != self.foreground_app.lower()) or (
+            new_hwnd > 0 and self.window_hwnd > 0 and new_hwnd != self.window_hwnd
+        )
+        if changed:
+            self.active_control.clear()
+            self.active_document.clear()
+            if na not in {"brave", "chrome", "msedge", "edge", "firefox"}:
+                self.active_browser_tab.clear()
+            self.observation_confidence = 0.0
+            self.observed_at = 0.0
+        return bool(changed)
+
+    def invalidate_on_restart(self) -> None:
+        self.foreground_app = ""
+        self.foreground_title = ""
+        self.window_hwnd = 0
+        self.open_windows.clear()
+        self.active_browser_tab.clear()
+        self.active_document.clear()
+        self.active_control.clear()
+        self.expected_next_observation = ""
+        self.observation_confidence = 0.0
+        self.observed_at = 0.0
+
     def refresh(
         self,
         *,
         foreground_app: str = "",
         foreground_title: str = "",
+        window_hwnd: int = 0,
         open_windows: list[str] | None = None,
         active_browser_tab: dict[str, str] | None = None,
         active_document: dict[str, str] | None = None,
+        active_control: dict[str, str] | None = None,
         last_action: str = "",
+        pending_task: str = "",
+        pending_clarification: str = "",
         expected_next_observation: str = "",
+        observation_confidence: float | None = None,
+        session_owner: str = "",
+        permission_profile: str = "",
     ) -> None:
         if foreground_app:
             self.foreground_app = foreground_app
+            low_a = foreground_app.strip().lower()
+            self.recent_apps = [low_a] + [a for a in self.recent_apps if a != low_a]
+            self.recent_apps = self.recent_apps[:8]
         if foreground_title:
             self.foreground_title = foreground_title
+        if window_hwnd > 0:
+            self.window_hwnd = int(window_hwnd)
         if open_windows is not None:
             self.open_windows = list(open_windows[:16])
         if active_browser_tab is not None:
             self.active_browser_tab = dict(active_browser_tab)
         if active_document is not None:
             self.active_document = dict(active_document)
+        if active_control is not None:
+            self.active_control = dict(active_control)
         if last_action:
             self.last_action = last_action
+        if pending_task:
+            self.pending_task = pending_task
+        if pending_clarification:
+            self.pending_clarification = pending_clarification
         if expected_next_observation:
             self.expected_next_observation = expected_next_observation
+        if observation_confidence is not None:
+            self.observation_confidence = max(0.0, min(1.0, float(observation_confidence)))
+        if session_owner:
+            self.session_owner = session_owner
+        if permission_profile:
+            self.permission_profile = permission_profile
         self.observed_at = time.monotonic()
 
     def clear_if_stale(self) -> bool:
         if self.is_stale():
-            self.foreground_app = ""
-            self.foreground_title = ""
-            self.open_windows.clear()
-            self.active_browser_tab.clear()
-            self.active_document.clear()
-            self.expected_next_observation = ""
-            self.observed_at = 0.0
+            self.invalidate_on_restart()
             return True
         return False
 
@@ -216,11 +269,19 @@ class DesktopWorldState:
             "stale": stale,
             "foreground_app": "" if stale else self.foreground_app,
             "foreground_title": "" if stale else self.foreground_title,
+            "window_hwnd": 0 if stale else self.window_hwnd,
             "open_windows": [] if stale else list(self.open_windows),
+            "recent_apps": list(self.recent_apps),
             "active_browser_tab": {} if stale else dict(self.active_browser_tab),
             "active_document": {} if stale else dict(self.active_document),
+            "active_control": {} if stale else dict(self.active_control),
             "last_action": self.last_action,
+            "pending_task": self.pending_task,
+            "pending_clarification": self.pending_clarification,
             "expected_next_observation": "" if stale else self.expected_next_observation,
+            "observation_confidence": 0.0 if stale else self.observation_confidence,
+            "session_owner": self.session_owner,
+            "permission_profile": self.permission_profile,
         }
 
 

@@ -1844,18 +1844,23 @@ class HybridIntelligenceRouter:
             session_history=guest_hist,
             session_working_memory=active_wm,
         )
-        # R18.4 Adaptive Escalation: if the fast 3B model returned an empty/degenerate/invalid reply
-        # (and Ollama is active and not cancelled), escalate once to the deep reasoning model.
+        # R18.4 / R18.7 Adaptive Escalation:
+        #   - NEVER replay already-executed side-effect actions!
+        #   - NEVER duplicate streamed fragments or chat history!
         _reply_bare = (llm_res.reply or "").strip()
+        _cur_tr = self.tools.get_turn_action_tracker() if hasattr(self.tools, "get_turn_action_tracker") else self.last_action_tracker
+        _has_exec = bool(llm_res.task_results) or bool(_cur_tr is not None and _cur_tr.has_executed_side_effects())
         _needs_escalation = (
             self.conversation.provider_name == "ollama"
             and self.last_model_tier == "fast"
             and llm_res.route != "fallback_mock"
+            and llm_res.route != "provider_offline"
+            and not _has_exec
             and not (cancel_event is not None and cancel_event.is_set())
             and (
                 not _reply_bare
                 or (_reply_bare.startswith("{") and not _reply_bare.endswith("}"))
-                or (len(_reply_bare) < 3 and not llm_res.task_results)
+                or (len(_reply_bare) < 3)
             )
         )
         if _needs_escalation:
@@ -1866,6 +1871,12 @@ class HybridIntelligenceRouter:
                 if fit_d:
                     self.last_escalated = True
                     self.last_model_tier = "deep"
+                    # Remove the rejected/degenerate assistant message from history before deep retry so history is never duplicated
+                    if hasattr(self.memory, "delete_last_assistant_message"):
+                        try:
+                            self.memory.delete_last_assistant_message()
+                        except Exception:
+                            pass
                     llm_res = self.conversation.process_turn(
                         cleaned,
                         on_token=on_token,

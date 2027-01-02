@@ -205,7 +205,10 @@ _STT_TERM_CORRECTIONS: tuple[tuple[str, str], ...] = (
     (r"\b(?:see\s+u\s+d\s+a|koo\s*da)\b", "CUDA"),
 )
 _CONSEQUENTIAL_STT_RE = __import__("re").compile(
-    r"\b(?:delete|remove|erase|wipe|format|shutdown|shut\s+down|restart|reboot|kill|terminate|send|email|mail|message|hata|bhej|band\s+kar)\b",
+    r"(?:"
+    r"\b(?:delete|remove|erase|wipe|format|shutdown|shut\s+down|restart|reboot|kill|terminate|send|email|mail|message|transfer|pay|buy|purchase|overwrite|uninstall|reset|disable|revoke|hata|hatao|mita|mitao|bhej|bhejo|band\s+kar|saaf\s+kar|khatam\s+kar|paise|bhugtan|chalu\s+mat)\b"
+    r"|(?:हटा(?:ओ|ना|\s+दो)?|मिटा(?:ओ|ना|\s+दो)?|बंद\s+कर(?:ो|\s+दो)?|भेज(?:ो|\s+दो)?|ईमेल|मैसेज|डिलीट|रीस्टार्ट|शटडाउन|फ़ॉर्मेट|खत्म\s+कर(?:ो|\s+दो)?|साफ़\s+कर(?:ो|\s+दो)?|पैसे|ट्रांसफ़र|अनइंस्टॉल|रीसेट|डिसेबल)"
+    r")",
     __import__("re").IGNORECASE,
 )
 
@@ -227,9 +230,13 @@ def needs_clarification_for_consequential(
     confidence: float,
     *,
     min_confidence: float = 0.55,
+    is_consequential: bool | None = None,
 ) -> tuple[bool, str]:
-    """Require clarification instead of guessing when low-confidence STT proposes a consequential action."""
-    if not text or not _CONSEQUENTIAL_STT_RE.search(text):
+    """Require clarification across EN, Roman Hinglish & Devanagari Hindi when speech confidence is low."""
+    if not text:
+        return False, ""
+    conseq = bool(is_consequential) if is_consequential is not None else bool(_CONSEQUENTIAL_STT_RE.search(text))
+    if not conseq:
         return False, ""
     if float(confidence) < float(min_confidence):
         return (

@@ -219,6 +219,23 @@ def polish_companion_reply(
     if not txt or "```" in txt:
         return txt
 
+    # 0. R18.7 Defect #11: Never display or speak raw/truncated JSON envelopes!
+    if txt.startswith("{") and ('"reply"' in txt or '"tool_calls"' in txt):
+        try:
+            import json as _json
+
+            obj = _json.loads(txt)
+            if isinstance(obj, dict) and isinstance(obj.get("reply"), str) and obj["reply"].strip():
+                txt = obj["reply"].strip()
+            else:
+                return ""
+        except Exception:
+            m_rep = _re.search(r'"reply"\s*:\s*"((?:\\.|[^"\\])*)"', txt)
+            if m_rep:
+                txt = m_rep.group(1).replace('\\"', '"').strip()
+            else:
+                return ""
+
     # 1. Strip trailing customer-support cliché sentences (never wipe the whole reply!)
     _cliche_tail = _re.compile(
         r"\s*(?:How\s+(?:can|may)\s+I\s+(?:assist|help)\s+you(?:\s+today)?\??|"

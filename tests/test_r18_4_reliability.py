@@ -42,9 +42,11 @@ def test_r18_4_action_lifecycle_strict_evidence_rules():
     assert classify_task_result_status(
         TaskResult(ok=True, task="save_memory", message="ok", data={"key": "k", "persistence_verified": True})
     ) == ActionLifecycleStatus.VERIFIED
-    # Live system_status WITH observed_at / verified_observation IS VERIFIED
+    # Live system_status WITH fresh observed_at + verified_observation IS VERIFIED
+    import time as _time
+
     assert classify_task_result_status(
-        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": 1.0, "verified_observation": True})
+        TaskResult(ok=True, task="system_status", message="ok", data={"ram": {"percent": 50}, "observed_at": _time.time(), "verified_observation": True})
     ) == ActionLifecycleStatus.VERIFIED
     # Model-generated proof fields MUST be rejected
     assert classify_task_result_status(

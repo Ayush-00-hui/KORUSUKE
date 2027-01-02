@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -121,15 +122,21 @@ class ToolRegistry:
         self._consumed_pc_ids: set[str] = set()
         self._workspace_store: Any = None
         self._lock = threading.RLock()
-        self._turn_tls = threading.local()
+        # R18.7: ContextVar propagates tracker safely across async/worker contexts (via copy_context)
+        self._tracker_var: contextvars.ContextVar[Any] = contextvars.ContextVar(f"korusuke_tracker_{id(self)}", default=None)
+        self._cancel_var: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(f"korusuke_cancel_{id(self)}", default=None)
 
     def set_turn_action_tracker(self, tracker: Any | None, cancel_event: threading.Event | None = None) -> None:
         """Bind a per-turn `TurnActionTracker` and cancel event to the authoritative dispatch boundary."""
-        self._turn_tls.tracker = tracker
-        self._turn_tls.cancel_event = cancel_event
+        self._tracker_var.set(tracker)
+        self._cancel_var.set(cancel_event)
 
     def get_turn_action_tracker(self) -> Any | None:
-        return getattr(self._turn_tls, "tracker", None)
+        return self._tracker_var.get()
+
+    def copy_tracker_context(self) -> contextvars.Context:
+        """Snapshot ContextVar state so spawned worker threads inherit the active turn tracker."""
+        return contextvars.copy_context()
 
     def list_specs(self) -> list[ToolSpec]:
         apps = ", ".join(self.tasks.approved_app_names) or "none"
@@ -380,9 +387,9 @@ class ToolRegistry:
         # Never trust AI-injected confirmation flags.
         user_confirmed = bool(_user_confirmed) and source != "ai"
 
-        # R18.4: Authoritative pre-dispatch TurnActionTracker guard (duplicate/alias/cancel/lifecycle enforcement!)
-        tracker = getattr(self._turn_tls, "tracker", None)
-        t_cancel = getattr(self._turn_tls, "cancel_event", None)
+        # R18.4 / R18.7: Authoritative pre-dispatch TurnActionTracker guard (duplicate/alias/cancel/lifecycle enforcement!)
+        tracker = self._tracker_var.get()
+        t_cancel = self._cancel_var.get()
         action_id = ""
         if tracker is not None:
             allowed, action_id, lc_st, block_msg = tracker.begin(
@@ -390,6 +397,7 @@ class ToolRegistry:
                 args,
                 cancel_event=t_cancel,
                 allow_confirmed_retry=user_confirmed,
+                source=source,
             )
             if not allowed:
                 res = TaskResult(
@@ -397,7 +405,7 @@ class ToolRegistry:
                     task=tool,
                     status="cancelled",
                     message=block_msg,
-                    data={"action_state": lc_st.value, "duplicate_blocked": "duplicate" in block_msg.lower()},
+                    data={"action_state": lc_st.value, "duplicate_blocked": ("duplicate" in block_msg.lower() or "in-flight" in block_msg.lower())},
                 )
                 self.memory.log_action(tool, source, "cancelled", block_msg)
                 return res
@@ -410,6 +418,10 @@ class ToolRegistry:
                 if isinstance(result.data, dict):
                     result.data["action_state"] = final_st.value
             return result
+
+        def _abort_exec(err_msg: str) -> None:
+            if tracker is not None and action_id and hasattr(tracker, "abort"):
+                tracker.abort(action_id, err_msg, cancelled=bool(t_cancel is not None and t_cancel.is_set()))
 
         task_name_map = {t.value: t for t in TaskName}
         if tool in task_name_map:
@@ -490,7 +502,10 @@ class ToolRegistry:
             res = handler(args, source, user_confirmed)
         except Exception as exc:
             logger.exception("Tool '%s' failed", tool)
-            res = TaskResult(ok=False, task=tool, status="failed", message=f"Tool '{tool}' failed: {exc}")
+            _abort_exec(f"Tool '{tool}' failed: {exc}")
+            res = TaskResult(ok=False, task=tool, status="failed", message=f"Tool '{tool}' failed: {exc}", data={"action_state": "failed"})
+            self.memory.log_action(tool, source, res.status, res.message)
+            return res
         res = _finalize_exec(res)
         self.memory.log_action(tool, source, res.status, res.message)
         return res
