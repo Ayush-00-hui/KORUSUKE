@@ -244,9 +244,9 @@ class OfflineIntentEngine:
         raw = text.strip()
         if not raw:
             return None
-        from korusuke.core.mode_selector import is_informational_question
+        from korusuke.core.mode_selector import _NEGATED_CMD_RE, is_informational_question
 
-        if is_informational_question(raw):
+        if is_informational_question(raw) or _NEGATED_CMD_RE.search(raw):
             return None
         cleaned, was_normalized = normalize_hinglish(raw)
         conf_base = 0.86 if was_normalized else 0.94

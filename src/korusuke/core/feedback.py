@@ -214,7 +214,8 @@ class FeedbackManager:
             )
 
         # 2.6 R18.8: Workflow candidate flagged by owner ("Ye wala workflow yaad rakhna.")
-        if _WORKFLOW_SAVE_HINT_RE.search(cleaned):
+        #     Leave explicit "save this workflow as <name>" to ProceduralSkillStore!
+        if _WORKFLOW_SAVE_HINT_RE.search(cleaned) and not re.search(r"\b(?:as|naam\s+se)\s+\S", cleaned, re.IGNORECASE):
             self.memory.record_feedback_sample(
                 user_request=last_user_request or cleaned,
                 model_response=last_model_response,
