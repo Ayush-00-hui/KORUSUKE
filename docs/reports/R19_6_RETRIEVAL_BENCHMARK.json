@@ -1,0 +1,16 @@
+{
+  "schema": "korusuke_r19_6_retrieval_benchmark",
+  "timestamp": "2027-01-02T12:25:27",
+  "memory_manager_non_blocking_120": {
+    "p50_ms": 4.0,
+    "p95_ms": 4.6,
+    "max_ms": 5.5,
+    "cold_worker_spawned": false
+  },
+  "experience_fts_integrity": {
+    "fts_enabled": true,
+    "main_count": 0,
+    "fts_count": 0,
+    "in_sync": true
+  }
+}

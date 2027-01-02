@@ -1,0 +1,62 @@
+{
+  "schema": "korusuke_r19_6_matched_performance_results",
+  "timestamp": "2027-01-02T12:26:36",
+  "before_r19_3": {
+    "errors": 0,
+    "det_p50_ms": 2.0,
+    "det_p95_ms": 82.4,
+    "warm_chat_p50_ms": 1718.8,
+    "warm_chat_p95_ms": 18217.8,
+    "max_memory_retrieve_ms": 9597.62,
+    "max_child_rss_mb": 895.1,
+    "gpu_start": {
+      "vram_used_mib": 5516.0,
+      "vram_free_mib": 2375.0,
+      "gpu_temp_c": 55.31,
+      "gpu_util_pct": 7.0
+    },
+    "gpu_end": {
+      "vram_used_mib": 6912.0,
+      "vram_free_mib": 979.0,
+      "gpu_temp_c": 66.31,
+      "gpu_util_pct": 97.0
+    }
+  },
+  "after_r19_6": {
+    "errors": 0,
+    "det_p50_ms": 1.9,
+    "det_p95_ms": 82.6,
+    "warm_chat_p50_ms": 1794.1,
+    "warm_chat_p95_ms": 12370.0,
+    "deep_ms": [
+      6334.7
+    ],
+    "memory_retrieve_p50_ms": 0.1,
+    "memory_retrieve_p95_ms": 1.1,
+    "max_memory_retrieve_ms": 1.14,
+    "max_child_rss_mb": 693.7,
+    "cancel_ms": 0.11,
+    "rss_start_init_end_mb": [
+      87.8,
+      100.5,
+      581.1
+    ],
+    "threads_start_init_end": [
+      4,
+      6,
+      1
+    ],
+    "gpu_start": {
+      "vram_used_mib": 6628.0,
+      "vram_free_mib": 1263.0,
+      "gpu_temp_c": 54.59,
+      "gpu_util_pct": 0.0
+    },
+    "gpu_end": {
+      "vram_used_mib": 6631.0,
+      "vram_free_mib": 1260.0,
+      "gpu_temp_c": 73.47,
+      "gpu_util_pct": 97.0
+    }
+  }
+}

@@ -201,6 +201,11 @@ class SemanticEmbedder:
     def is_neural(self) -> bool:
         return self._neural_available and self._backend_name.startswith("sentence_transformers:")
 
+    def is_worker_warm(self) -> bool:
+        """Return True ONLY when a persistent neural worker subprocess is already alive & ready (zero spawn stall!)."""
+        with self._lock:
+            return bool(self._neural_available and self._worker_proc is not None and self._worker_proc.poll() is None)
+
     def health_status(self) -> dict[str, Any]:
         """Return structured runtime diagnostics without triggering unstable imports."""
         return {
@@ -220,7 +225,11 @@ class SemanticEmbedder:
             if self._init_attempted:
                 return
             self._init_attempted = True
-            if not self._allow_neural or os.getenv("KORUSUKE_DISABLE_NEURAL_EMBEDDINGS") == "1":
+            allow = self._allow_neural
+            model_name = self.model_name
+            local_only = self._local_files_only
+            timeout_s = self._worker_timeout_s
+            if not allow or os.getenv("KORUSUKE_DISABLE_NEURAL_EMBEDDINGS") == "1":
                 self._worker_status = "disabled_by_config"
                 self._backend_name = "hash_ngram"
                 return
@@ -228,15 +237,19 @@ class SemanticEmbedder:
                 self._worker_status = "package_not_installed"
                 self._backend_name = "hash_ngram"
                 return
-            ok, reason = probe_neural_worker(
-                self.model_name,
-                local_files_only=self._local_files_only,
-                timeout_s=self._worker_timeout_s,
-            )
+            self._worker_status = "probing"
+        # R19.6 fix: NEVER hold self._lock across the multi-second subprocess probe!
+        # Doing so blocked is_worker_warm() and encode() cache lookups on live user turns for 8–12 s.
+        ok, reason = probe_neural_worker(
+            model_name,
+            local_files_only=local_only,
+            timeout_s=timeout_s,
+        )
+        with self._lock:
             if ok:
                 self._neural_available = True
                 self._worker_status = "healthy"
-                self._backend_name = f"sentence_transformers:{self.model_name}"
+                self._backend_name = f"sentence_transformers:{model_name}"
                 self._last_error = ""
                 logger.info("Isolated neural embedding worker healthy: %s", self._backend_name)
             else:

@@ -449,7 +449,57 @@ html, body {
   font-family: 'Consolas', monospace;
   font-size: 10px;
   color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
+
+.msg-fb-row {
+  display: inline-flex;
+  gap: 4px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.msg-card:hover .msg-fb-row { opacity: 1; }
+
+.fb-mini {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--muted);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.fb-mini:hover { color: var(--amber); border-color: rgba(246, 195, 122, 0.45); }
+
+.set-box-wide { grid-column: 1 / -1; }
+.exp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.exp-head h3 { margin-bottom: 0; }
+.exp-review-list {
+  font-size: 11px;
+  color: #a3a7b0;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.exp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.exp-row-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exp-row-actions { display: inline-flex; gap: 4px; flex-shrink: 0; }
 
 .confirm-bar {
   margin-top: 8px;

@@ -39,20 +39,29 @@ def redact_sensitive_text(text: str, *, max_len: int = 400) -> str:
     return cleaned[:max_len]
 
 
-def _redact_obj(obj: Any) -> Any:
+_SENSITIVE_FIELD_KEYS = (
+    "password", "passwd", "pwd", "pin", "passcode", "token", "secret",
+    "api_key", "apikey", "otp", "auth_code", "authorization", "cookie",
+    "session_token", "private_key", "clipboard", "card", "cvv",
+)
+
+
+def _redact_obj(obj: Any, *, _depth: int = 0) -> Any:
+    if _depth > 4:
+        return "[TRUNCATED_DEPTH]"
     if isinstance(obj, str):
         return redact_sensitive_text(obj, max_len=300)
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
         for k, v in list(obj.items())[:24]:
-            kl = str(k).lower()
-            if any(tok in kl for tok in ("password", "passwd", "token", "secret", "api_key", "otp", "clipboard")):
+            kl = str(k).strip().lower()
+            if any(tok == kl or tok in kl for tok in _SENSITIVE_FIELD_KEYS):
                 out[str(k)] = "[REDACTED]"
             else:
-                out[str(k)] = _redact_obj(v)
+                out[str(k)] = _redact_obj(v, _depth=_depth + 1)
         return out
     if isinstance(obj, list):
-        return [_redact_obj(x) for x in obj[:16]]
+        return [_redact_obj(x, _depth=_depth + 1) for x in obj[:16]]
     return obj
 
 
@@ -167,6 +176,9 @@ class ExperienceStore:
             )
             try:
                 self.memory._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS experience_meta (meta_key TEXT PRIMARY KEY, meta_val TEXT NOT NULL)"
+                )
+                self.memory._conn.execute(
                     """
                     CREATE VIRTUAL TABLE IF NOT EXISTS experience_fts USING fts5(
                         experience_id UNINDEXED,
@@ -176,9 +188,42 @@ class ExperienceStore:
                     """
                 )
                 self._fts_enabled = True
+                # R19.6 transactional FTS5 backfill: index any pre-existing R18.8 rows missing from experience_fts!
+                missing = self.memory._conn.execute(
+                    """
+                    SELECT e.experience_id, e.session_owner, e.user_intent, e.user_correction, e.feedback_label
+                    FROM experience_records e
+                    LEFT JOIN experience_fts f ON f.experience_id = e.experience_id
+                    WHERE f.experience_id IS NULL
+                    """
+                ).fetchall()
+                if missing:
+                    self.memory._conn.executemany(
+                        "INSERT INTO experience_fts(experience_id, session_owner, search_text) VALUES (?, ?, ?)",
+                        [
+                            (
+                                str(r["experience_id"]),
+                                str(r["session_owner"]),
+                                f"{r['user_intent']} {r['user_correction']} {r['feedback_label']}".strip(),
+                            )
+                            for r in missing
+                        ],
+                    )
+                self.memory._conn.execute(
+                    "INSERT OR REPLACE INTO experience_meta(meta_key, meta_val) VALUES ('fts_schema_version', '2')"
+                )
             except Exception:
                 self._fts_enabled = False
             self.memory._conn.commit()
+
+    def verify_fts_integrity(self) -> dict[str, Any]:
+        """Confirm `experience_records` and `experience_fts` stay 1:1 in sync."""
+        if not self._fts_enabled:
+            return {"fts_enabled": False, "in_sync": True}
+        with self.memory._lock:
+            n_main = int(self.memory._conn.execute("SELECT COUNT(*) FROM experience_records").fetchone()[0])
+            n_fts = int(self.memory._conn.execute("SELECT COUNT(*) FROM experience_fts").fetchone()[0])
+        return {"fts_enabled": True, "main_count": n_main, "fts_count": n_fts, "in_sync": n_main == n_fts}
 
     def record_experience(
         self,

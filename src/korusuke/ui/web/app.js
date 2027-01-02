@@ -658,6 +658,92 @@ let ws = null;
 const cmdHistory = [];
 let cmdHistIdx = 0;
 
+function _ownerHeaders() {
+  const h = { 'Content-Type': 'application/json' };
+  const tok = (window.__korusukeOwnerToken || sessionStorage.getItem('korusuke_owner_token') || '').trim();
+  if (tok) h['X-Korusuke-Owner-Token'] = tok;
+  return h;
+}
+
+async function submitFeedback(category, replySnippet) {
+  const detail = window.prompt(`Report ${category.replace('_', ' ')} (optional note):`, '');
+  if (detail === null) return;
+  try {
+    const r = await fetch('/api/feedback', {
+      method: 'POST',
+      headers: _ownerHeaders(),
+      body: JSON.stringify({ category, detail: detail || replySnippet.slice(0, 120), user_intent: replySnippet.slice(0, 80) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (settingsOutput) {
+      settingsOutput.textContent = r.ok ? `Feedback logged (${category}): ${d.experience_id || 'ok'}` : `Feedback blocked: ${d.error || r.status}`;
+    }
+  } catch (err) {
+    if (settingsOutput) settingsOutput.textContent = `Feedback failed: ${err}`;
+  }
+}
+
+async function loadExperiences() {
+  const box = document.getElementById('exp-review-list');
+  if (!box) return;
+  box.textContent = 'Loading...';
+  try {
+    const r = await fetch('/api/experiences', { headers: _ownerHeaders() });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.textContent = d.error || `Access denied (${r.status}).`;
+      return;
+    }
+    const items = d.experiences || [];
+    if (items.length === 0) {
+      box.textContent = 'No recorded experiences yet.';
+      return;
+    }
+    box.innerHTML = '';
+    for (const it of items.slice(0, 25)) {
+      const row = document.createElement('div');
+      row.className = 'exp-row';
+      const txt = document.createElement('span');
+      txt.className = 'exp-row-text';
+      const tag = it.approved ? '[OK]' : '[pending]';
+      const label = it.feedback_label || it.verified_outcome || 'obs';
+      txt.textContent = `${tag} (${label}) ${it.user_intent || it.user_correction || it.experience_id}`;
+      const acts = document.createElement('div');
+      acts.className = 'exp-row-actions';
+      const bAp = document.createElement('button');
+      bAp.className = 'fb-mini';
+      bAp.textContent = it.approved ? 'Unapprove' : 'Approve';
+      bAp.onclick = async () => {
+        const res = await fetch(`/api/experiences/${encodeURIComponent(it.experience_id)}/approve`, {
+          method: 'POST',
+          headers: _ownerHeaders(),
+          body: JSON.stringify({ approved: !it.approved }),
+        });
+        if (!res.ok && settingsOutput) {
+          const ed = await res.json().catch(() => ({}));
+          settingsOutput.textContent = `Approve failed: ${ed.error || res.status}`;
+        }
+        loadExperiences();
+      };
+      const bDel = document.createElement('button');
+      bDel.className = 'fb-mini';
+      bDel.textContent = 'Delete';
+      bDel.onclick = async () => {
+        await fetch(`/api/experiences/${encodeURIComponent(it.experience_id)}`, {
+          method: 'DELETE',
+          headers: _ownerHeaders(),
+        });
+        loadExperiences();
+      };
+      acts.append(bAp, bDel);
+      row.append(txt, acts);
+      box.appendChild(row);
+    }
+  } catch (err) {
+    box.textContent = `Error: ${err}`;
+  }
+}
+
 function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0) {
   const card = document.createElement('div');
   card.className = `msg-card ${role === 'user' ? 'user' : 'assistant'}`;
@@ -668,8 +754,21 @@ function addMessage(role, text, pendingConf = [], route = '', latencyMs = 0) {
   if (role !== 'user' && (route || latencyMs > 0)) {
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
+    const info = document.createElement('span');
     const latPart = latencyMs > 0 ? ` · ${Math.round(latencyMs)}ms` : '';
-    meta.textContent = `${route || 'assistant'}${latPart}`;
+    info.textContent = `${route || 'assistant'}${latPart}`;
+    const fb = document.createElement('span');
+    fb.className = 'msg-fb-row';
+    for (const [lbl, cat] of [['Wrong', 'wrong_answer'], ['Action', 'wrong_action'], ['Mem', 'incorrect_memory']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fb-mini';
+      btn.textContent = lbl;
+      btn.title = `Report ${cat.replace('_', ' ')}`;
+      btn.onclick = () => submitFeedback(cat, text);
+      fb.appendChild(btn);
+    }
+    meta.append(info, fb);
     card.appendChild(meta);
   }
 
@@ -863,7 +962,12 @@ document.getElementById('btn-fullscreen-stage').addEventListener('click', () => 
   document.getElementById('app').classList.toggle('stage-fullscreen');
   setTimeout(resizeStage, 50);
 });
-document.getElementById('btn-settings').addEventListener('click', () => settingsModal.classList.toggle('hidden'));
+document.getElementById('btn-settings').addEventListener('click', () => {
+  settingsModal.classList.toggle('hidden');
+  if (!settingsModal.classList.contains('hidden')) loadExperiences();
+});
+const btnRefreshExp = document.getElementById('btn-refresh-exp');
+if (btnRefreshExp) btnRefreshExp.addEventListener('click', loadExperiences);
 document.getElementById('btn-close-settings').addEventListener('click', () => settingsModal.classList.add('hidden'));
 document.getElementById('btn-clear-chat').addEventListener('click', () => { chatEl.innerHTML = ''; });
 btnPtt.addEventListener('click', () => sendWs({ type: 'ptt' }));

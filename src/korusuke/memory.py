@@ -8,6 +8,7 @@ import math
 import re
 import sqlite3
 import threading
+import time
 import unicodedata
 import uuid
 from collections import Counter
@@ -1175,16 +1176,27 @@ class MemoryManager:
         fts_map = self._fts_hits(query, limit=max(12, limit * 3))
         scored: list[tuple[float, str]] = []
 
-        # 1. Categorized verified long_term_memories (hybrid BM25 + semantic embeddings + RRF)
+        # 1. Categorized verified long_term_memories (Layer 1-2 instant FTS5/BM25; Layer 4 neural ONLY when worker already warm!)
+        _t_ret0 = time.perf_counter()
         ltm_items = self.list_memories(verified_only=not include_unverified)
         sem_scores: dict[str, float] = {}
         if self._embedder is not None and query.strip() and ltm_items:
             try:
                 from korusuke.core.embeddings import cosine_similarity, vector_tag, unpack_vector
 
-                # Only use semantic vectors synchronously when worker is ALREADY healthy (never block!).
                 hs = self._embedder.health_status() if hasattr(self._embedder, "health_status") else {}
-                if hs.get("worker_status") == "healthy" or hs.get("fallback_active"):
+                worker_warm = bool(self._embedder.is_worker_warm()) if hasattr(self._embedder, "is_worker_warm") else False
+                low_mem = False
+                if worker_warm:
+                    try:
+                        import psutil
+
+                        low_mem = psutil.virtual_memory().available < (2.0 * 1024**3)
+                    except Exception:
+                        low_mem = False
+                # R19.6 fix: NEVER spawn a cold 895 MB neural worker subprocess synchronously inside ordinary chat!
+                # Fast pure-Python hash_ngram fallback OR already-warm worker only (with >= 2 GB free RAM)!
+                if (hs.get("fallback_active") or (worker_warm and not low_mem)) and ((time.perf_counter() - _t_ret0) * 1000.0 < 80.0):
                     q_vec = self._embedder.encode_one(query)
                     if q_vec:
                         b_tag = vector_tag(str(self._embedder.backend_name), len(q_vec))

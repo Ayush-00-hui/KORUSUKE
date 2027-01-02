@@ -283,6 +283,15 @@ class ConversationEngine:
             if (eff_wm is not None and not isolate_memory)
             else ""
         )
+        # R19.6: Bounded integration of approved ExperienceStore lessons into normal conversation context!
+        exp_store = getattr(self, "experience_store", None)
+        if exp_store is not None and not isolate_memory:
+            try:
+                exp_ctx = exp_store.format_experiences_for_prompt(clean_text, session_owner="owner", token_budget=160)
+                if exp_ctx:
+                    raw_working = (f"{raw_working}\n" if raw_working else "") + f"Approved past lessons:\n{exp_ctx}"
+            except Exception:
+                pass
         working_ctx = self.privacy.filter_text_context(active_name, raw_working)
         approved_apps = self._tasks.approved_app_names
         tools_desc = self.tool_registry.describe_for_prompt() if (self.tool_registry and allow_tools) else ""

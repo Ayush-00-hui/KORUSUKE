@@ -210,8 +210,13 @@ def select_cognitive_mode(
     if not provider_available and not (is_routine or is_memory_op or has_deterministic_intent or is_workflow):
         return ModeDecision(CognitiveMode.OFFLINE, "LLM provider unavailable; running offline capabilities.", info_q)
 
+    _is_deep_complex = bool(
+        re.search(r"\b(?:compare|trade-?off|architecture|pros\s+and\s+cons|step\s+by\s+step|debug|evaluate|plan|in\s+detail|design)\b", text, re.IGNORECASE)
+        or len((text or "").split()) >= 18
+    )
+
     if info_q and not is_web:
-        mode = CognitiveMode.REASONING if _REASONING_HINT_RE.search(text) else CognitiveMode.CONVERSATION
+        mode = CognitiveMode.REASONING if (_REASONING_HINT_RE.search(text) and _is_deep_complex) else CognitiveMode.CONVERSATION
         return ModeDecision(mode, "Informational/explanatory query guarded against accidental execution.", True)
 
     if is_workflow:
@@ -220,7 +225,7 @@ def select_cognitive_mode(
     if is_routine or has_deterministic_intent or is_memory_op:
         return ModeDecision(CognitiveMode.FAST, "Deterministic or fast-path local execution without LLM call.", info_q)
 
-    if is_complex_goal_request(text) or _REASONING_HINT_RE.search(text) or is_web:
+    if is_complex_goal_request(text) or (_REASONING_HINT_RE.search(text) and _is_deep_complex) or is_web:
         return ModeDecision(CognitiveMode.REASONING, "Analytical reasoning, synthesis, or grounded web lookup.", info_q)
 
     return ModeDecision(CognitiveMode.CONVERSATION, "Natural conversational response or general Q&A.", info_q)

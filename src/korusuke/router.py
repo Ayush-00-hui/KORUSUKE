@@ -129,6 +129,8 @@ class HybridIntelligenceRouter:
         self.feedback = feedback
         self.planner = planner
         self.memory_service = memory_service
+        if self.memory_service is not None and hasattr(self.memory_service, "experiences"):
+            self.conversation.experience_store = self.memory_service.experiences  # type: ignore[attr-defined]
         self.tier_router = tier_router or TieredModelRouter()
         self.vram_orchestrator = vram_orchestrator or VRAMOrchestrator()
         self.empathy = AffectiveEmpathyEngine()
@@ -223,6 +225,28 @@ class HybridIntelligenceRouter:
             lc_status = classify_task_result_status(tr)
             if isinstance(tr.data, dict):
                 tr.data.setdefault("action_state", lc_status.value)
+            # R19.6: Record real verified non-mocked owner outcomes into ExperienceStore (approved=False — reviewable only!)
+            if (
+                not eff_guest
+                and lc_status == ActionLifecycleStatus.VERIFIED
+                and tr.task not in {"system_status", "get_datetime", "date_time"}
+                and not (isinstance(tr.data, dict) and (tr.data.get("mocked") or tr.data.get("simulated")))
+                and self.memory_service is not None
+                and hasattr(self.memory_service, "experiences")
+            ):
+                try:
+                    self.memory_service.experiences.record_experience(
+                        user_intent=raw_user_text,
+                        session_owner="owner",
+                        action_sequence=[{"tool": tr.task, "args": {}}],
+                        verified_outcome="verified",
+                        confidence=0.85,
+                        source_provenance="runtime_verified",
+                        approved=False,
+                        auth_is_owner=True,
+                    )
+                except Exception:
+                    pass
             if tr.ok and tr.task in {"open_discovered_app", "open_app", "browser_action", "window_control"}:
                 if lc_status != ActionLifecycleStatus.VERIFIED:
                     continue
