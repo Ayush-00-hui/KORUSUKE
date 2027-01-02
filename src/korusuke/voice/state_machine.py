@@ -14,7 +14,9 @@ class VoiceState(str, Enum):
     WAKE_DETECTED = "wake_detected"
     LISTENING = "listening"
     TRANSCRIBING = "transcribing"
+    THINKING = "thinking"
     PROCESSING = "processing"
+    EXECUTING = "executing"
     ACTING = "acting"
     SPEAKING = "speaking"
     INTERRUPTED = "interrupted"
@@ -27,7 +29,9 @@ _STATE_TO_EMOTION: dict[VoiceState, Emotion] = {
     VoiceState.WAKE_DETECTED: Emotion.HAPPY,
     VoiceState.LISTENING: Emotion.LISTENING,
     VoiceState.TRANSCRIBING: Emotion.THINKING,
+    VoiceState.THINKING: Emotion.THINKING,
     VoiceState.PROCESSING: Emotion.THINKING,
+    VoiceState.EXECUTING: Emotion.THINKING,
     VoiceState.ACTING: Emotion.THINKING,
     VoiceState.SPEAKING: Emotion.SPEAKING,
     VoiceState.INTERRUPTED: Emotion.CURIOUS,
@@ -53,7 +57,23 @@ class VoiceInteractionFSM:
         self.continuous_mode = bool(continuous_mode)
         self._hardware_muted = False
         self._lock = threading.RLock()
+        self._utterance_epoch: int = 0
         self.history: list[VoiceState] = [initial]
+
+    @property
+    def utterance_epoch(self) -> int:
+        with self._lock:
+            return self._utterance_epoch
+
+    def next_utterance_epoch(self) -> int:
+        """Advance monotonic epoch so cancelled/stale utterances never leak into the next turn."""
+        with self._lock:
+            self._utterance_epoch += 1
+            return self._utterance_epoch
+
+    def is_epoch_current(self, epoch: int) -> bool:
+        with self._lock:
+            return int(epoch) == self._utterance_epoch
 
     @property
     def state(self) -> VoiceState:

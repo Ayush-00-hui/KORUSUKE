@@ -1,0 +1,32 @@
+{
+  "schema": "korusuke_r19_7_listening_accuracy_results",
+  "timestamp": "2027-01-02T12:55:15",
+  "evidence_class": "UNIT_AND_LOCAL_CPU_ONLY",
+  "engines_detected": {
+    "faster_whisper_installed": true,
+    "kokoro_onnx_installed": true,
+    "kokoro_model_present": true,
+    "piper_present": true,
+    "sounddevice_installed": true
+  },
+  "cpu_microbenchmarks": {
+    "normalize_and_guard_avg_us": 23.16,
+    "sentence_stream_buffer_avg_us": 9.06,
+    "sanitize_and_preset_avg_us": 8.28,
+    "in_flight_interrupt_propagation": {
+      "was_speaking": true,
+      "stop_return_ms": 0.0,
+      "fsm_transition_ms": 0.01,
+      "silent_confirmed": true,
+      "utterance_epoch": 1
+    },
+    "chunks_emitted": 200
+  },
+  "physical_metrics": {
+    "wer_hinglish": "NOT_RUN_PENDING_OWNER",
+    "cer_hindi": "NOT_RUN_PENDING_OWNER",
+    "false_wake_rate": "NOT_RUN_PENDING_OWNER",
+    "physical_barge_in_silence_ms": "NOT_RUN_PENDING_OWNER",
+    "owner_tts_mos_preference": "NOT_RUN_PENDING_OWNER"
+  }
+}

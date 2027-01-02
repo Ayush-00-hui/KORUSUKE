@@ -208,7 +208,7 @@ def get_voice_preset(emotion_name: str) -> dict[str, float]:
 
 
 def sanitize_for_speech(text: str) -> str:
-    """Prevent TTS from ever speaking raw JSON envelopes, special tokens, hidden prompts, or debug traces."""
+    """Prevent TTS from ever speaking raw JSON envelopes, code/tracebacks, auth tokens, special tokens, or hidden prompts."""
     raw = (text or "").strip()
     if not raw:
         return ""
@@ -221,10 +221,14 @@ def sanitize_for_speech(text: str) -> str:
                 raw = obj["reply"].strip()
         except Exception:
             return ""
+    # Strip fenced code blocks and drop Python tracebacks / credential leaks completely
+    raw = re.sub(r"```[\s\S]*?```", " ", raw)
+    if "Traceback (most recent call last)" in raw or re.search(r"(?i)\b(?:bearer\s+[A-Za-z0-9._-]{12,}|api[_\s-]?key\s*[:=]|password\s*[:=]|x-korusuke-owner-token)\b", raw):
+        return ""
     raw = _SPECIAL_TOK_RE.sub("", raw).strip()
     if _INTERNAL_SPEECH_LEAK_RE.search(raw):
         return ""
-    return raw
+    return re.sub(r"[ \t]+", " ", raw).strip()
 
 
 def split_sentences(text: str, max_chunk_chars: int = 220) -> list[str]:

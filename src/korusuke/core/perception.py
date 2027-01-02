@@ -196,16 +196,24 @@ class PerceptionManager:
             self.speech_output.speak("Yes?")
 
     def _on_continuous_transcript(self, text: str) -> None:
-        if text.strip():
-            self._on_result(
-                TurnResult(user_text="[voice]", reply=f"Heard: {text}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
-            )
-            if self._bus:
-                self._bus.publish(EventTopics.TRANSCRIPT_RECEIVED, {"text": text}, source="perception")
-            self._on_transcript_cb(text)
+        raw = (text or "").strip()
+        if not raw:
+            return
+        ep = self.voice_fsm.utterance_epoch
+        _, norm_tx, _ = normalize_hinglish_transcript(raw)
+        if not self.voice_fsm.is_epoch_current(ep):
+            return
+        self._on_result(
+            TurnResult(user_text=raw, reply=f"Heard: {norm_tx}", emotion=Emotion.LISTENING, provider="stt", route="stt_heard")
+        )
+        if self._bus:
+            self._bus.publish(EventTopics.TRANSCRIPT_RECEIVED, {"text": norm_tx, "raw_text": raw, "epoch": ep}, source="perception")
+        self._on_transcript_cb(norm_tx)
 
     def interrupt_speech(self) -> bool:
         t0 = time.perf_counter()
+        # R19.7: advance utterance epoch so stale in-flight PTT/STT callbacks are dropped cleanly!
+        self.voice_fsm.next_utterance_epoch()
         was_speaking = self.speech_output.is_speaking
         self.speech_output.stop()
         stop_ms = (time.perf_counter() - t0) * 1000.0
@@ -217,6 +225,7 @@ class PerceptionManager:
             "stop_return_ms": round(stop_ms, 2),
             "fsm_transition_ms": round(resume_ms, 2),
             "silent_confirmed": not self.speech_output.is_speaking,
+            "utterance_epoch": self.voice_fsm.utterance_epoch,
         }
         return was_speaking
 
@@ -262,7 +271,8 @@ class PerceptionManager:
         if self.voice_input.is_muted:
             return "Microphone is muted. Unmute first (F11 or /mic unmute)."
         if self.voice_input.is_listening:
-            t = threading.Thread(target=self._finish_ptt_worker, name="korusuke-stt-transcribe", daemon=True)
+            epoch = self.voice_fsm.utterance_epoch
+            t = threading.Thread(target=self._finish_ptt_worker, args=(epoch,), name="korusuke-stt-transcribe", daemon=True)
             with self._state_lock:
                 self._ptt_thread = t
             t.start()
@@ -272,6 +282,7 @@ class PerceptionManager:
         if self.speech_output.is_speaking:
             self.interrupt_speech()
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
+        self.voice_fsm.next_utterance_epoch()
         self._emotion.wake()
         self.voice_fsm.on_start_listening()
         if self.voice_listener is not None:
@@ -279,13 +290,20 @@ class PerceptionManager:
         self.voice_input.start()
         return "Listening... press F10 again (or /mic ptt) to stop."
 
-    def _finish_ptt_worker(self) -> None:
+    def _finish_ptt_worker(self, epoch: int | None = None) -> None:
+        my_epoch = self.voice_fsm.utterance_epoch if epoch is None else int(epoch)
+        t_start = time.perf_counter()
         try:
             self.voice_fsm.transition(VoiceState.TRANSCRIBING)
             transcript = self.voice_input.stop_and_transcribe()
+            # R19.7 stale-utterance guard: if interrupted/cancelled while transcribing, DROP result!
+            if not self.voice_fsm.is_epoch_current(my_epoch):
+                logger.info("Dropping stale PTT transcript from epoch %d (current=%d)", my_epoch, self.voice_fsm.utterance_epoch)
+                return
             if transcript is None:
                 self.voice_fsm.transition(VoiceState.IDLE)
                 return
+            self.last_transcribe_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             if transcript.text.strip():
                 raw_orig = getattr(transcript, "raw_text", "") or transcript.text.strip()
                 _, norm_tx, _ = normalize_hinglish_transcript(transcript.text.strip())
@@ -314,10 +332,13 @@ class PerceptionManager:
                             "raw_text": raw_orig,
                             "confidence": float(getattr(transcript, "confidence", 1.0)),
                             "language": str(getattr(transcript, "language", "auto")),
+                            "epoch": my_epoch,
                         },
                         source="ptt",
                     )
-                self._on_transcript_cb(norm_tx)
+                if self.voice_fsm.is_epoch_current(my_epoch):
+                    self.voice_fsm.transition(VoiceState.THINKING)
+                    self._on_transcript_cb(norm_tx)
             elif transcript.error:
                 self.voice_fsm.transition(VoiceState.RECOVERING)
                 self._on_result(
