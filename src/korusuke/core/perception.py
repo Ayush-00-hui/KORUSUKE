@@ -271,7 +271,8 @@ class PerceptionManager:
         if self.voice_input.is_muted:
             return "Microphone is muted. Unmute first (F11 or /mic unmute)."
         if self.voice_input.is_listening:
-            epoch = self.voice_fsm.utterance_epoch
+            # R20.1-4: use utterance epoch captured AT RECORDING START, not when transcription begins!
+            epoch = getattr(self, "_ptt_epoch", self.voice_fsm.utterance_epoch)
             t = threading.Thread(target=self._finish_ptt_worker, args=(epoch,), name="korusuke-stt-transcribe", daemon=True)
             with self._state_lock:
                 self._ptt_thread = t
@@ -282,7 +283,7 @@ class PerceptionManager:
         if self.speech_output.is_speaking:
             self.interrupt_speech()
             self._echo_guard_until = time.monotonic() + self._echo_guard_seconds
-        self.voice_fsm.next_utterance_epoch()
+        self._ptt_epoch = self.voice_fsm.next_utterance_epoch()
         self._emotion.wake()
         self.voice_fsm.on_start_listening()
         if self.voice_listener is not None:

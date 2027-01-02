@@ -136,6 +136,9 @@ class ProactiveNotice:
     title: str
     message: str
     created_at: str
+    dedup_key: str = ""
+    priority: int = 5
+    expires_at: float | None = None
 
 
 class ProactiveAssistant:
@@ -159,9 +162,58 @@ class ProactiveAssistant:
         self._paused = False
         self._deferred_notices: list[ProactiveNotice] = []
         self._sent_timestamps: list[float] = []
-        self._emitted_keys: set[str] = set()
+        self._emitted_keys: list[str] = []  # bounded FIFO dedup (max 1000 keys)
+        self._emitted_set: set[str] = set()
         self._cancelled_keys: set[str] = set()
         self._cooldowns: dict[str, float] = {}
+
+    def _remember_emitted_locked(self, key: str) -> None:
+        if key in self._emitted_set:
+            return
+        self._emitted_set.add(key)
+        self._emitted_keys.append(key)
+        while len(self._emitted_keys) > 1000:
+            old = self._emitted_keys.pop(0)
+            self._emitted_set.discard(old)
+
+    def _policy_gate_locked(
+        self,
+        category: str,
+        dedup_key: str,
+        now_dt: datetime,
+        *,
+        priority: int = 5,
+        expires_at: float | None = None,
+        emergency_stopped: bool = False,
+        is_guest: bool = False,
+        check_dedup: bool = True,
+        cur_epoch: float | None = None,
+    ) -> tuple[bool, str]:
+        """Single authoritative proactive policy gate shared by evaluate_event, check_triggers, and drain_deferred."""
+        if emergency_stopped:
+            return False, "blocked_emergency_stop"
+        if is_guest:
+            return False, "blocked_guest_session"
+        if not self.policy.enabled or self._paused:
+            return False, "blocked_disabled_or_paused"
+        if self.policy.privacy_mode and priority < 9:
+            return False, "blocked_privacy_mode"
+        if dedup_key and dedup_key in self._cancelled_keys:
+            return False, "blocked_cancelled"
+        now_ep = time.time() if cur_epoch is None else float(cur_epoch)
+        if expires_at is not None and now_ep > expires_at:
+            return False, "blocked_expired"
+        if category.lower() not in self.policy.approved_categories:
+            return False, "blocked_category_not_approved"
+        if self.is_quiet_hours(now_dt) and priority < 10:
+            return False, "blocked_quiet_hours"
+        if check_dedup and dedup_key and dedup_key in self._emitted_set:
+            return False, "blocked_duplicate"
+        now_m = time.monotonic()
+        self._sent_timestamps = [t for t in self._sent_timestamps if (now_m - t) < 3600.0]
+        if len(self._sent_timestamps) >= max(1, self.policy.max_notifications_per_hour):
+            return False, "blocked_rate_limit"
+        return True, "allowed"
 
     def cancel_trigger(self, dedup_key: str) -> None:
         with self._lock:
@@ -203,27 +255,21 @@ class ProactiveAssistant:
         now_dt = self._clock()
         cur_ep = time.time() if now_epoch is None else float(now_epoch)
         with self._lock:
-            if not self.policy.enabled or self._paused:
-                return False, InitiativeLevel.SUGGEST, "blocked_disabled_or_paused"
-            if self.policy.privacy_mode and event.priority < 9:
-                return False, InitiativeLevel.SUGGEST, "blocked_privacy_mode"
-            if event.dedup_key in self._cancelled_keys:
-                return False, InitiativeLevel.SUGGEST, "blocked_cancelled"
-            if event.expires_at is not None and cur_ep > event.expires_at:
-                return False, InitiativeLevel.SUGGEST, "blocked_expired"
-            if event.category.lower() not in self.policy.approved_categories:
-                return False, InitiativeLevel.SUGGEST, "blocked_category_not_approved"
-            if self.is_quiet_hours(now_dt) and event.priority < 10:
-                return False, InitiativeLevel.SUGGEST, "blocked_quiet_hours"
-            if event.dedup_key in self._emitted_keys:
-                return False, InitiativeLevel.SUGGEST, "blocked_duplicate"
+            ok_g, reason_g = self._policy_gate_locked(
+                event.category,
+                event.dedup_key,
+                now_dt,
+                priority=event.priority,
+                expires_at=event.expires_at,
+                emergency_stopped=emergency_stopped,
+                is_guest=is_guest,
+                cur_epoch=cur_ep,
+            )
+            if not ok_g:
+                return False, InitiativeLevel.SUGGEST, reason_g
             last_cd = self._cooldowns.get(event.trigger_condition, 0.0)
             if last_cd > 0.0 and (cur_ep - last_cd) < max(0.0, float(event.cooldown_seconds)):
                 return False, InitiativeLevel.SUGGEST, "blocked_cooldown"
-            now_m = time.monotonic()
-            self._sent_timestamps = [t for t in self._sent_timestamps if (now_m - t) < 3600.0]
-            if len(self._sent_timestamps) >= max(1, self.policy.max_notifications_per_hour):
-                return False, InitiativeLevel.SUGGEST, "blocked_rate_limit"
 
             # Never convert SUGGEST/PREPARE into unrestricted execution!
             eff_level = event.initiative_level
@@ -232,9 +278,9 @@ class ProactiveAssistant:
             if world_state_stale and event.requires_fresh_desktop and eff_level in {InitiativeLevel.PREPARE, InitiativeLevel.EXECUTE}:
                 eff_level = InitiativeLevel.SUGGEST
 
-            self._emitted_keys.add(event.dedup_key)
+            self._remember_emitted_locked(event.dedup_key)
             self._cooldowns[event.trigger_condition] = cur_ep
-            self._sent_timestamps.append(now_m)
+            self._sent_timestamps.append(time.monotonic())
             if self._bus:
                 self._bus.publish(
                     "proactive.event",
@@ -248,14 +294,31 @@ class ProactiveAssistant:
         with self._lock:
             return len(self._deferred_notices)
 
-    def drain_deferred(self) -> list[ProactiveNotice]:
+    def drain_deferred(self, *, emergency_stopped: bool = False, is_guest: bool = False) -> list[ProactiveNotice]:
+        """Revalidate EVERY deferred notice against the authoritative policy gate before delivery!"""
+        now_dt = self._clock()
         with self._lock:
             if self.policy.respect_meeting_focus:
                 busy, _ = self._workspace_guard.is_meeting_or_focus_active()
                 if busy:
                     return []
-            out = list(self._deferred_notices)
+            pending = list(self._deferred_notices)
             self._deferred_notices.clear()
+            out: list[ProactiveNotice] = []
+            for n in pending:
+                ok_g, _ = self._policy_gate_locked(
+                    n.category,
+                    n.dedup_key,
+                    now_dt,
+                    priority=n.priority,
+                    expires_at=n.expires_at,
+                    emergency_stopped=emergency_stopped,
+                    is_guest=is_guest,
+                    check_dedup=False,
+                )
+                if ok_g:
+                    self._sent_timestamps.append(time.monotonic())
+                    out.append(n)
             return out
 
     def set_enabled(self, enabled: bool) -> None:
@@ -286,19 +349,8 @@ class ProactiveAssistant:
         return qs <= hr < qe
 
     def _can_emit(self, category: str, dedup_key: str, now_dt: datetime) -> bool:
-        if not self.policy.enabled or self._paused:
-            return False
-        if category.lower() not in self.policy.approved_categories:
-            return False
-        if self.is_quiet_hours(now_dt):
-            return False
-        if dedup_key in self._emitted_keys:
-            return False
-        now_m = time.monotonic()
-        self._sent_timestamps = [t for t in self._sent_timestamps if (now_m - t) < 3600.0]
-        if len(self._sent_timestamps) >= max(1, self.policy.max_notifications_per_hour):
-            return False
-        return True
+        ok, _ = self._policy_gate_locked(category, dedup_key, now_dt)
+        return ok
 
     def check_triggers(
         self,
@@ -327,13 +379,17 @@ class ProactiveAssistant:
             def _emit(cat: str, dedup: str, title: str, msg: str) -> None:
                 if not self._can_emit(cat, dedup, now_dt):
                     return
-                self._emitted_keys.add(dedup)
+                # Also honour bare cancel_trigger keys matching category/reminder text prefix
+                if any(ck and ck in dedup for ck in self._cancelled_keys):
+                    return
+                self._remember_emitted_locked(dedup)
                 self._sent_timestamps.append(time.monotonic())
                 notice = ProactiveNotice(
                     category=cat,
                     title=title,
                     message=msg,
                     created_at=now_dt.isoformat(timespec="seconds"),
+                    dedup_key=dedup,
                 )
                 if meeting_busy and cat not in {"battery"}:
                     if len(self._deferred_notices) < 10:

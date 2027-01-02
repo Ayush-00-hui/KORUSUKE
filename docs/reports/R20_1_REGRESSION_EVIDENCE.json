@@ -1,0 +1,14 @@
+{
+  "schema": "korusuke_r20_1_regression_evidence",
+  "timestamp": "2027-01-02T13:27:44",
+  "full_pytest": {"passed": 409, "total": 409, "exit_code": 0, "duration_s": 68},
+  "defects_reproduced_and_fixed": [
+    "notepad_begin_calculator_finish_rejected",
+    "delete_missing_cannot_reconcile_as_not_executed",
+    "move_missing_cannot_reconcile_as_not_executed",
+    "repeated_tool_distinct_args_preserved_by_action_id",
+    "proactive_cancel_trigger_blocks_check_triggers",
+    "proactive_drain_deferred_revalidates_policy_gate",
+    "ptt_captures_utterance_epoch_at_recording_start"
+  ]
+}

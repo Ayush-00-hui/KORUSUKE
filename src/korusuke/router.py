@@ -243,42 +243,46 @@ class HybridIntelligenceRouter:
         _active_tr = self.tools.get_turn_action_tracker() if hasattr(self.tools, "get_turn_action_tracker") else None
         if not result.turn_id:
             result.turn_id = (_active_tr.turn_id if _active_tr is not None else "") or uuid.uuid4().hex[:12]
-        _tr_args_by_tool: dict[str, dict[str, Any]] = {}
+        # R20.1-2: Associate results by EXACT action_id first, then FIFO ordered queue — NEVER overwrite duplicate tools!
+        _acts_by_id: dict[str, Any] = {}
+        _acts_fifo: list[Any] = []
         if _active_tr is not None:
             for _act in getattr(_active_tr, "actions", ()):
-                if isinstance(_act.args, dict) and _act.args:
-                    _tr_args_by_tool[str(_act.tool).lower()] = dict(_act.args)
-                    _tr_args_by_tool[str(_act.canonical_tool).lower()] = dict(_act.args)
+                if getattr(_act, "action_id", ""):
+                    _acts_by_id[str(_act.action_id)] = _act
+                _acts_fifo.append(_act)
+        _consumed_ids: set[str] = set()
+        _verified_seq: list[dict[str, Any]] = []
         for tr in result.task_results or []:
-            lc_status = classify_task_result_status(tr)
+            _res_aid = str((tr.data or {}).get("action_id") or "") if isinstance(tr.data, dict) else ""
+            _matched_act = _acts_by_id.get(_res_aid) if _res_aid else None
+            if _matched_act is None:
+                _tlow = str(tr.task).lower()
+                for _cand in _acts_fifo:
+                    if _cand.action_id in _consumed_ids:
+                        continue
+                    if str(_cand.tool).lower() == _tlow or str(_cand.canonical_tool).lower() == _tlow:
+                        _matched_act = _cand
+                        break
+            if _matched_act is not None:
+                _consumed_ids.add(_matched_act.action_id)
+                lc_status = _matched_act.status
+            else:
+                lc_status = classify_task_result_status(tr)
             if isinstance(tr.data, dict):
-                tr.data.setdefault("action_state", lc_status.value)
-            # R19.6 / Pre-flight D: Record real verified non-mocked owner outcomes WITH actual redacted tool args!
+                tr.data["action_state"] = lc_status.value
+                if _matched_act is not None:
+                    tr.data.setdefault("action_id", _matched_act.action_id)
             if (
                 not eff_guest
                 and lc_status == ActionLifecycleStatus.VERIFIED
                 and tr.task not in {"system_status", "get_datetime", "date_time"}
                 and not (isinstance(tr.data, dict) and (tr.data.get("mocked") or tr.data.get("simulated")))
-                and self.memory_service is not None
-                and hasattr(self.memory_service, "experiences")
+                and _matched_act is not None
+                and isinstance(_matched_act.args, dict)
+                and _matched_act.args
             ):
-                _real_args = _tr_args_by_tool.get(str(tr.task).lower()) or {}
-                if not _real_args:
-                    continue  # Never store empty-arg tool calls as reusable workflow trajectories!
-                try:
-                    self.memory_service.experiences.record_experience(
-                        user_intent=raw_user_text,
-                        session_owner="owner",
-                        action_sequence=[{"tool": tr.task, "args": _real_args}],
-                        verified_outcome="verified",
-                        confidence=0.85,
-                        source_provenance="runtime_verified",
-                        approved=False,
-                        turn_id=result.turn_id,
-                        auth_is_owner=True,
-                    )
-                except Exception:
-                    pass
+                _verified_seq.append({"tool": tr.task, "args": dict(_matched_act.args), "action_id": _matched_act.action_id})
             if tr.ok and tr.task in {"open_discovered_app", "open_app", "browser_action", "window_control"}:
                 if lc_status != ActionLifecycleStatus.VERIFIED:
                     continue
@@ -292,6 +296,27 @@ class HybridIntelligenceRouter:
                     active_browser_tab=tab_info,
                     last_action=f"{tr.task}:{fg_app or 'ok'}",
                 )
+        # Persist ordered verified multi-tool trajectory once (preserving exact sequence & distinct per-step args!)
+        if (
+            not eff_guest
+            and _verified_seq
+            and self.memory_service is not None
+            and hasattr(self.memory_service, "experiences")
+        ):
+            try:
+                self.memory_service.experiences.record_experience(
+                    user_intent=raw_user_text,
+                    session_owner="owner",
+                    action_sequence=_verified_seq,
+                    verified_outcome="verified",
+                    confidence=0.85,
+                    source_provenance="runtime_verified",
+                    approved=False,
+                    turn_id=result.turn_id,
+                    auth_is_owner=True,
+                )
+            except Exception:
+                pass
         target_wm.record_turn(raw_user_text, result)
         # Pre-flight D: persist bounded server-owned turn snapshot for verified feedback binding
         with self._sessions_lock:

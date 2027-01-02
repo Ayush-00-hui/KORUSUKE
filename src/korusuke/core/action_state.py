@@ -532,14 +532,32 @@ class TurnActionTracker:
             if evidence_proof.dispatched_at + 1.0 < ta.dispatched_at:
                 return False
             act_state = (evidence_proof.actual_state or "").strip().lower()
+            op_action = str(ta.args.get("action") or "").strip().lower()
+            is_delete_op = (
+                (ta.canonical_tool == "file_manage" and op_action in {"delete", "remove", "recycle"})
+                or ta.canonical_tool in {"forget_memory", "delete_reminder"}
+            )
+            is_move_op = ta.canonical_tool == "file_manage" and op_action in {"move", "rename"}
             if verified_not_executed:
-                if act_state not in {"not_executed", "absent", "missing", "unchanged", "rolled_back", "none"}:
-                    return False
+                # R20.1-1b: "missing"/"absent" on a DELETE op does NOT prove deletion failed (ambiguous or executed!).
+                if is_delete_op:
+                    if act_state not in {"still_present", "present", "exists", "unchanged", "not_executed", "rolled_back"}:
+                        return False
+                elif is_move_op:
+                    if act_state not in {"src_present_dst_absent", "unchanged", "not_executed", "rolled_back"}:
+                        return False
+                else:
+                    if act_state not in {"not_executed", "absent", "missing", "unchanged", "rolled_back", "none"}:
+                        return False
                 self._unreconciled_fps.discard(ta.fingerprint)
                 ta.status = ActionLifecycleStatus.VERIFIED_FAILURE_NO_SIDE_EFFECT
                 ta.transitions.append("reconciled_not_executed")
                 ta.message = reason or "Reconciled as not executed."
                 return True
+            if is_delete_op and act_state in {"still_present", "present", "exists"}:
+                return False
+            if is_move_op and act_state not in {"src_absent_dst_present", "moved", "renamed", "executed", "present"}:
+                return False
             self._unreconciled_fps.discard(ta.fingerprint)
             self._seen_fps.add(ta.fingerprint)
             ta.status = ActionLifecycleStatus.VERIFIED
@@ -662,6 +680,31 @@ class TurnActionTracker:
             if ta.status in _TERMINAL_STATES:
                 return ta.status
             self._in_flight_fps.discard(ta.fingerprint)
+            d = result.data if isinstance(result.data, dict) else {}
+            # R20.1-1a: Bind verification strictly to original action's canonical tool, resolved target(s) & dispatch epoch!
+            if not cancelled and status == ActionLifecycleStatus.VERIFIED:
+                res_canon, _ = canonicalize_tool_call(result.task, d)
+                if res_canon and res_canon != ta.canonical_tool:
+                    status = ActionLifecycleStatus.FAILED
+                else:
+                    # Check app/path/src/dst/key target identity mismatch against ORIGINAL `ta.args`!
+                    for k in ("app", "path", "src", "dst", "key", "browser"):
+                        exp_v = str(ta.args.get(k) or "").strip()
+                        obs_v = str(d.get(k) or "").strip()
+                        if exp_v and obs_v and not verify_exact_target_identity(exp_v, obs_v):
+                            status = ActionLifecycleStatus.FAILED
+                            break
+                        if exp_v and not obs_v and k in {"app", "src", "dst"} and ta.canonical_tool in {"open_discovered_app", "file_manage"}:
+                            status = ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+                            break
+                    # Check observation timestamp is NOT from before dispatch
+                    obs_ts = d.get("observed_at")
+                    if status == ActionLifecycleStatus.VERIFIED and isinstance(obs_ts, (int, float)) and math.isfinite(obs_ts):
+                        if float(obs_ts) + 1.0 < ta.dispatched_at:
+                            status = ActionLifecycleStatus.DISPATCHED_UNVERIFIED
+            if isinstance(result.data, dict):
+                result.data["action_id"] = ta.action_id
+                result.data["action_state"] = status.value
             if is_side_effect_action(ta.tool, ta.args):
                 if cancelled:
                     # Pre-flight Fix A5: cancelling a dispatched side effect MUST block duplicate replay until reconciled!
@@ -671,6 +714,12 @@ class TurnActionTracker:
                     self._seen_fps.add(ta.fingerprint)
                 elif status in {ActionLifecycleStatus.PARTIALLY_COMPLETED, ActionLifecycleStatus.DISPATCHED_UNVERIFIED, ActionLifecycleStatus.OUTCOME_UNCERTAIN}:
                     self._unreconciled_fps.add(ta.fingerprint)
+                elif status == ActionLifecycleStatus.FAILED and str(d.get("app") or d.get("path") or "").strip():
+                    # Target mismatch after dispatch must remain unreconciled!
+                    exp_app = str(ta.args.get("app") or "").strip()
+                    obs_app = str(d.get("app") or "").strip()
+                    if exp_app and obs_app and not verify_exact_target_identity(exp_app, obs_app):
+                        self._unreconciled_fps.add(ta.fingerprint)
             ta.status = status
             ta.transitions.append(status.value)
             ta.message = result.message

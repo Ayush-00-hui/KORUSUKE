@@ -37,8 +37,8 @@ def test_r19_5_uncertain_abort_blocks_retry_and_ignores_late_callback():
     bad_proof = TrustedObservationProof(aid, "t1", "model", "a.txt", "a.txt", now, now - 1, "missing", "missing")
     assert tr.reconcile_action(aid, verified_not_executed=True, evidence_proof=bad_proof) is False
 
-    # Valid trusted proof bound to exact turn_id (`u195`) reconciles cleanly -> retry allowed!
-    good_proof = TrustedObservationProof(aid, "u195", "filesystem_stat", "a.txt", "a.txt", now + 0.1, now - 0.1, "missing", "missing")
+    # Valid trusted proof for MOVE not-executed MUST confirm src still present & dst absent!
+    good_proof = TrustedObservationProof(aid, "u195", "filesystem_stat", "a.txt", "a.txt", now + 0.1, now - 0.1, "src_present_dst_absent", "src_present_dst_absent")
     assert tr.reconcile_action(aid, verified_not_executed=True, evidence_proof=good_proof) is True
     ok_after, aid2, _, _ = tr.begin("file_manage", {"action": "move", "src": "a.txt", "dst": "b.txt"})
     assert ok_after

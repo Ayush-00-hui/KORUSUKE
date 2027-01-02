@@ -130,8 +130,8 @@ def test_r19_8_32_proactive_scenarios_and_overhead(tmp_path: Path):
     rss_after = proc.memory_info().rss / (1024 * 1024)
     assert eval_us < 1000.0
 
-    # Save measured JSON artifact
-    out_json = ROOT / "docs" / "reports" / "R19_8_PERSONALIZATION_RESULTS.json"
+    # Save measured JSON artifact inside tmp_path so routine pytest never dirties committed reports
+    out_json = tmp_path / "R19_8_PERSONALIZATION_RESULTS.json"
     out_json.write_text(
         json.dumps(
             {
