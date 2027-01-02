@@ -179,22 +179,28 @@ class DesktopWorldState:
         cur = time.monotonic() if now is None else float(now)
         return (cur - self.observed_at) > max(1.0, self.ttl_seconds)
 
-    def invalidate_on_focus_change(self, new_app: str, new_hwnd: int = 0) -> bool:
-        """Invalidate dependent tab/control/document observations when window focus changes."""
+    def invalidate_on_focus_change(self, new_app: str, new_hwnd: int = 0, new_title: str = "") -> bool:
+        """Invalidate dependent tab/control/document observations on app, HWND, or browser-title change."""
         na = (new_app or "").strip().lower()
-        changed = (na and self.foreground_app and na != self.foreground_app.lower()) or (
-            new_hwnd > 0 and self.window_hwnd > 0 and new_hwnd != self.window_hwnd
-        )
-        if changed:
+        cur_app = self.foreground_app.strip().lower()
+        app_changed = bool(na and cur_app and na != cur_app)
+        hwnd_changed = bool(new_hwnd > 0 and self.window_hwnd > 0 and int(new_hwnd) != self.window_hwnd)
+        title_changed = bool(new_title and self.foreground_title and new_title.strip() != self.foreground_title.strip())
+        if app_changed or hwnd_changed:
             self.active_control.clear()
             self.active_document.clear()
-            if na not in {"brave", "chrome", "msedge", "edge", "firefox"}:
-                self.active_browser_tab.clear()
+            self.active_browser_tab.clear()
             self.observation_confidence = 0.0
             self.observed_at = 0.0
-        return bool(changed)
+            return True
+        if title_changed:
+            # R19.4 fix: same HWND with changed browser title MUST invalidate stale active tab & control!
+            self.active_control.clear()
+            self.active_browser_tab.clear()
+            return True
+        return False
 
-    def invalidate_on_restart(self) -> None:
+    def invalidate_on_restart(self, *, clear_owner_history: bool = False) -> None:
         self.foreground_app = ""
         self.foreground_title = ""
         self.window_hwnd = 0
@@ -205,6 +211,12 @@ class DesktopWorldState:
         self.expected_next_observation = ""
         self.observation_confidence = 0.0
         self.observed_at = 0.0
+        if clear_owner_history:
+            # R19.4 fix: wipe ALL owner desktop history & pending tasks on session switch!
+            self.recent_apps.clear()
+            self.pending_task = ""
+            self.pending_clarification = ""
+            self.last_action = ""
 
     def refresh(
         self,
@@ -224,36 +236,39 @@ class DesktopWorldState:
         session_owner: str = "",
         permission_profile: str = "",
     ) -> None:
-        # R19.1: Automatically invalidate stale tab/control/document references on ANY
-        # session switch, foreground app change (incl. browser-to-browser), or window HWND restart!
+        # 1. Session switch -> wipe ALL owner state including pending_task, pending_clarification, recent_apps!
         if session_owner and self.session_owner and session_owner.strip().lower() != self.session_owner.strip().lower():
-            self.invalidate_on_restart()
-        elif (foreground_app and self.foreground_app and foreground_app.strip().lower() != self.foreground_app.strip().lower()) or (
-            window_hwnd > 0 and self.window_hwnd > 0 and int(window_hwnd) != self.window_hwnd
-        ):
-            self.active_control.clear()
-            self.active_document.clear()
-            if foreground_app and foreground_app.strip().lower() != self.foreground_app.strip().lower():
-                self.active_browser_tab.clear()
-            elif window_hwnd > 0 and self.window_hwnd > 0 and int(window_hwnd) != self.window_hwnd:
-                self.active_browser_tab.clear()
+            self.invalidate_on_restart(clear_owner_history=True)
+            self.session_owner = session_owner.strip().lower()
+        else:
+            # 2. Focus / HWND / same-HWND title change -> invalidate dependent refs cleanly!
+            self.invalidate_on_focus_change(foreground_app, window_hwnd, foreground_title)
+
+        has_live_obs = False
         if foreground_app:
             self.foreground_app = foreground_app
             low_a = foreground_app.strip().lower()
             self.recent_apps = [low_a] + [a for a in self.recent_apps if a != low_a]
             self.recent_apps = self.recent_apps[:8]
+            has_live_obs = True
         if foreground_title:
             self.foreground_title = foreground_title
+            has_live_obs = True
         if window_hwnd > 0:
             self.window_hwnd = int(window_hwnd)
+            has_live_obs = True
         if open_windows is not None:
             self.open_windows = list(open_windows[:16])
+            has_live_obs = True
         if active_browser_tab is not None:
             self.active_browser_tab = dict(active_browser_tab)
+            has_live_obs = True
         if active_document is not None:
             self.active_document = dict(active_document)
+            has_live_obs = True
         if active_control is not None:
             self.active_control = dict(active_control)
+            has_live_obs = True
         if last_action:
             self.last_action = last_action
         if pending_task:
@@ -265,10 +280,12 @@ class DesktopWorldState:
         if observation_confidence is not None:
             self.observation_confidence = max(0.0, min(1.0, float(observation_confidence)))
         if session_owner:
-            self.session_owner = session_owner
+            self.session_owner = session_owner.strip().lower()
         if permission_profile:
             self.permission_profile = permission_profile
-        self.observed_at = time.monotonic()
+        # R19.4 fix: ONLY advance observation timestamp when actual live observation fields arrived!
+        if has_live_obs:
+            self.observed_at = time.monotonic()
 
     def clear_if_stale(self) -> bool:
         if self.is_stale():
@@ -344,6 +361,8 @@ class WorkingMemory:
             self.referenced_entities.clear()
             self.referenced_documents.clear()
             self.active_task_id = None
+            self.world_state.invalidate_on_restart(clear_owner_history=True)
+            self.world_state.session_owner = self.active_session_id
             self.completed_steps.clear()
             self.remaining_steps.clear()
             self.pending_plan_steps.clear()
@@ -384,6 +403,8 @@ class WorkingMemory:
             self.referenced_entities.clear()
             self.referenced_documents.clear()
             self.active_task_id = None
+            self.world_state.invalidate_on_restart(clear_owner_history=True)
+            self.world_state.session_owner = self.active_session_id
             self.completed_steps.clear()
             self.remaining_steps.clear()
             self.pending_plan_steps.clear()

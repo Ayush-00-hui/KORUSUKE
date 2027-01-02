@@ -1,0 +1,11 @@
+{
+  "schema": "korusuke_r19_4_screen_intelligence_benchmark",
+  "timestamp": "2027-01-02T12:21:22",
+  "native_os_api_observe_ms": 8.66,
+  "native_os_api_returned_obs": true,
+  "producer": "os_api",
+  "window_title_redacted": true,
+  "scenarios_verified": 25,
+  "ocr_continuous_capture": false,
+  "large_vlm_downloaded": false
+}

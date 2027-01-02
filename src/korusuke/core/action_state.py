@@ -197,23 +197,76 @@ def check_intent_action_consistency(
     return True, ""
 
 
+_TRUSTED_PROOF_PRODUCERS = frozenset({
+    "tool_runtime", "os_api", "uia", "browser_dom", "sqlite_readback", "filesystem_stat",
+})
+
+
+def verify_exact_target_identity(expected: str, observed: str) -> bool:
+    """Strict exact normalized target match (NO permissive substring matching like 'note' in 'onenote'!)."""
+    exp = (expected or "").strip().lower()
+    obs = (observed or "").strip().lower()
+    if not exp or not obs:
+        return False
+    # Strip common .exe suffix for process comparison only
+    exp_n = exp[:-4] if exp.endswith(".exe") else exp
+    obs_n = obs[:-4] if obs.endswith(".exe") else obs
+    return exp_n == obs_n
+
+
+@dataclass(frozen=True)
+class TrustedObservationProof:
+    action_id: str
+    task_id: str
+    producer: str
+    expected_target: str
+    observed_target: str
+    observed_at: float
+    dispatched_at: float
+    postcondition: str
+    actual_state: str
+    mocked: bool = False
+
+
+def verify_trusted_proof(proof: TrustedObservationProof, *, now: float | None = None, max_age_seconds: float = 30.0) -> tuple[bool, str]:
+    """Validate producer authenticity, freshness after dispatch, exact target identity & postcondition."""
+    if proof.mocked:
+        return False, "mocked_proof_rejected"
+    if not proof.producer or proof.producer.strip().lower() not in _TRUSTED_PROOF_PRODUCERS:
+        return False, "missing_or_untrusted_producer"
+    if not proof.action_id or not proof.task_id:
+        return False, "missing_action_or_task_id"
+    if not verify_exact_target_identity(proof.expected_target, proof.observed_target):
+        return False, "target_identity_mismatch"
+    if not isinstance(proof.observed_at, (int, float)) or not math.isfinite(proof.observed_at):
+        return False, "invalid_timestamp"
+    if proof.observed_at < proof.dispatched_at:
+        return False, "observation_before_dispatch"
+    cur = time.time() if now is None else float(now)
+    if (cur - proof.observed_at) > max(1.0, max_age_seconds) or proof.observed_at > (cur + 5.0):
+        return False, "stale_or_future_observation"
+    if not proof.postcondition or proof.postcondition.strip().lower() != proof.actual_state.strip().lower():
+        return False, "postcondition_mismatch"
+    return True, "verified"
+
+
 def is_fresh_trusted_observation(
     data: dict[str, Any] | None,
     *,
     now: float | None = None,
     max_age_seconds: float = 30.0,
 ) -> bool:
-    """Strict R19.1 check: REQUIRES finite numeric `observed_at` within window AND `verified_observation is True`."""
+    """Strict R19.1 / R19.4 check: finite `observed_at`, `verified_observation is True`, non-untrusted producer."""
     if not isinstance(data, dict):
         return False
     if data.get("simulated") or data.get("mocked") or data.get("untrusted_claim"):
         return False
-    if str(data.get("proof_source") or "").strip().lower() in {"model", "llm", "assistant", "untrusted"}:
+    ps = str(data.get("proof_source") or "").strip().lower()
+    if ps and ps not in _TRUSTED_PROOF_PRODUCERS:
         return False
     if data.get("verified_observation") is not True:
         return False
     obs_ts = data.get("observed_at")
-    # R19.1 fix: missing timestamp is NO LONGER accepted!
     if obs_ts is None or isinstance(obs_ts, bool) or not isinstance(obs_ts, (int, float)) or not math.isfinite(obs_ts):
         return False
     cur = time.time() if now is None else float(now)
@@ -221,12 +274,15 @@ def is_fresh_trusted_observation(
 
 
 def _target_matches(data: dict[str, Any]) -> bool:
-    """If both expected and observed target identifiers exist, ensure they match!"""
+    """Exact target identity comparison when expected & observed keys exist (NO substring match!)."""
     for ek, ok in (("expected_app", "app"), ("expected_window", "window_title"), ("expected_path", "path")):
-        ev = str(data.get(ek) or "").strip().lower()
-        ov = str(data.get(ok) or "").strip().lower()
-        if ev and ov and ev not in ov and ov not in ev:
-            return False
+        ev = str(data.get(ek) or "").strip()
+        ov = str(data.get(ok) or "").strip()
+        if ev or ov:
+            if ev and ov and not verify_exact_target_identity(ev, ov):
+                return False
+            if ev and not ov:
+                return False
     return True
 
 
