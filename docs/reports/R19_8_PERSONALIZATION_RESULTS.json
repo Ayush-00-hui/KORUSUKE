@@ -1,0 +1,12 @@
+{
+  "schema": "korusuke_r19_8_personalization_results",
+  "timestamp": "2027-01-02T12:55:59",
+  "scenarios_passed": 32,
+  "scenarios_total": 32,
+  "avg_event_eval_us": 4.89,
+  "rss_before_mb": 67.4,
+  "rss_after_mb": 67.4,
+  "rss_delta_mb": 0.0,
+  "autonomous_llm_polling": false,
+  "continuous_screen_capture": false
+}
