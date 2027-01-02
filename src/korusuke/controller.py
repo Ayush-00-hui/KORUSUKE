@@ -513,7 +513,7 @@ class RobotController:
         return self.executor.stop_local_agent()
 
     def _on_unified_emergency_stop(self, reason: str = "user") -> None:
-        self.context_manager.cancel_active(); self.conversation.cancel_active()
+        self.context_manager.cancel_active(); self.conversation.cancel_active(); self.tool_registry.invalidate_all_confirmations(reason)
         while not self.context_manager.request_queue.empty():
             try: self.context_manager.request_queue.get_nowait()
             except queue.Empty: break
